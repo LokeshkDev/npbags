@@ -110,7 +110,8 @@ export function generateCode128SVG(text, options = {}) {
     rects += `<rect x="${barStart}" y="0" width="${barW}" height="${height}" fill="#000000" stroke="none" shape-rendering="crispEdges" />`;
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalModules} ${height}" width="100%" height="100%" shape-rendering="crispEdges">${rects}</svg>`;
+  const preserveAspectRatio = options.preserveAspectRatio || 'xMidYMid meet';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalModules} ${height}" width="100%" height="100%" preserveAspectRatio="${preserveAspectRatio}" shape-rendering="crispEdges">${rects}</svg>`;
 }
 
 export function getCleanBarcodeSVG(item, options = {}) {
@@ -302,17 +303,17 @@ export function renderNormalSticker(item, options = {}) {
 export function renderJewellerySticker(item, options = {}) {
   const label = getLabelDetails(item, options);
 
-  // 1D Code-128 barcode SVG
-  const svgHtml = getCleanBarcodeSVG(item, { height: 26, quietZone: 8 });
+  // 1D Code-128 barcode SVG with compact valid quiet zone, left-aligned inside Flap 1
+  const svgHtml = getCleanBarcodeSVG(item, { height: 26, quietZone: 5, preserveAspectRatio: 'xMinYMid meet' });
 
   // Arrival code — only if explicitly entered
   const arrivalHtml = label.hasArrivalCode
     ? `<span class="jewel-arrival">${label.arrivalCode}</span>`
     : '';
 
-  // Product name (truncated to fit)
+  // Product name (truncated to fit safely inside Flap 2 before the tail)
   const nameHtml = label.productName
-    ? `<span class="jewel-name">${label.productName.length > 14 ? label.productName.slice(0, 14) : label.productName}</span>`
+    ? `<span class="jewel-name">${label.productName.length > 13 ? label.productName.slice(0, 13) : label.productName}</span>`
     : '';
 
   const index = Number.isFinite(Number(options.index)) ? Number(options.index) : 0;
@@ -329,7 +330,7 @@ export function renderJewellerySticker(item, options = {}) {
   return `
     <div class="${wrapperClass}"${wrapperStyle}>
       <div class="jewel-sticker">
-        <!-- LEFT FLAP: barcode graphic -->
+        <!-- LEFT FLAP: left-aligned 1D barcode graphic up to center divider -->
         <div class="jewel-flap jewel-flap-1">
           <div class="jewel-barcode-box">${svgHtml}</div>
         </div>
@@ -342,7 +343,7 @@ export function renderJewellerySticker(item, options = {}) {
           </div>
         </div>
 
-        <!-- TAIL: blank folding stem -->
+        <!-- TAIL: blank folding stem (used in 80mm full-roll mode) -->
         <div class="jewel-tail-zone"></div>
       </div>
     </div>
@@ -358,7 +359,11 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   const rawOffsetY = options.jewelOffsetY !== undefined ? Number(options.jewelOffsetY) : settings.offsetY;
   const rawOffsetX = options.jewelOffsetX !== undefined ? Number(options.jewelOffsetX) : settings.offsetX;
   const offsetY = Number.isFinite(rawOffsetY) ? Math.max(-6, Math.min(6, rawOffsetY)) : 0;
-  const offsetX = Number.isFinite(rawOffsetX) ? Math.max(-6, Math.min(6, rawOffsetX)) : 0;
+  const offsetX = Number.isFinite(rawOffsetX) ? Math.max(-20, Math.min(20, rawOffsetX)) : 0;
+  const rawWidth = options.jewelWidthMm !== undefined ? Number(options.jewelWidthMm) : Number(settings.tagWidthMm);
+  const tagWidthMm = [48, 50, 52, 80].includes(rawWidth) ? rawWidth : 50;
+  const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
+  const flapWidthMm = Number((activeBodyWidthMm / 2).toFixed(2));
 
   const normalOffsetY = options.normalOffsetY !== undefined
     ? Number(options.normalOffsetY)
@@ -406,7 +411,7 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   if (isJewellery) {
     const stickers = stickerCards.join('');
     const totalContinuousHeightMm = (totalStickers * jewelleryPageHeightMm).toFixed(2);
-    const jewelleryPageSize = continuous ? `50mm ${totalContinuousHeightMm}mm` : `50mm ${jewelleryPageHeightMm}mm`;
+    const jewelleryPageSize = continuous ? `${tagWidthMm}mm ${totalContinuousHeightMm}mm` : `${tagWidthMm}mm ${jewelleryPageHeightMm}mm`;
     const listHeight = continuous ? `height:${totalContinuousHeightMm}mm; position:relative;` : '';
 
     return `
@@ -414,7 +419,7 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
 <html>
 <head>
 <meta charset="utf-8">
-<title>${options.title || 'Jewellery Barcode Tags (50x12mm)'}</title>
+<title>${options.title || `Jewellery Barcode Tags (${tagWidthMm}x12mm)`}</title>
 <style>
   @page {
     size: ${jewelleryPageSize};
@@ -422,22 +427,22 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   }
   @media print {
     @page { size: ${jewelleryPageSize}; margin: 0mm; }
-    html, body { margin:0 !important; padding:0 !important; width:50mm !important; }
+    html, body { margin:0 !important; padding:0 !important; width:${tagWidthMm}mm !important; }
   }
   * { color:#000 !important; -webkit-text-fill-color:#000 !important; box-sizing:border-box; margin:0; padding:0; }
   html, body {
     margin:0 !important; padding:0 !important;
-    width:50mm;
+    width:${tagWidthMm}mm;
     font-family:Arial,Helvetica,sans-serif;
     background:#ffffff;
     -webkit-print-color-adjust:exact !important;
     print-color-adjust:exact !important;
     font-weight:700;
   }
-  .jewel-sticker-list { display: block; width: 50mm; padding: 0; margin: 0; ${listHeight} }
+  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; ${listHeight} }
   .jewel-sticker-wrapper {
     display:block;
-    width:50mm;
+    width:${tagWidthMm}mm;
     height:${jewelleryPageHeightMm}mm;
     max-height:${jewelleryPageHeightMm}mm;
     overflow:hidden;
@@ -451,30 +456,31 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   }
   .jewel-sticker {
     display:flex; flex-direction:row; align-items:stretch;
-    width:50mm; height:12mm; overflow:hidden; margin:0; padding:0;
+    width:${tagWidthMm}mm; height:12mm; overflow:hidden; margin:0; padding:0;
   }
   .jewel-flap-1 {
-    flex:0 0 22mm; width:22mm; height:12mm;
-    display:flex; align-items:center; justify-content:center;
-    overflow:hidden; background:#ffffff; border-right:0.3mm solid #ccc;
+    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:12mm;
+    display:flex; align-items:center; justify-content:flex-start;
+    padding:0.8mm 1.2mm 0.8mm 1mm;
+    overflow:hidden; background:#ffffff; border-right:0.35mm solid #000000;
   }
-  .jewel-barcode-box { width:20.5mm; height:9.5mm; display:flex; align-items:center; justify-content:center; }
+  .jewel-barcode-box { width:100%; height:9.2mm; display:flex; align-items:center; justify-content:flex-start; }
   .jewel-barcode-box svg { width:100% !important; height:100% !important; display:block; }
   .jewel-barcode-box svg rect { stroke:none !important; shape-rendering:crispEdges !important; }
   .jewel-flap-2 {
-    flex:0 0 22mm; width:22mm; height:12mm;
+    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:12mm;
     display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
-    padding:0 1mm; overflow:hidden; background:#ffffff;
+    padding:0.4mm 1.4mm 0.4mm 1.6mm; overflow:hidden; background:#ffffff;
   }
-  .jewel-mrp-row { font-size:7.8pt; font-weight:900; line-height:1.1; white-space:nowrap; letter-spacing:-0.3px; }
+  .jewel-mrp-row { font-size:7.4pt; font-weight:900; line-height:1.08; white-space:nowrap; letter-spacing:-0.25px; }
   .jewel-info-row {
-    font-size:5.2pt; font-weight:700; line-height:1.2; white-space:nowrap;
+    font-size:5pt; font-weight:800; line-height:1.18; white-space:nowrap;
     overflow:hidden; text-overflow:ellipsis; max-width:100%; margin-top:0.5mm;
-    display:flex; align-items:center; gap:0.8mm;
+    display:flex; align-items:center; gap:0.7mm;
   }
-  .jewel-name   { font-size:5.2pt; font-weight:700; }
-  .jewel-arrival{ font-size:4.8pt; font-weight:700; opacity:0.8; }
-  .jewel-tail-zone { flex:1 1 auto; height:12mm; background:#ffffff; }
+  .jewel-name   { font-size:5pt; font-weight:800; }
+  .jewel-arrival{ font-size:4.8pt; font-weight:800; }
+  .jewel-tail-zone { ${tagWidthMm === 80 ? 'flex:1 1 auto; height:12mm; background:#ffffff;' : 'display:none;'} }
 </style>
 </head>
 <body>
@@ -711,14 +717,15 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
 function renderCalibrationSticker(index, options = {}) {
   const continuous = Boolean(options.continuous);
   const pitch = Number.isFinite(Number(options.pitchMm)) ? Number(options.pitchMm) : 12;
+  const tagWidthMm = Number(options.tagWidthMm) || 50;
+  const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
   const wrapperClass = continuous ? 'jewel-sticker-wrapper jewel-continuous' : 'jewel-sticker-wrapper';
   const wrapperStyle = continuous ? ` style="top:${(index * pitch).toFixed(3)}mm;"` : '';
   const num = index + 1;
 
-  // Horizontal ruler every 10mm across the 50mm width — verifies the print is
-  // not horizontally scaled (0mm must sit on the left edge, 50mm on the right).
+  // Horizontal ruler every 10mm across active printable body width
   let xTicks = '';
-  for (let mm = 0; mm <= 40; mm += 10) {
+  for (let mm = 0; mm <= activeBodyWidthMm - 10; mm += 10) {
     xTicks += `<div class="calib-xtick" style="left:${mm}mm;"><span>${mm}</span></div>`;
   }
   // Vertical ruler every 3mm down the 12mm height — verifies the feed/length.
@@ -736,7 +743,7 @@ function renderCalibrationSticker(index, options = {}) {
         <div class="calib-vline"></div>
         <div class="calib-center">
           <div class="calib-num">${num}</div>
-          <div class="calib-sub">50×12mm · PITCH ${pitch}mm</div>
+          <div class="calib-sub">${tagWidthMm}×12mm · PITCH ${pitch}mm</div>
         </div>
       </div>
     </div>
@@ -751,15 +758,19 @@ export function buildJewelleryCalibrationHtml(options = {}) {
   const pitch = Number.isFinite(parsedPitch) && parsedPitch >= 12 && parsedPitch <= 30 ? parsedPitch : 12;
   const rawOffsetX = options.offsetX !== undefined ? options.offsetX : settings.offsetX;
   const rawOffsetY = options.offsetY !== undefined ? options.offsetY : settings.offsetY;
-  const offsetX = Number.isFinite(Number(rawOffsetX)) ? Math.max(-6, Math.min(6, Number(rawOffsetX))) : 0;
+  const offsetX = Number.isFinite(Number(rawOffsetX)) ? Math.max(-20, Math.min(20, Number(rawOffsetX))) : 0;
   const offsetY = Number.isFinite(Number(rawOffsetY)) ? Math.max(-6, Math.min(6, Number(rawOffsetY))) : 0;
   const continuous = options.continuous !== undefined ? Boolean(options.continuous) : Boolean(settings.continuous);
+  const rawWidth = options.tagWidthMm !== undefined ? Number(options.tagWidthMm) : Number(settings.tagWidthMm);
+  const tagWidthMm = [48, 50, 52, 80].includes(rawWidth) ? rawWidth : 50;
+  const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
+  const centerMm = Number((activeBodyWidthMm / 2).toFixed(2));
 
   const stickers = Array.from({ length: count })
-    .map((_, index) => renderCalibrationSticker(index, { continuous, pitchMm: pitch }))
+    .map((_, index) => renderCalibrationSticker(index, { continuous, pitchMm: pitch, tagWidthMm }))
     .join('');
 
-  const pageSize = continuous ? `50mm ${count * pitch}mm` : `50mm ${pitch}mm`;
+  const pageSize = continuous ? `${tagWidthMm}mm ${count * pitch}mm` : `${tagWidthMm}mm ${pitch}mm`;
   const listClass = `jewel-sticker-list${continuous ? ' jewel-continuous-list' : ''}`;
   const listHeight = continuous ? `height:${count * pitch}mm;` : '';
 
@@ -768,7 +779,7 @@ export function buildJewelleryCalibrationHtml(options = {}) {
 <html>
 <head>
 <meta charset="utf-8">
-<title>Jewellery Tag Calibration (50x12mm)</title>
+<title>Jewellery Tag Calibration (${tagWidthMm}x12mm)</title>
 <style>
   @page { size: ${pageSize}; margin: 0mm; }
   @media print { @page { size: ${pageSize}; margin: 0mm; } }
@@ -782,15 +793,15 @@ export function buildJewelleryCalibrationHtml(options = {}) {
   html, body {
     margin: 0 !important;
     padding: 0 !important;
-    width: 50mm;
+    width: ${tagWidthMm}mm;
     font-family: Arial, Helvetica, sans-serif;
     background: #ffffff;
   }
-  .jewel-sticker-list { display: block; width: 50mm; padding: 0; margin: 0; ${listHeight} }
+  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; ${listHeight} }
   .jewel-sticker-list.jewel-continuous-list { position: relative; }
   .jewel-sticker-wrapper {
     display: block;
-    width: 50mm;
+    width: ${tagWidthMm}mm;
     height: ${pitch}mm;
     page-break-inside: avoid;
     break-inside: avoid;
@@ -815,12 +826,9 @@ export function buildJewelleryCalibrationHtml(options = {}) {
     page-break-after: auto;
     break-after: auto;
   }
-  /* Exact-size 50×12mm calibration tag. The outer frame IS the real die-cut
-     edge — if it does not fill the physical tag, the printer scale is wrong.
-     The rulers measure the print in millimetres on both axes. */
   .calib-sticker {
     position: relative;
-    width: 50mm;
+    width: ${activeBodyWidthMm}mm;
     height: 12mm;
     transform: translate(${offsetX}mm, ${offsetY}mm);
     transform-origin: top left;
@@ -836,7 +844,7 @@ export function buildJewelleryCalibrationHtml(options = {}) {
   .calib-xruler {
     position: absolute;
     left: 0; top: 0;
-    width: 50mm; height: 4.4mm;
+    width: ${activeBodyWidthMm}mm; height: 4.4mm;
     border-bottom: 0.2mm solid #000000;
   }
   .calib-xtick {
@@ -892,9 +900,8 @@ export function buildJewelleryCalibrationHtml(options = {}) {
   .calib-sub { font-size: 4.8pt; font-weight: 800; line-height: 1; letter-spacing: 0.2px; }
   .calib-vline {
     position: absolute;
-    left: 25mm; top: 4.4mm; bottom: 0;
-    border-left: 0.15mm dashed #000000;
-    opacity: 0.5;
+    left: ${centerMm}mm; top: 4.4mm; bottom: 0;
+    border-left: 0.25mm solid #000000;
   }
 </style>
 </head>

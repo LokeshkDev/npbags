@@ -1001,35 +1001,29 @@ export default function AdminBarcodesPage() {
             {/* LIVE PREVIEW BOX */}
             <div style={{ marginBottom: '14px', background: '#f8fafc', border: '1px dashed #cbd5e1', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748b', marginBottom: '8px' }}>
-                LIVE PREVIEW ({customPrintFormat === 'jewellery_80x12' ? 'Unfolded 80×12mm Dumbbell' : '35×25mm Sticker'})
+                LIVE PREVIEW ({customPrintFormat === 'jewellery_80x12' ? 'Jewellery Tag (Barcode | Line | MRP & Details)' : '35×25mm Sticker'})
               </div>
               {customPrintFormat === 'jewellery_80x12' ? (
-                /* Unfolded Jewellery dumbbell tag (80x12mm: Flap 1 1D Barcode + Arrival, Flap 2 MRP + Barcode, Tail 3mm) */
+                /* Unfolded Jewellery dumbbell tag: Left Barcode | Center Black Divider | Right MRP + Name + Arrival */
                 <div style={{ width: '100%', height: '52px', border: '1px solid #000', borderRadius: '4px', background: '#fff', display: 'flex', alignItems: 'stretch', padding: '0', boxSizing: 'border-box', overflow: 'hidden' }}>
-                  {/* Flap 1: Arrival Code (if present) + Centered 1D Barcode */}
-                  <div style={{ width: '38%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px dashed #cbd5e1', padding: '2px 4px' }}>
-                    {(customPrintItem.purchase_rate_alias || customPrintItem.rate_alias || customPrintItem.alias) && (
-                      <div style={{ fontSize: '7.5px', fontWeight: 900, textTransform: 'uppercase', color: '#000', marginBottom: '1px' }}>
-                        {customPrintItem.purchase_rate_alias || customPrintItem.rate_alias || customPrintItem.alias}
-                      </div>
-                    )}
-                    <div style={{ width: '92%', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || '' }} />
+                  {/* Flap 1: Left-aligned 1D Barcode */}
+                  <div style={{ width: '44%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', borderRight: '2px solid #000', padding: '4px 5px' }}>
+                    <div style={{ width: '100%', height: '34px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || '' }} />
                   </div>
 
-                  {/* Flap 2: Centered ◄ MRP + Barcode Number */}
-                  <div style={{ width: '38%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', borderRight: '1px dashed #e2e8f0', padding: '2px 4px', textAlign: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
-                      <span style={{ fontSize: '7px', fontWeight: 900 }}>◄</span>
-                      <span style={{ fontSize: '10px', fontWeight: 900 }}>MRP:{Number(customPrintItem.mrp || customPrintItem.price || 0).toLocaleString('en-IN')}</span>
+                  {/* Flap 2: MRP + Product Name + Arrival Code */}
+                  <div style={{ width: '44%', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center', borderRight: '1px dashed #e2e8f0', padding: '3px 6px', textAlign: 'left', overflow: 'hidden' }}>
+                    <div style={{ fontSize: '11px', fontWeight: 900, lineHeight: 1.1, whiteSpace: 'nowrap' }}>
+                      MRP:₹{Number(customPrintItem.mrp || customPrintItem.price || 0).toLocaleString('en-IN')}
                     </div>
-                    <div style={{ fontSize: '7.5px', fontFamily: 'monospace', fontWeight: 800, color: '#000', marginTop: '2px' }}>
-                      {customPrintItem.barcode}
+                    <div style={{ fontSize: '7.5px', fontWeight: 800, color: '#000', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
+                      {`${customPrintItem.product_name || customPrintItem.name || ''} ${customPrintItem.purchase_rate_alias || customPrintItem.rate_alias || customPrintItem.alias || ''}`.trim() || customPrintItem.barcode}
                     </div>
                   </div>
 
-                  {/* Tail stem (30mm) */}
-                  <div style={{ width: '24%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa' }}>
-                    <span style={{ fontSize: '6px', color: '#94a3b8', fontWeight: 700 }}>tail stem</span>
+                  {/* Tail stem */}
+                  <div style={{ width: '12%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa' }}>
+                    <span style={{ fontSize: '6px', color: '#94a3b8', fontWeight: 700 }}>tail</span>
                   </div>
                 </div>
               ) : (

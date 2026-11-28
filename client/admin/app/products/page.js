@@ -4097,24 +4097,20 @@ export default function AdminProductsPage() {
                       {/* Left: Authentic Sticker Visual Preview */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
                         {barcodeStickerFormat === 'jewellery_80x12' ? (
-                          /* Jewellery 50x12mm Exact Physical Tag Preview */
+                          /* Jewellery Tag Preview: Left-aligned Barcode | Black Divider | MRP & Details */
                           <div style={{ width: '220px', height: '52px', border: '1px solid #000', borderRadius: '3px', background: '#fff', display: 'flex', alignItems: 'stretch', boxSizing: 'border-box', flexShrink: 0, overflow: 'hidden' }}>
-                            {/* Flap 1 (44%): Centered 1D Barcode + Arrival Code (if present) */}
-                            <div style={{ width: '44%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '2px 4px', borderRight: '1px dashed #cbd5e1' }}>
-                              {arrivalCode && (
-                                <div style={{ fontSize: '7.5px', fontWeight: 900, color: '#000', textTransform: 'uppercase', marginBottom: '1px' }}>{arrivalCode}</div>
-                              )}
-                              <div style={{ width: '92%', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} dangerouslySetInnerHTML={{ __html: b.svg || '' }} />
+                            {/* Flap 1: Left-aligned 1D Barcode */}
+                            <div style={{ width: '44%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', padding: '4px 5px', borderRight: '2px solid #000' }}>
+                              <div style={{ width: '100%', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }} dangerouslySetInnerHTML={{ __html: b.svg || '' }} />
                             </div>
 
-                            {/* Flap 2 (44%): Centered ◄ MRP:XXX + Barcode Number */}
-                            <div style={{ width: '44%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '2px 4px', borderRight: '1px dashed #e2e8f0', textAlign: 'center' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
-                                <span style={{ fontSize: '6px', fontWeight: 900 }}>◄</span>
-                                <span style={{ fontSize: '9px', fontWeight: 900 }}>MRP:{Number(mrpVal).toLocaleString('en-IN')}</span>
+                            {/* Flap 2: MRP + Name + Arrival Code */}
+                            <div style={{ width: '44%', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center', padding: '3px 5px', borderRight: '1px dashed #e2e8f0', textAlign: 'left', overflow: 'hidden' }}>
+                              <div style={{ fontSize: '10px', fontWeight: 900, lineHeight: 1.1, whiteSpace: 'nowrap' }}>
+                                MRP:₹{Number(mrpVal).toLocaleString('en-IN')}
                               </div>
-                              <div style={{ fontSize: '7px', fontFamily: 'monospace', fontWeight: 700, color: '#000', marginTop: '2px' }}>
-                                {b.barcode}
+                              <div style={{ fontSize: '7px', fontWeight: 800, color: '#000', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
+                                {`${b.product_name || b.name || ''} ${arrivalCode || ''}`.trim() || b.barcode}
                               </div>
                             </div>
 

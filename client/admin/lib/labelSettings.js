@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from 'react';
  */
 export const LABEL_SETTINGS_KEYS = {
   pitchMm: 'npgrand_jewel_pitch_mm',
+  tagWidthMm: 'npgrand_jewel_width_mm',
   offsetX: 'npgrand_jewel_offset_x',
   offsetY: 'npgrand_jewel_offset_y',
   continuous: 'npgrand_jewel_continuous',
@@ -17,8 +18,11 @@ export const LABEL_SETTINGS_KEYS = {
   normalHeaderPreset: 'npgrand_normal_header_preset'
 };
 
+export const ALLOWED_JEWEL_WIDTHS = [48, 50, 52, 80];
+
 export const LABEL_SETTINGS_DEFAULTS = {
-  pitchMm: 12.4, // 12mm label height + 0.4mm physical gap between stickers
+  pitchMm: 12.4, // 12mm label height + physical gap between stickers (14.4-14.5mm for 2.5mm gap rolls)
+  tagWidthMm: 50, // 48 / 50 / 52 (flaps only) or 80 (50mm flaps + 30mm tail full roll)
   offsetX: 0,
   offsetY: 0,
   continuous: true,
@@ -33,10 +37,16 @@ function clampNumber(value, min, max, fallback) {
   return Math.max(min, Math.min(max, n));
 }
 
+function normalizeJewelWidth(value) {
+  const n = Number(value);
+  return ALLOWED_JEWEL_WIDTHS.includes(n) ? n : LABEL_SETTINGS_DEFAULTS.tagWidthMm;
+}
+
 export function getLabelSettings() {
   if (typeof window === 'undefined') return { ...LABEL_SETTINGS_DEFAULTS };
   try {
     const storedPitch = window.localStorage.getItem(LABEL_SETTINGS_KEYS.pitchMm);
+    const storedWidth = window.localStorage.getItem(LABEL_SETTINGS_KEYS.tagWidthMm);
     const storedX = window.localStorage.getItem(LABEL_SETTINGS_KEYS.offsetX);
     const storedY = window.localStorage.getItem(LABEL_SETTINGS_KEYS.offsetY);
     const storedContinuous = window.localStorage.getItem(LABEL_SETTINGS_KEYS.continuous);
@@ -48,7 +58,8 @@ export function getLabelSettings() {
     const effectivePitch = (storedPitch === null || storedPitch === '12') ? 12.4 : clampNumber(storedPitch, 12, 30, 12.4);
     return {
       pitchMm: effectivePitch,
-      offsetX: clampNumber(storedX, -6, 6, 0),
+      tagWidthMm: normalizeJewelWidth(storedWidth),
+      offsetX: clampNumber(storedX, -20, 20, 0),
       offsetY: clampNumber(storedY, -6, 6, 0),
       continuous: storedContinuous === null ? LABEL_SETTINGS_DEFAULTS.continuous : storedContinuous === '1',
       normalOffsetY: storedNormalY === null ? LABEL_SETTINGS_DEFAULTS.normalOffsetY : clampNumber(storedNormalY, 0, 15, LABEL_SETTINGS_DEFAULTS.normalOffsetY),
@@ -66,13 +77,19 @@ export function saveLabelSettings(partial = {}) {
     if (partial.pitchMm !== undefined) {
       window.localStorage.setItem(
         LABEL_SETTINGS_KEYS.pitchMm,
-        String(clampNumber(partial.pitchMm, 12, 30, 12))
+        String(clampNumber(partial.pitchMm, 12, 30, 12.4))
+      );
+    }
+    if (partial.tagWidthMm !== undefined) {
+      window.localStorage.setItem(
+        LABEL_SETTINGS_KEYS.tagWidthMm,
+        String(normalizeJewelWidth(partial.tagWidthMm))
       );
     }
     if (partial.offsetX !== undefined) {
       window.localStorage.setItem(
         LABEL_SETTINGS_KEYS.offsetX,
-        String(clampNumber(partial.offsetX, -6, 6, 0))
+        String(clampNumber(partial.offsetX, -20, 20, 0))
       );
     }
     if (partial.offsetY !== undefined) {

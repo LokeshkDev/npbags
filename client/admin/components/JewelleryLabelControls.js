@@ -5,7 +5,13 @@ import { useLabelSettings } from '../lib/labelSettings';
 import { printJewelleryCalibration } from '../lib/barcodeLabel';
 
 const OFFSET_Y_STEPS = [-5, -3, -1, 0, 0.5, 1, 2, 3, 5];
-const OFFSET_X_STEPS = [-3, -1.5, -0.5, 0, 0.5, 1.5, 3];
+const OFFSET_X_STEPS = [-5, -3, -1.5, 0, 1.5, 3, 5];
+const TAG_WIDTH_OPTIONS = [
+  { widthMm: 48, label: '48×12mm (Safe Fit)' },
+  { widthMm: 50, label: '50×12mm (Standard)' },
+  { widthMm: 52, label: '52×12mm (Wide)' },
+  { widthMm: 80, label: '80×12mm (Full Roll: 50mm + Tail)' }
+];
 
 function formatStep(step) {
   if (step === 0) return '0mm';
@@ -55,11 +61,24 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
         <span>
-          <strong>Tag calibration:</strong> nudge content, set the real feed pitch, or use continuous mode if tags drift after the first.
+          <strong>Tag calibration:</strong> left-aligned barcode | black center divider | MRP &amp; details.
         </span>
         <span style={{ fontSize: '11px', fontWeight: 800, background: '#fef3c7', padding: '2px 6px', borderRadius: '4px' }}>
-          X: {formatStep(settings.offsetX)} · Y: {formatStep(settings.offsetY)} · Pitch: {settings.pitchMm}mm
+          Size: {settings.tagWidthMm || 50}×12mm · X: {formatStep(settings.offsetX)} · Y: {formatStep(settings.offsetY)} · Pitch: {settings.pitchMm}mm
         </span>
+      </div>
+
+      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '7px', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: '11px', fontWeight: 800 }}>Tag width:</span>
+        {TAG_WIDTH_OPTIONS.map((opt) => (
+          <StepButton
+            key={`w-${opt.widthMm}`}
+            active={(settings.tagWidthMm || 50) === opt.widthMm}
+            onClick={() => updateSettings({ tagWidthMm: opt.widthMm })}
+          >
+            {opt.label}
+          </StepButton>
+        ))}
       </div>
 
       <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '7px', flexWrap: 'wrap' }}>
@@ -86,6 +105,19 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
             {formatStep(step)}
           </StepButton>
         ))}
+        <input
+          type="number"
+          min="-20"
+          max="20"
+          step="0.5"
+          value={settings.offsetX}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            if (Number.isFinite(v)) updateSettings({ offsetX: Math.max(-20, Math.min(20, v)) });
+          }}
+          style={{ width: '58px', padding: '2px 5px', borderRadius: '5px', border: '1px solid #cbd5e1', fontWeight: 800, fontSize: '11px' }}
+          title="Custom horizontal X nudge in mm (-20 to +20)"
+        />
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
@@ -117,7 +149,23 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
             cursor: 'pointer'
           }}
         >
-          12.4mm (Default: 12mm Tag + 0.4mm Gap)
+          12.4mm (Default)
+        </button>
+        <button
+          type="button"
+          onClick={() => updateSettings({ pitchMm: 14.5 })}
+          style={{
+            padding: '2px 8px',
+            borderRadius: '5px',
+            border: settings.pitchMm === 14.5 ? '1.5px solid #b45309' : '1px solid #cbd5e1',
+            background: settings.pitchMm === 14.5 ? '#b45309' : '#fff',
+            color: settings.pitchMm === 14.5 ? '#fff' : '#334155',
+            fontSize: '11px',
+            fontWeight: 800,
+            cursor: 'pointer'
+          }}
+        >
+          14.5mm (2.5mm Gap Roll)
         </button>
         <button
           type="button"
@@ -168,7 +216,7 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
       </div>
 
       <div style={{ fontSize: '10.5px', color: '#78350f', marginTop: '7px' }}>
-        In the print dialog choose <strong>Margins: None</strong> and <strong>Scale: 100%</strong> (disable “Fit to page”).
+        In Chrome Print dialog choose <strong>Margins: None</strong> and <strong>Scale: 100%</strong>. If printing shifts ~13–15mm right, pick <strong>80×12mm (Full Roll)</strong> or set your Windows printer paper to <strong>48×12mm / 50×12mm</strong> left-aligned.
       </div>
     </div>
   );

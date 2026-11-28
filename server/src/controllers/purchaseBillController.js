@@ -256,23 +256,46 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
       if (matchByColorSize.length > 0) existingMatch = matchByColorSize[0];
     }
 
+    const parseNullableNum = (val) => {
+      if (val === undefined || val === null || String(val).trim() === '') return null;
+      const n = parseFloat(val);
+      return Number.isFinite(n) ? n : null;
+    };
+    const vPurchaseRate = parseNullableNum(requestedNewVariant.purchase_rate) ?? parseNullableNum(item.purchase_rate);
+    const vMrp = parseNullableNum(requestedNewVariant.mrp) ?? parseNullableNum(item.mrp);
+    const vPrice = parseNullableNum(requestedNewVariant.price) ?? parseNullableNum(item.price);
+    const vSalePrice = parseNullableNum(requestedNewVariant.sale_price) ?? vPrice ?? parseNullableNum(item.sale_price);
+    const vPurchaseRateAlias = String(
+      (requestedNewVariant && (requestedNewVariant.rate_alias || requestedNewVariant.purchase_rate_alias)) ||
+      item.purchase_rate_alias || ''
+    ).trim() || null;
+
     if (existingMatch) {
       variantId = existingMatch.id;
-      if (modelName && (!existingMatch.model_name || !existingMatch.model_name.trim())) {
-        await tx.query('UPDATE product_variants SET model_name = ? WHERE id = ?', [modelName, variantId]);
-      }
+      await tx.query(
+        `UPDATE product_variants
+         SET model_name = COALESCE(?, model_name),
+             purchase_price = COALESCE(?, purchase_price),
+             purchase_rate_alias = COALESCE(?, purchase_rate_alias),
+             mrp = COALESCE(?, mrp),
+             price = COALESCE(?, price),
+             sale_price = COALESCE(?, sale_price)
+         WHERE id = ?`,
+        [
+          modelName && (!existingMatch.model_name || !existingMatch.model_name.trim()) ? modelName : null,
+          vPurchaseRate,
+          vPurchaseRateAlias,
+          vMrp,
+          vPrice,
+          vSalePrice,
+          variantId
+        ]
+      );
     } else {
       // DO NOT OVERRIDE! Create brand new entry in product_variants for this product
       const requestedSku = String(requestedNewVariant.sku || '').trim();
       const generatedSku = `NP-${product.id}-${slugify(`${modelName || colorName}-${sizeName}`, { lower: false, strict: true }) || Date.now()}`;
       const newSku = (requestedSku || generatedSku).slice(0, 64);
-      const vPurchaseRate = requestedNewVariant.purchase_rate !== undefined && requestedNewVariant.purchase_rate !== null && requestedNewVariant.purchase_rate !== ''
-        ? parseFloat(requestedNewVariant.purchase_rate)
-        : (item.purchase_rate !== undefined && item.purchase_rate !== null && item.purchase_rate !== '' ? parseFloat(item.purchase_rate) : null);
-      const vPurchaseRateAlias = String(
-        (requestedNewVariant && (requestedNewVariant.rate_alias || requestedNewVariant.purchase_rate_alias)) ||
-        item.purchase_rate_alias || ''
-      ).trim() || null;
       const insertVariant = await tx.query(
         `INSERT INTO product_variants (product_id, model_name, color_name, color_hex, size_name, stock_quantity, purchase_price, purchase_rate_alias, sku, mrp, price, sale_price)
          VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
@@ -285,9 +308,9 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
           vPurchaseRate,
           vPurchaseRateAlias,
           newSku,
-          requestedNewVariant.mrp ? parseFloat(requestedNewVariant.mrp) : (item.mrp ? parseFloat(item.mrp) : null),
-          requestedNewVariant.price ? parseFloat(requestedNewVariant.price) : (item.price ? parseFloat(item.price) : null),
-          requestedNewVariant.sale_price ? parseFloat(requestedNewVariant.sale_price) : (requestedNewVariant.price ? parseFloat(requestedNewVariant.price) : (item.sale_price || item.price ? parseFloat(item.sale_price || item.price) : null))
+          vMrp,
+          vPrice,
+          vSalePrice
         ]
       );
       variantId = insertVariant.insertId;
@@ -317,6 +340,13 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
     ''
   ).trim() || null;
 
+  const parseNullableField = (val) => {
+    if (val === undefined || val === null || String(val).trim() === '') return null;
+    const n = parseFloat(val);
+    return Number.isFinite(n) ? n : null;
+  };
+  let resolvedVariantMrp = null;
+
   if (variantId) {
     const variants = await tx.query(
       'SELECT * FROM product_variants WHERE id = ? AND product_id = ? LIMIT 1',
@@ -325,10 +355,10 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
     if (variants.length === 0) throw httpError(`Selected variant does not belong to ${product.name}`, 400);
     const variant = variants[0];
 
-    const vPurchaseRate = item.purchase_rate !== undefined && item.purchase_rate !== null && item.purchase_rate !== '' ? parseFloat(item.purchase_rate) : null;
-    const vMrp = item.mrp !== undefined && item.mrp !== null && item.mrp !== '' ? parseFloat(item.mrp) : null;
-    const vPrice = item.price !== undefined && item.price !== null && item.price !== '' ? parseFloat(item.price) : null;
-    const vSalePrice = item.sale_price !== undefined && item.sale_price !== null && item.sale_price !== '' ? parseFloat(item.sale_price) : vPrice;
+    const vPurchaseRate = parseNullableField(item.purchase_rate) ?? parseNullableField(requestedNewVariant?.purchase_rate);
+    const vMrp = parseNullableField(item.mrp) ?? parseNullableField(requestedNewVariant?.mrp);
+    const vPrice = parseNullableField(item.price) ?? parseNullableField(requestedNewVariant?.price);
+    const vSalePrice = parseNullableField(item.sale_price) ?? vPrice ?? parseNullableField(requestedNewVariant?.sale_price);
 
     // If itemModelName is given and the existing variant already has a DIFFERENT model_name, DO NOT OVERRIDE!
     if (itemModelName && variant.model_name && variant.model_name.trim().toLowerCase() !== itemModelName.toLowerCase()) {
@@ -339,7 +369,7 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
       );
       if (existingModelVar.length > 0) {
         variantId = existingModelVar[0].id;
-        if (itemRateAlias || vPurchaseRate || vMrp || vPrice) {
+        if (itemRateAlias !== null || vPurchaseRate !== null || vMrp !== null || vPrice !== null || vSalePrice !== null) {
           await tx.query(
             `UPDATE product_variants
              SET purchase_rate_alias = COALESCE(?, purchase_rate_alias),
@@ -351,6 +381,7 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
             [itemRateAlias, vPurchaseRate, vMrp, vPrice, vSalePrice, variantId]
           );
         }
+        resolvedVariantMrp = vMrp ?? parseNullableField(existingModelVar[0].mrp);
       } else {
         // Create new variant entry in product_variants!
         const newSku = `NP-${product.id}-${slugify(itemModelName, { lower: false, strict: true }) || Date.now()}`.slice(0, 64);
@@ -372,6 +403,7 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
           ]
         );
         variantId = ins.insertId;
+        resolvedVariantMrp = vMrp;
       }
     } else {
       // Matches or was empty: update prices, model_name, and rate alias
@@ -386,10 +418,16 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
          WHERE id = ?`,
         [itemModelName, vPurchaseRate, itemRateAlias, vMrp, vPrice, vSalePrice, variantId]
       );
+      resolvedVariantMrp = vMrp ?? parseNullableField(variant.mrp);
     }
     const finalModelName = itemModelName || variant.model_name || null;
     variantInfo = variantInfo || [finalModelName, variant.color_name, variant.size_name].filter(Boolean).join(' / ');
   } else if (itemModelName) {
+    const vPurchaseRate = parseNullableField(item.purchase_rate) ?? parseNullableField(requestedNewVariant?.purchase_rate);
+    const vMrp = parseNullableField(item.mrp) ?? parseNullableField(requestedNewVariant?.mrp);
+    const vPrice = parseNullableField(item.price) ?? parseNullableField(requestedNewVariant?.price);
+    const vSalePrice = parseNullableField(item.sale_price) ?? vPrice ?? parseNullableField(requestedNewVariant?.sale_price);
+
     // Check if any variant for this product already has this model_name
     const existingModelVars = await tx.query(
       'SELECT * FROM product_variants WHERE product_id = ? AND LOWER(model_name) = LOWER(?) LIMIT 1',
@@ -397,9 +435,19 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
     );
     if (existingModelVars.length > 0) {
       variantId = existingModelVars[0].id;
-      if (itemRateAlias) {
-        await tx.query('UPDATE product_variants SET purchase_rate_alias = COALESCE(?, purchase_rate_alias) WHERE id = ?', [itemRateAlias, variantId]);
+      if (itemRateAlias !== null || vPurchaseRate !== null || vMrp !== null || vPrice !== null || vSalePrice !== null) {
+        await tx.query(
+          `UPDATE product_variants
+           SET purchase_rate_alias = COALESCE(?, purchase_rate_alias),
+               purchase_price = COALESCE(?, purchase_price),
+               mrp = COALESCE(?, mrp),
+               price = COALESCE(?, price),
+               sale_price = COALESCE(?, sale_price)
+           WHERE id = ?`,
+          [itemRateAlias, vPurchaseRate, vMrp, vPrice, vSalePrice, variantId]
+        );
       }
+      resolvedVariantMrp = vMrp ?? parseNullableField(existingModelVars[0].mrp);
     } else {
       // Check if product only has 1 variant and its model_name is blank
       const allVariants = await tx.query(
@@ -407,14 +455,25 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
         [product.id]
       );
       if (allVariants.length === 1 && (!allVariants[0].model_name || !allVariants[0].model_name.trim())) {
-        await tx.query('UPDATE product_variants SET model_name = ?, purchase_rate_alias = COALESCE(?, purchase_rate_alias) WHERE id = ?', [itemModelName, itemRateAlias, allVariants[0].id]);
+        await tx.query(
+          `UPDATE product_variants
+           SET model_name = ?,
+               purchase_rate_alias = COALESCE(?, purchase_rate_alias),
+               purchase_price = COALESCE(?, purchase_price),
+               mrp = COALESCE(?, mrp),
+               price = COALESCE(?, price),
+               sale_price = COALESCE(?, sale_price)
+           WHERE id = ?`,
+          [itemModelName, itemRateAlias, vPurchaseRate, vMrp, vPrice, vSalePrice, allVariants[0].id]
+        );
         variantId = allVariants[0].id;
+        resolvedVariantMrp = vMrp ?? parseNullableField(allVariants[0].mrp);
       } else {
         // DO NOT OVERRIDE existing variants! Make a new entry in product_variants!
-        const vPurchaseRate = item.purchase_rate !== undefined && item.purchase_rate !== null && item.purchase_rate !== '' ? parseFloat(item.purchase_rate) : (product.purchase_price || null);
-        const vMrp = item.mrp !== undefined && item.mrp !== null && item.mrp !== '' ? parseFloat(item.mrp) : (product.mrp || null);
-        const vPrice = item.price !== undefined && item.price !== null && item.price !== '' ? parseFloat(item.price) : (product.price || null);
-        const vSalePrice = item.sale_price !== undefined && item.sale_price !== null && item.sale_price !== '' ? parseFloat(item.sale_price) : vPrice;
+        const newPurchaseRate = vPurchaseRate ?? parseNullableField(product.purchase_price);
+        const newMrp = vMrp ?? parseNullableField(product.mrp);
+        const newPrice = vPrice ?? parseNullableField(product.price);
+        const newSalePrice = vSalePrice ?? newPrice;
         const newSku = `NP-${product.id}-${slugify(itemModelName, { lower: false, strict: true }) || Date.now()}`.slice(0, 64);
         const ins = await tx.query(
           `INSERT INTO product_variants (product_id, model_name, color_name, color_hex, size_name, stock_quantity, purchase_price, purchase_rate_alias, sku, mrp, price, sale_price)
@@ -422,15 +481,16 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
           [
             product.id,
             itemModelName,
-            vPurchaseRate,
+            newPurchaseRate,
             itemRateAlias,
             newSku,
-            vMrp,
-            vPrice,
-            vSalePrice
+            newMrp,
+            newPrice,
+            newSalePrice
           ]
         );
         variantId = ins.insertId;
+        resolvedVariantMrp = newMrp;
       }
     }
   }
@@ -455,6 +515,7 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
     product_name: product.name,
     variant_info: variantInfo,
     model_name: itemModelName,
+    variant_mrp: resolvedVariantMrp,
     product_mrp: product.mrp,
     product_price: product.price,
     product_sale_price: product.sale_price,
@@ -638,7 +699,12 @@ function stockChangesForItems(items, confirm, defaultScanFromApplied = false) {
 
 async function loadItems(tx, billId) {
   return tx.query(
-    `SELECT pbi.*, p.slug AS product_slug, p.mrp, p.purchase_price, p.purchased_rate,
+    `SELECT pbi.*, p.slug AS product_slug,
+            p.mrp AS product_mrp, p.purchase_price AS product_purchase_price, p.purchased_rate AS product_purchased_rate,
+            pv.mrp AS variant_mrp, pv.price AS variant_price, pv.sale_price AS variant_sale_price, pv.purchase_price AS variant_purchase_price,
+            COALESCE(NULLIF(pbi.mrp, 0), pv.mrp, p.mrp) AS mrp,
+            COALESCE(pbi.price, pv.price, pv.sale_price, p.price) AS price,
+            COALESCE(pbi.sale_price, pv.sale_price, pv.price, p.sale_price) AS sale_price,
             pv.color_name, pv.size_name, pv.sku
      FROM purchase_bill_items pbi
      LEFT JOIN products p ON pbi.product_id = p.id
@@ -1045,7 +1111,12 @@ async function getPurchaseBillById(req, res, next) {
     if (rows.length === 0) return sendError(res, 'Purchase bill not found', 404);
 
     const items = await query(
-      `SELECT pbi.*, p.slug AS product_slug, p.mrp, p.purchase_price, p.purchased_rate,
+      `SELECT pbi.*, p.slug AS product_slug,
+              p.mrp AS product_mrp, p.purchase_price AS product_purchase_price, p.purchased_rate AS product_purchased_rate,
+              pv.mrp AS variant_mrp, pv.price AS variant_price, pv.sale_price AS variant_sale_price, pv.purchase_price AS variant_purchase_price,
+              COALESCE(NULLIF(pbi.mrp, 0), pv.mrp, p.mrp) AS mrp,
+              COALESCE(pbi.price, pv.price, pv.sale_price, p.price) AS price,
+              COALESCE(pbi.sale_price, pv.sale_price, pv.price, p.sale_price) AS sale_price,
               COALESCE(pbi.purchase_rate_alias, pv.purchase_rate_alias, p.purchase_rate_alias) AS purchase_rate_alias,
               p.stock AS product_stock,
               COALESCE(pv.stock_quantity, p.stock, 0) AS current_stock,
@@ -1111,7 +1182,9 @@ async function createPurchaseBill(req, res, next) {
           : String(rateValue);
         const mrpValue = item.mrp !== undefined && item.mrp !== null && item.mrp !== ''
           ? toMoney(item.mrp)
-          : toMoney(resolved.product_mrp);
+          : (item.new_variant?.mrp !== undefined && item.new_variant?.mrp !== null && item.new_variant?.mrp !== ''
+            ? toMoney(item.new_variant.mrp)
+            : toMoney(resolved.variant_mrp !== undefined && resolved.variant_mrp !== null ? resolved.variant_mrp : resolved.product_mrp));
         const gstType = normalizeGstType(item.gst_type || resolved.product_gst_type);
         const gstRate = item.gst_rate !== undefined && item.gst_rate !== null && item.gst_rate !== ''
           ? Math.max(0, Number.parseFloat(item.gst_rate) || 0)
@@ -1350,7 +1423,9 @@ async function updatePurchaseBill(req, res, next) {
           : String(rateValue);
         const mrpValue = item.mrp !== undefined && item.mrp !== null && item.mrp !== ''
           ? toMoney(item.mrp)
-          : toMoney(resolved.product_mrp);
+          : (item.new_variant?.mrp !== undefined && item.new_variant?.mrp !== null && item.new_variant?.mrp !== ''
+            ? toMoney(item.new_variant.mrp)
+            : toMoney(resolved.variant_mrp !== undefined && resolved.variant_mrp !== null ? resolved.variant_mrp : resolved.product_mrp));
         const gstType = normalizeGstType(item.gst_type || resolved.product_gst_type);
         const gstRate = item.gst_rate !== undefined && item.gst_rate !== null && item.gst_rate !== ''
           ? Math.max(0, Number.parseFloat(item.gst_rate) || 0)

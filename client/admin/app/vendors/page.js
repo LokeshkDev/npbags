@@ -688,14 +688,19 @@ export default function AdminVendorsPage() {
           if (modelName) {
             group.variant_model_names[vIdStr] = modelName;
           }
-          if (item.purchase_rate || item.purchased_rate || item.rate_value) {
-            group.variant_rates[vIdStr] = String(item.purchase_rate || item.purchased_rate || item.rate_value);
+          const resolvedVarRate = item.purchase_rate || item.purchased_rate || item.rate_value || item.variant_purchase_price;
+          if (resolvedVarRate !== null && resolvedVarRate !== undefined && String(resolvedVarRate).trim() !== '') {
+            group.variant_rates[vIdStr] = String(resolvedVarRate);
           }
-          if (item.mrp) {
-            group.variant_mrps[vIdStr] = String(item.mrp);
+          const resolvedVarMrp = (item.mrp !== null && item.mrp !== undefined && String(item.mrp).trim() !== '' && Number(item.mrp) > 0)
+            ? item.mrp
+            : item.variant_mrp;
+          if (resolvedVarMrp !== null && resolvedVarMrp !== undefined && String(resolvedVarMrp).trim() !== '') {
+            group.variant_mrps[vIdStr] = String(resolvedVarMrp);
           }
-          if (item.price || item.sale_price) {
-            group.variant_prices[vIdStr] = String(item.price || item.sale_price);
+          const resolvedVarPrice = item.price || item.sale_price || item.variant_price || item.variant_sale_price;
+          if (resolvedVarPrice !== null && resolvedVarPrice !== undefined && String(resolvedVarPrice).trim() !== '') {
+            group.variant_prices[vIdStr] = String(resolvedVarPrice);
           }
           if (alias) {
             group.variant_rate_aliases[vIdStr] = alias;
@@ -1424,7 +1429,9 @@ export default function AdminVendorsPage() {
             product_name: item.product_name,
             variant_id: variantId ? Number(variantId) : null,
             variant_info: variantInfo || null,
-            model_name: extraPrices?.model_name || item.model_name || (newVariant && newVariant.model_name) || null,
+            model_name: extraPrices?.model_name !== undefined
+              ? (String(extraPrices.model_name || '').trim() || null)
+              : (item.model_name || (newVariant && newVariant.model_name) || null),
             new_variant: newVariant || null,
             scanned_barcode: item.barcode || null,
             stock_applied_qty: Math.max(0, Number(stockApplied) || 0),
@@ -1478,34 +1485,36 @@ export default function AdminVendorsPage() {
               : (String(item.variant_id || '') === String(vid) ? Math.max(0, Number(item.stock_applied_qty) || 0) : 0);
             const varRate = item.variant_rates?.[vid] !== undefined && item.variant_rates[vid] !== ''
               ? item.variant_rates[vid]
-              : (v?.purchase_price || item.purchase_rate);
+              : (v?.purchase_price ?? item.purchase_rate);
             const varMrp = item.variant_mrps?.[vid] !== undefined && item.variant_mrps[vid] !== ''
               ? item.variant_mrps[vid]
-              : (v?.mrp || item.mrp);
+              : (v?.mrp ?? item.mrp);
             const varPrice = item.variant_prices?.[vid] !== undefined && item.variant_prices[vid] !== ''
               ? item.variant_prices[vid]
-              : (v?.price || v?.sale_price);
+              : (v?.price ?? v?.sale_price);
             const varAlias = item.variant_rate_aliases?.[vid] !== undefined
               ? item.variant_rate_aliases[vid]
-              : (item.purchase_rate_alias || v?.purchase_rate_alias || '');
-            const varModel = item.variant_model_names?.[vid] !== undefined && item.variant_model_names[vid] !== ''
+              : (v?.purchase_rate_alias || (String(item.variant_id) === String(vid) ? item.purchase_rate_alias : '') || '');
+            const varModel = item.variant_model_names?.[vid] !== undefined
               ? item.variant_model_names[vid]
-              : (v?.model_name || item.model_name || '');
+              : (v?.model_name || '');
             return buildPayload(vid, info, qty, applied, null, { purchase_rate: varRate, mrp: varMrp, price: varPrice, purchase_rate_alias: varAlias, model_name: varModel });
           });
           newVariantEntries.forEach(nv => {
             const info = [nv.model_name, nv.color_name, nv.size_name].map(x => String(x || '').trim()).filter(Boolean).join(' / ') || 'New variant';
+            const nvRate = nv.purchase_rate !== undefined && nv.purchase_rate !== '' ? nv.purchase_rate : item.purchase_rate;
+            const nvMrp = nv.mrp !== undefined && nv.mrp !== '' ? nv.mrp : item.mrp;
             lines.push(buildPayload(null, info, nv.quantity, 0, {
               model_name: String(nv.model_name || '').trim() || null,
               color_name: String(nv.color_name || '').trim() || null,
               size_name: String(nv.size_name || '').trim() || null,
               barcode: String(nv.barcode || '').trim() || null,
-              purchase_rate: nv.purchase_rate ? parseFloat(nv.purchase_rate) : (item.purchase_rate ? parseFloat(item.purchase_rate) : null),
-              mrp: nv.mrp ? parseFloat(nv.mrp) : (item.mrp ? parseFloat(item.mrp) : null),
-              price: nv.price ? parseFloat(nv.price) : null
+              purchase_rate: nvRate !== undefined && nvRate !== '' && nvRate !== null ? parseFloat(nvRate) : null,
+              mrp: nvMrp !== undefined && nvMrp !== '' && nvMrp !== null ? parseFloat(nvMrp) : null,
+              price: nv.price !== undefined && nv.price !== '' && nv.price !== null ? parseFloat(nv.price) : null
             }, {
-              purchase_rate: nv.purchase_rate || item.purchase_rate,
-              mrp: nv.mrp || item.mrp,
+              purchase_rate: nvRate,
+              mrp: nvMrp,
               price: nv.price,
               purchase_rate_alias: nv.rate_alias || item.purchase_rate_alias || '',
               model_name: String(nv.model_name || '').trim() || null
@@ -1515,11 +1524,11 @@ export default function AdminVendorsPage() {
           // Scanned single-variant line without an explicit per-variant map
           if (item.variant_id) {
             return [buildPayload(item.variant_id, item.variant_info, item.quantity, item.stock_applied_qty, null, {
-              purchase_rate: item.variant_rates?.[String(item.variant_id)] || item.purchase_rate,
-              mrp: item.variant_mrps?.[String(item.variant_id)] || item.mrp,
+              purchase_rate: item.variant_rates?.[String(item.variant_id)] ?? item.purchase_rate,
+              mrp: item.variant_mrps?.[String(item.variant_id)] ?? item.mrp,
               price: item.variant_prices?.[String(item.variant_id)],
-              purchase_rate_alias: item.variant_rate_aliases?.[String(item.variant_id)] || item.purchase_rate_alias || '',
-              model_name: item.variant_model_names?.[String(item.variant_id)] || item.model_name
+              purchase_rate_alias: item.variant_rate_aliases?.[String(item.variant_id)] ?? item.purchase_rate_alias ?? '',
+              model_name: item.variant_model_names?.[String(item.variant_id)] ?? item.model_name
             })];
           }
           // No quantities entered for any variant — skip this line
@@ -3123,7 +3132,7 @@ export default function AdminVendorsPage() {
                                 const vRate = item.variant_rates?.[vId] !== undefined ? item.variant_rates[vId] : (v.purchase_price ?? item.purchase_rate ?? '');
                                 const vMrp = item.variant_mrps?.[vId] !== undefined ? item.variant_mrps[vId] : (v.mrp ?? item.mrp ?? '');
                                 const vPrice = item.variant_prices?.[vId] !== undefined ? item.variant_prices[vId] : (v.price ?? v.sale_price ?? '');
-                                const vModel = item.variant_model_names?.[vId] !== undefined ? item.variant_model_names[vId] : (v.model_name || item.model_name || '');
+                                const vModel = item.variant_model_names?.[vId] !== undefined ? item.variant_model_names[vId] : (v.model_name || '');
                                 return (
                                   <div key={v.id} style={{ display: 'grid', gridTemplateColumns: '1.2fr 55px 75px 75px 75px', gap: '6px', alignItems: 'center', background: '#fff', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 8px' }}>
                                     <div style={{ overflow: 'hidden' }}>
