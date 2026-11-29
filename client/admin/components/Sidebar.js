@@ -7,7 +7,7 @@ import { Icon } from './Icons';
 import { useSidebar } from '../lib/sidebar-context';
 import { useAdminAuth } from '../lib/auth';
 
-export function Sidebar() {
+export const Sidebar = React.memo(function Sidebar() {
   const pathname = usePathname();
   const { isCollapsed, toggleSidebar } = useSidebar();
   const { adminUser } = useAdminAuth();
@@ -161,6 +161,6 @@ export function Sidebar() {
       </aside>
     </div>
   );
-}
+});
 
 export default Sidebar;

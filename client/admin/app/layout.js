@@ -1,6 +1,21 @@
+import { Anybody, DM_Sans } from 'next/font/google';
 import '../styles/tokens.css';
 import '../styles/admin.css';
 import { AdminProviders } from '../components/AdminProviders';
+
+const anybody = Anybody({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800', '900'],
+  variable: '--font-anybody',
+  display: 'swap'
+});
+
+const dmSans = DM_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800'],
+  variable: '--font-dm-sans',
+  display: 'swap'
+});
 
 export const metadata = {
   title: 'NP Grand — Admin Control Dashboard',
@@ -13,15 +28,7 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Anybody:ital,wght@0,100..900;1,100..900&family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&display=swap"
-          rel="stylesheet"
-        />
-      </head>
+    <html lang="en" className={`${anybody.variable} ${dmSans.variable}`}>
       <body style={{ fontFamily: 'var(--font-body, "DM Sans", sans-serif)' }}>
         <AdminProviders>
           {children}

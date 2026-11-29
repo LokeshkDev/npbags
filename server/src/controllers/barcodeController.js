@@ -514,7 +514,8 @@ async function getBarcodeSvg(req, res, next) {
 // Admin: Get all generated barcodes across all products
 async function getAllBarcodesAdmin(req, res, next) {
   try {
-    const { search, limit = 200, page = 1 } = req.query;
+    const { search, limit = 200, page = 1, include_svg } = req.query;
+    const includeSvg = include_svg !== '0' && include_svg !== 'false';
     let sql = `
       SELECT pb.*, p.name AS product_name, p.price, p.sale_price, p.hsn_code,
              p.barcode_short_name, p.mrp, p.purchase_price, p.purchased_rate,
@@ -536,10 +537,12 @@ async function getAllBarcodesAdmin(req, res, next) {
     params.push(parseInt(limit, 10), (parseInt(page, 10) - 1) * parseInt(limit, 10));
 
     const barcodes = await query(sql, params);
-    const formatted = barcodes.map(b => ({
-      ...b,
-      svg: generateBarcodeSVG(b.barcode, { height: 40, moduleWidth: 2 })
-    }));
+    const formatted = includeSvg
+      ? barcodes.map(b => ({
+          ...b,
+          svg: generateBarcodeSVG(b.barcode, { height: 40, moduleWidth: 2 })
+        }))
+      : barcodes;
 
     return sendSuccess(res, formatted);
   } catch (error) {

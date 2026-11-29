@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
 import { usePOSModal } from '../../lib/pos-modal-context';
 import { useAdminAuth } from '../../lib/auth';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
   getAdminOrders,
   updateOrderStatus,
@@ -71,22 +72,30 @@ export default function AdminOrdersPage() {
     }
   }, [adminUser]);
 
+  const debouncedSearch = useDebouncedValue(search, 220);
+  const ordersAbortRef = useRef(null);
+
   // Load orders from API
   const loadOrders = () => {
+    if (ordersAbortRef.current) ordersAbortRef.current.abort();
+    const controller = new AbortController();
+    ordersAbortRef.current = controller;
     const params = {
       status: statusFilter === 'all' ? '' : statusFilter,
-      search,
+      search: debouncedSearch,
       is_accountable: billingLedger === 'kaccha' ? '0' : '1',
       limit: 100
     };
     if (selectedBranchId && selectedBranchId !== 'all') {
       params.branch_id = selectedBranchId;
     }
-    getAdminOrders(params)
+    getAdminOrders(params, { signal: controller.signal })
       .then(data => {
         if (data && data.orders) setOrders(data.orders);
       })
-      .catch(() => {});
+      .catch(err => {
+        if (err?.name !== 'AbortError') console.warn(err);
+      });
   };
 
   useEffect(() => {
@@ -96,17 +105,18 @@ export default function AdminOrdersPage() {
     };
     window.addEventListener('np_order_updated', handleOrderUpdated);
     return () => window.removeEventListener('np_order_updated', handleOrderUpdated);
-  }, [statusFilter, search, billingLedger, selectedBranchId]);
+  }, [statusFilter, debouncedSearch, billingLedger, selectedBranchId]);
 
-  // Load catalog products for POS item editing
+  // Load catalog products only when inline editPOSOrder modal is opened
   useEffect(() => {
+    if (!editPOSOrder || catalogProducts.length > 0) return;
     getAdminProducts({ limit: 150 })
       .then(res => {
         const list = res?.products || res || [];
         if (Array.isArray(list)) setCatalogProducts(list);
       })
       .catch(() => {});
-  }, []);
+  }, [editPOSOrder, catalogProducts.length]);
 
   // Update order status handler
   const handleUpdateStatus = async (orderId, status) => {

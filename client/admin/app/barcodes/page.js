@@ -4,9 +4,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { lookupBarcode, getAdminProducts, getProductBarcodes, generateProductBarcodes, getAdminAllBarcodes } from '../../lib/api';
-import { printBarcodeLabels, getLabelDetails } from '../../lib/barcodeLabel';
+import { printBarcodeLabels, getLabelDetails, getCleanBarcodeSVG } from '../../lib/barcodeLabel';
 import { JewelleryLabelControls } from '../../components/JewelleryLabelControls';
 import useScannerInput from '../../hooks/useScannerInput';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { extractScanCode } from '../../lib/scanCodeUtils';
 
 export default function AdminBarcodesPage() {
@@ -53,10 +54,16 @@ export default function AdminBarcodesPage() {
       .catch(() => {});
   }, []);
 
-  // Load all generated barcodes across all products
+  const debouncedBarcodesFilter = useDebouncedValue(barcodesFilter, 220);
+  const barcodesAbortRef = useRef(null);
+
+  // Load all generated barcodes across all products (skipping heavy server SVGs; rendered on client)
   const loadAllBarcodes = (search = '') => {
+    if (barcodesAbortRef.current) barcodesAbortRef.current.abort();
+    const controller = new AbortController();
+    barcodesAbortRef.current = controller;
     setLoadingAllBarcodes(true);
-    getAdminAllBarcodes({ search, limit: 150 })
+    getAdminAllBarcodes({ search, limit: 150, include_svg: 0 }, { signal: controller.signal })
       .then(res => {
         if (Array.isArray(res)) {
           setAllGeneratedBarcodes(res);
@@ -66,13 +73,19 @@ export default function AdminBarcodesPage() {
           setAllGeneratedBarcodes([]);
         }
       })
-      .catch(() => {})
-      .finally(() => setLoadingAllBarcodes(false));
+      .catch(err => {
+        if (err?.name !== 'AbortError') console.warn(err);
+      })
+      .finally(() => {
+        if (barcodesAbortRef.current === controller) {
+          setLoadingAllBarcodes(false);
+        }
+      });
   };
 
   useEffect(() => {
-    loadAllBarcodes(barcodesFilter);
-  }, [barcodesFilter]);
+    loadAllBarcodes(debouncedBarcodesFilter);
+  }, [debouncedBarcodesFilter]);
 
   // Barcode / QR Lookup handler
   const handleLookup = async (codeToSearch) => {
@@ -832,7 +845,7 @@ export default function AdminBarcodesPage() {
                           <td style={{ padding: '12px 18px', textAlign: 'center' }}>
                             <div
                               style={{ width: '110px', height: '36px', margin: '0 auto' }}
-                              dangerouslySetInnerHTML={{ __html: b.svg }}
+                              dangerouslySetInnerHTML={{ __html: b.svg || getCleanBarcodeSVG(b, { height: 40, quietZone: 10 }) }}
                             />
                           </td>
                           <td style={{ padding: '12px 18px', textAlign: 'center' }}>
@@ -1008,7 +1021,7 @@ export default function AdminBarcodesPage() {
                 <div style={{ width: '100%', height: '52px', border: '1px solid #000', borderRadius: '4px', background: '#fff', display: 'flex', alignItems: 'stretch', padding: '0', boxSizing: 'border-box', overflow: 'hidden' }}>
                   {/* Flap 1: Left-aligned 1D Barcode */}
                   <div style={{ width: '44%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', borderRight: '2px solid #000', padding: '4px 5px' }}>
-                    <div style={{ width: '100%', height: '34px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || '' }} />
+                    <div style={{ width: '100%', height: '34px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || getCleanBarcodeSVG(customPrintItem, { height: 28, quietZone: 5, preserveAspectRatio: 'xMinYMid meet' }) || '' }} />
                   </div>
 
                   {/* Flap 2: MRP + Product Name + Arrival Code */}
@@ -1032,7 +1045,7 @@ export default function AdminBarcodesPage() {
                   <div style={{ height: '18px', width: '100%', border: '1px dashed #93c5fd', background: '#eff6ff', borderRadius: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '6px', fontWeight: 800, color: '#1d4ed8' }}>
                     PRE-PRINTED LOGO (4.8mm)
                   </div>
-                  <div style={{ height: '26px', width: '100%', marginTop: '3px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || '' }} />
+                  <div style={{ height: '26px', width: '100%', marginTop: '3px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || getCleanBarcodeSVG(customPrintItem, { height: 28, quietZone: 8 }) || '' }} />
                   <div style={{ width: '100%', marginTop: '3px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '7px', fontWeight: 700, padding: '0 2px' }}>
                     <span style={{ fontFamily: 'monospace', fontWeight: 800 }}>{customPrintItem.barcode}</span>
                     <span style={{ maxWidth: '58%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>{customPrintItem.product_name || customPrintItem.name || customPrintItem.purchase_rate_alias || ''}</span>

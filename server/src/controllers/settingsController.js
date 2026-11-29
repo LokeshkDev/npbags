@@ -203,45 +203,7 @@ async function getDashboardAnalytics(req, res, next) {
 
     const whereClause = `WHERE o.order_status != 'cancelled' AND COALESCE(o.is_accountable, 1) = 1 AND ${dateCondition}${branchCondition}`;
 
-    // 2. Today's Dedicated Sales & Register Metrics (Always Today 00:00 to 23:59)
-    const todayBranchSql = effectiveBranchId ? `AND branch_id = ?` : ``;
-    const todayParams = effectiveBranchId ? [effectiveBranchId] : [];
-    const todayRows = await query(`
-      SELECT
-        COUNT(id) AS today_orders_total,
-        COALESCE(SUM(total_amount), 0) AS today_sales_total,
-        COUNT(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' THEN 1 END) AS today_pos_orders,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' THEN total_amount ELSE 0 END), 0) AS today_pos_sales,
-        COUNT(CASE WHEN LOWER(COALESCE(order_type, '')) != 'pos' THEN 1 END) AS today_online_orders,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) != 'pos' THEN total_amount ELSE 0 END), 0) AS today_online_sales,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' AND LOWER(COALESCE(payment_method, '')) = 'cash' THEN total_amount ELSE 0 END), 0) AS today_pos_cash,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' AND LOWER(COALESCE(payment_method, '')) = 'upi' THEN total_amount ELSE 0 END), 0) AS today_pos_upi
-      FROM orders
-      WHERE order_status != 'cancelled' AND COALESCE(is_accountable, 1) = 1 AND created_at >= CURDATE() AND created_at < CURDATE() + INTERVAL 1 DAY
-      ${todayBranchSql}
-    `, todayParams);
-    const todayData = todayRows[0] || {};
-
-    // 3. Period Total Metrics (Online vs Walk-in POS Breakdown)
-    const periodTotalsRows = await query(`
-      SELECT
-        COUNT(o.id) AS total_orders,
-        COALESCE(SUM(o.total_amount), 0) AS total_sales,
-        COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN 1 END) AS pos_orders,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN o.total_amount ELSE 0 END), 0) AS pos_sales,
-        COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 END) AS online_orders,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN o.total_amount ELSE 0 END), 0) AS online_sales,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' AND LOWER(COALESCE(o.payment_method, '')) = 'cash' THEN o.total_amount ELSE 0 END), 0) AS pos_cash_sales,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' AND LOWER(COALESCE(o.payment_method, '')) = 'upi' THEN o.total_amount ELSE 0 END), 0) AS pos_upi_sales,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' AND LOWER(COALESCE(o.payment_method, '')) = 'card' THEN o.total_amount ELSE 0 END), 0) AS pos_card_sales,
-        COALESCE(SUM(o.taxable_amount), 0) AS total_taxable,
-        COALESCE(SUM(o.cgst_amount + o.sgst_amount + o.igst_amount), 0) AS total_tax
-      FROM orders o
-      ${whereClause}
-    `, dateParams);
-    const periodTotals = periodTotalsRows[0] || {};
-
-    // 4. Time Series Chart Data (Dynamic grouping based on period)
+    // 2. Determine dynamic series SQL before running independent analytical queries in parallel
     let seriesSql = '';
     if (period === 'today' || period === 'daily' || period === 'yesterday' || period === 'day_before' || period === 'daybefore') {
       seriesSql = `
@@ -272,7 +234,6 @@ async function getDashboardAnalytics(req, res, next) {
         ORDER BY sort_key ASC
       `;
     } else {
-      // Weekly, Monthly, Custom: group by day
       seriesSql = `
         SELECT
           DATE_FORMAT(o.created_at, '%d %b') AS label,
@@ -288,7 +249,142 @@ async function getDashboardAnalytics(req, res, next) {
       `;
     }
 
-    const seriesRows = await query(seriesSql, dateParams);
+    const todayBranchSql = effectiveBranchId ? `AND branch_id = ?` : ``;
+    const todayParams = effectiveBranchId ? [effectiveBranchId] : [];
+    const recentBranchSql = effectiveBranchId ? `AND branch_id = ?` : ``;
+    const recentParams = effectiveBranchId ? [effectiveBranchId] : [];
+
+    const healthPromise = effectiveBranchId
+      ? query(
+          `SELECT
+             COUNT(*) AS total_active,
+             COALESCE(SUM(CASE WHEN stock <= low_stock_threshold AND stock > 0 THEN 1 ELSE 0 END), 0) AS low_stock,
+             COALESCE(SUM(CASE WHEN stock <= 0 THEN 1 ELSE 0 END), 0) AS out_of_stock
+           FROM branch_stocks
+           WHERE branch_id = ? AND is_active = 1`,
+          [effectiveBranchId]
+        )
+      : Promise.all([
+          query(`SELECT COUNT(id) AS total_active FROM products WHERE is_active = TRUE`),
+          query(`SELECT
+                   COUNT(DISTINCT CASE WHEN stock_quantity <= 10 THEN product_id END) AS low_stock,
+                   COUNT(DISTINCT CASE WHEN stock_quantity <= 0 THEN product_id END) AS out_of_stock
+                 FROM product_variants`)
+        ]).then(([aRes, vRes]) => [{
+          total_active: aRes[0]?.total_active || 0,
+          low_stock: vRes[0]?.low_stock || 0,
+          out_of_stock: vRes[0]?.out_of_stock || 0
+        }]);
+
+    const timeframeSoldPromise = query(`
+      SELECT
+        oi.product_id,
+        oi.product_name,
+        oi.variant_info,
+        MAX(oi.image_url) AS item_image_url,
+        p.brand,
+        p.stock AS main_product_stock,
+        c.name AS category_name,
+        oi.price AS unit_price,
+        SUM(oi.quantity) AS sold_qty,
+        SUM(oi.total) AS total_revenue,
+        COUNT(DISTINCT o.id) AS order_count,
+        MAX(o.created_at) AS last_sold_at,
+        o.branch_id,
+        COALESCE(b.name, 'Main Branch') AS branch_name,
+        b.code AS branch_code
+      FROM order_items oi
+      JOIN orders o ON oi.order_id = o.id
+      LEFT JOIN products p ON oi.product_id = p.id
+      LEFT JOIN categories c ON p.category_id = c.id
+      LEFT JOIN branches b ON o.branch_id = b.id
+      ${whereClause}
+      GROUP BY oi.product_id, oi.product_name, oi.variant_info, oi.price, p.brand, p.stock, c.name, b.name, b.code, o.branch_id
+      ORDER BY sold_qty DESC, total_revenue DESC
+    `, dateParams).catch(e => {
+      console.warn('Could not fetch timeframe sold products:', e.message);
+      return [];
+    });
+
+    const [
+      todayRows,
+      periodTotalsRows,
+      seriesRows,
+      paymentRows,
+      topProductsRows,
+      healthRows,
+      recentFeed,
+      branchInfoRows,
+      rawSoldProducts
+    ] = await Promise.all([
+      query(`
+        SELECT
+          COUNT(id) AS today_orders_total,
+          COALESCE(SUM(total_amount), 0) AS today_sales_total,
+          COUNT(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' THEN 1 END) AS today_pos_orders,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' THEN total_amount ELSE 0 END), 0) AS today_pos_sales,
+          COUNT(CASE WHEN LOWER(COALESCE(order_type, '')) != 'pos' THEN 1 END) AS today_online_orders,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) != 'pos' THEN total_amount ELSE 0 END), 0) AS today_online_sales,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' AND LOWER(COALESCE(payment_method, '')) = 'cash' THEN total_amount ELSE 0 END), 0) AS today_pos_cash,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' AND LOWER(COALESCE(payment_method, '')) = 'upi' THEN total_amount ELSE 0 END), 0) AS today_pos_upi
+        FROM orders
+        WHERE order_status != 'cancelled' AND COALESCE(is_accountable, 1) = 1 AND created_at >= CURDATE() AND created_at < CURDATE() + INTERVAL 1 DAY
+        ${todayBranchSql}
+      `, todayParams),
+      query(`
+        SELECT
+          COUNT(o.id) AS total_orders,
+          COALESCE(SUM(o.total_amount), 0) AS total_sales,
+          COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN 1 END) AS pos_orders,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN o.total_amount ELSE 0 END), 0) AS pos_sales,
+          COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 END) AS online_orders,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN o.total_amount ELSE 0 END), 0) AS online_sales,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' AND LOWER(COALESCE(o.payment_method, '')) = 'cash' THEN o.total_amount ELSE 0 END), 0) AS pos_cash_sales,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' AND LOWER(COALESCE(o.payment_method, '')) = 'upi' THEN o.total_amount ELSE 0 END), 0) AS pos_upi_sales,
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' AND LOWER(COALESCE(o.payment_method, '')) = 'card' THEN o.total_amount ELSE 0 END), 0) AS pos_card_sales,
+          COALESCE(SUM(o.taxable_amount), 0) AS total_taxable,
+          COALESCE(SUM(o.cgst_amount + o.sgst_amount + o.igst_amount), 0) AS total_tax
+        FROM orders o
+        ${whereClause}
+      `, dateParams),
+      query(seriesSql, dateParams),
+      query(`
+        SELECT
+          COALESCE(o.payment_method, 'Cash') AS method,
+          COUNT(o.id) AS count,
+          COALESCE(SUM(o.total_amount), 0) AS total_amount
+        FROM orders o
+        ${whereClause}
+        GROUP BY COALESCE(o.payment_method, 'Cash')
+        ORDER BY total_amount DESC
+      `, dateParams),
+      query(`
+        SELECT
+          oi.product_name,
+          oi.product_id,
+          COALESCE(SUM(oi.quantity), 0) AS units_sold,
+          COALESCE(SUM(oi.total), 0) AS total_revenue
+        FROM order_items oi
+        JOIN orders o ON oi.order_id = o.id
+        ${whereClause}
+        GROUP BY oi.product_name, oi.product_id
+        ORDER BY total_revenue DESC
+        LIMIT 5
+      `, dateParams),
+      healthPromise,
+      query(`
+        SELECT id, order_number, customer_name, customer_phone, total_amount, payment_method, order_status, order_type, branch_id, created_at
+        FROM orders
+        WHERE COALESCE(is_accountable, 1) = 1 ${recentBranchSql}
+        ORDER BY created_at DESC
+        LIMIT 8
+      `, recentParams),
+      effectiveBranchId ? query('SELECT id, name, code FROM branches WHERE id = ?', [effectiveBranchId]) : Promise.resolve([]),
+      timeframeSoldPromise
+    ]);
+
+    const todayData = todayRows[0] || {};
+    const periodTotals = periodTotalsRows[0] || {};
     const chartSeries = seriesRows.map(r => ({
       label: r.label,
       online_sales: parseFloat(r.online_sales) || 0,
@@ -298,262 +394,226 @@ async function getDashboardAnalytics(req, res, next) {
       pos_orders: parseInt(r.pos_orders, 10) || 0,
       total_orders: (parseInt(r.online_orders, 10) || 0) + (parseInt(r.pos_orders, 10) || 0)
     }));
+    const activeProductsCount = healthRows[0]?.total_active || 0;
+    const lowStockCount = healthRows[0]?.low_stock || 0;
+    const outOfStockCount = healthRows[0]?.out_of_stock || 0;
+    const activeBranchInfo = branchInfoRows.length > 0 ? branchInfoRows[0] : null;
 
-    // 5. Payment Methods Breakdown in Selected Period
-    const paymentRows = await query(`
-      SELECT
-        COALESCE(o.payment_method, 'Cash') AS method,
-        COUNT(o.id) AS count,
-        COALESCE(SUM(o.total_amount), 0) AS total_amount
-      FROM orders o
-      ${whereClause}
-      GROUP BY COALESCE(o.payment_method, 'Cash')
-      ORDER BY total_amount DESC
-    `, dateParams);
+    // Resolve images and remaining stock for timeframeSoldProducts via batched IN(...) lookups (zero correlated subqueries)
+    let timeframeSoldProducts = rawSoldProducts;
+    if (rawSoldProducts.length > 0) {
+      const soldProdIds = Array.from(new Set(rawSoldProducts.map(r => r.product_id).filter(Boolean)));
+      if (soldProdIds.length > 0) {
+        const spPh = soldProdIds.map(() => '?').join(',');
+        const [pvRows, piRows, bsRows] = await Promise.all([
+          query(
+            `SELECT product_id, model_name, color_name, image_url FROM product_variants
+             WHERE product_id IN (${spPh}) AND image_url IS NOT NULL AND image_url != ''`,
+            soldProdIds
+          ),
+          query(
+            `SELECT product_id, color_name, image_url, is_primary FROM product_images
+             WHERE product_id IN (${spPh}) AND image_url IS NOT NULL AND image_url != ''
+             ORDER BY is_primary DESC, id ASC`,
+            soldProdIds
+          ),
+          query(
+            `SELECT branch_id, product_id, stock FROM branch_stocks WHERE product_id IN (${spPh})`,
+            soldProdIds
+          )
+        ]);
 
-    // 6. Top 5 Best-Selling Products in Selected Period
-    const topProductsRows = await query(`
-      SELECT
-        oi.product_name,
-        oi.product_id,
-        COALESCE(SUM(oi.quantity), 0) AS units_sold,
-        COALESCE(SUM(oi.total), 0) AS total_revenue
-      FROM order_items oi
-      JOIN orders o ON oi.order_id = o.id
-      ${whereClause}
-      GROUP BY oi.product_name, oi.product_id
-      ORDER BY total_revenue DESC
-      LIMIT 5
-    `, dateParams);
+        const pvByProd = new Map();
+        for (const pv of pvRows) {
+          if (!pvByProd.has(pv.product_id)) pvByProd.set(pv.product_id, []);
+          pvByProd.get(pv.product_id).push(pv);
+        }
+        const piByProd = new Map();
+        const primaryPiByProd = new Map();
+        for (const pi of piRows) {
+          if (!primaryPiByProd.has(pi.product_id)) primaryPiByProd.set(pi.product_id, pi.image_url);
+          if (pi.color_name) {
+            if (!piByProd.has(pi.product_id)) piByProd.set(pi.product_id, []);
+            piByProd.get(pi.product_id).push(pi);
+          }
+        }
+        const bsMap = new Map();
+        for (const bs of bsRows) {
+          bsMap.set(`${bs.branch_id}:${bs.product_id}`, bs.stock);
+        }
 
-    // 7. Inventory Health Snapshot (Branch-specific stock if branch scoped, otherwise global warehouse)
-    let activeProductsCount = 0;
-    let lowStockCount = 0;
-    let outOfStockCount = 0;
+        timeframeSoldProducts = rawSoldProducts.map(row => {
+          const vInfo = row.variant_info ? String(row.variant_info).trim() : '';
+          const vInfoLower = vInfo.toLowerCase();
+          const pvList = pvByProd.get(row.product_id) || [];
+          const piList = piByProd.get(row.product_id) || [];
 
-    if (effectiveBranchId) {
-      const activeRes = await query(`SELECT COUNT(*) AS total_active FROM branch_stocks WHERE branch_id = ? AND is_active = 1`, [effectiveBranchId]);
-      const lowStockRes = await query(`SELECT COUNT(*) AS count FROM branch_stocks WHERE branch_id = ? AND stock <= low_stock_threshold AND stock > 0 AND is_active = 1`, [effectiveBranchId]);
-      const outOfStockRes = await query(`SELECT COUNT(*) AS count FROM branch_stocks WHERE branch_id = ? AND stock <= 0 AND is_active = 1`, [effectiveBranchId]);
+          const pvMatch = vInfo
+            ? pvList.find(pv => {
+                const m = pv.model_name ? String(pv.model_name).trim().toLowerCase() : '';
+                const c = pv.color_name ? String(pv.color_name).trim().toLowerCase() : '';
+                return (m && (m === vInfoLower || vInfoLower.includes(m))) || (c && (c === vInfoLower || vInfoLower.includes(c)));
+              })
+            : null;
+          const piMatch = vInfo
+            ? piList.find(pi => {
+                const c = pi.color_name ? String(pi.color_name).trim().toLowerCase() : '';
+                return c && (c === vInfoLower || vInfoLower.includes(c));
+              })
+            : null;
 
-      activeProductsCount = activeRes[0]?.total_active || 0;
-      lowStockCount = lowStockRes[0]?.count || 0;
-      outOfStockCount = outOfStockRes[0]?.count || 0;
-    } else {
-      const activeProductsRes = await query(`SELECT COUNT(id) AS total_active FROM products WHERE is_active = TRUE`);
-      const lowStockRes = await query(`SELECT COUNT(DISTINCT product_id) AS count FROM product_variants WHERE stock_quantity <= 10`);
-      const outOfStockRes = await query(`SELECT COUNT(DISTINCT product_id) AS count FROM product_variants WHERE stock_quantity <= 0`);
+          const itemImg = row.item_image_url && String(row.item_image_url).trim() !== '' && !String(row.item_image_url).includes('brand-logo')
+            ? row.item_image_url
+            : null;
 
-      activeProductsCount = activeProductsRes[0]?.total_active || 0;
-      lowStockCount = lowStockRes[0]?.count || 0;
-      outOfStockCount = outOfStockRes[0]?.count || 0;
+          const resolvedImage =
+            (pvMatch && pvMatch.image_url) ||
+            (piMatch && piMatch.image_url) ||
+            itemImg ||
+            primaryPiByProd.get(row.product_id) ||
+            row.item_image_url ||
+            null;
+
+          const branchStockKey = `${row.branch_id}:${row.product_id}`;
+          const remainingStock = bsMap.has(branchStockKey)
+            ? bsMap.get(branchStockKey)
+            : (row.main_product_stock ?? 0);
+
+          const { item_image_url, main_product_stock, branch_id: _bid, ...cleanRow } = row;
+          return {
+            ...cleanRow,
+            image: resolvedImage,
+            remaining_stock: remainingStock
+          };
+        });
+      }
     }
 
-    // 8. Recent Combined Feed (Online Orders & POS Bills) - Filtered by branch if scoped
-    const recentBranchSql = effectiveBranchId ? `AND branch_id = ?` : ``;
-    const recentParams = effectiveBranchId ? [effectiveBranchId] : [];
-    const recentFeed = await query(`
-      SELECT id, order_number, customer_name, customer_phone, total_amount, payment_method, order_status, order_type, branch_id, created_at
-      FROM orders
-      WHERE COALESCE(is_accountable, 1) = 1 ${recentBranchSql}
-      ORDER BY created_at DESC
-      LIMIT 8
-    `, recentParams);
-
-    // Active Branch Info (if scoped)
-    let activeBranchInfo = null;
-    if (effectiveBranchId) {
-      const bRows = await query('SELECT id, name, code FROM branches WHERE id = ?', [effectiveBranchId]);
-      if (bRows.length > 0) activeBranchInfo = bRows[0];
-    }
-
-    // 9. Products Sold in Selected Timeframe (Aggregated sales, revenue & quantities)
-    let timeframeSoldProducts = [];
-    try {
-      const timeframeSoldSql = `
-        SELECT
-          oi.product_id,
-          oi.product_name,
-          oi.variant_info,
-          COALESCE(
-            (SELECT pv.image_url FROM product_variants pv 
-             WHERE pv.product_id = oi.product_id 
-               AND pv.image_url IS NOT NULL AND pv.image_url != ''
-               AND (
-                 pv.model_name = oi.variant_info 
-                 OR pv.color_name = oi.variant_info 
-                 OR oi.variant_info LIKE CONCAT('%', pv.model_name, '%')
-                 OR oi.variant_info LIKE CONCAT('%', pv.color_name, '%')
-               )
-             LIMIT 1),
-            (SELECT pi.image_url FROM product_images pi 
-             WHERE pi.product_id = oi.product_id 
-               AND pi.image_url IS NOT NULL AND pi.image_url != ''
-               AND (
-                 pi.color_name = oi.variant_info 
-                 OR oi.variant_info LIKE CONCAT('%', pi.color_name, '%')
-               )
-             LIMIT 1),
-            CASE 
-              WHEN MAX(oi.image_url) IS NOT NULL AND MAX(oi.image_url) != '' AND MAX(oi.image_url) NOT LIKE '%brand-logo%' THEN MAX(oi.image_url)
-              ELSE NULL
-            END,
-            (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, id ASC LIMIT 1),
-            MAX(oi.image_url)
-          ) AS image,
-          p.brand,
-          c.name AS category_name,
-          oi.price AS unit_price,
-          SUM(oi.quantity) AS sold_qty,
-          SUM(oi.total) AS total_revenue,
-          COUNT(DISTINCT o.id) AS order_count,
-          MAX(o.created_at) AS last_sold_at,
-          COALESCE(b.name, 'Main Branch') AS branch_name,
-          b.code AS branch_code,
-          COALESCE(
-            (SELECT stock FROM branch_stocks WHERE branch_id = o.branch_id AND product_id = oi.product_id LIMIT 1),
-            (SELECT stock FROM products WHERE id = oi.product_id LIMIT 1),
-            0
-          ) AS remaining_stock
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        LEFT JOIN products p ON oi.product_id = p.id
-        LEFT JOIN categories c ON p.category_id = c.id
-        LEFT JOIN branches b ON o.branch_id = b.id
-        ${whereClause}
-        GROUP BY oi.product_id, oi.product_name, oi.variant_info, oi.price, p.brand, c.name, b.name, b.code, o.branch_id
-        ORDER BY sold_qty DESC, total_revenue DESC
-      `;
-      timeframeSoldProducts = await query(timeframeSoldSql, dateParams);
-    } catch (e) {
-      console.warn('Could not fetch timeframe sold products:', e.message);
-    }
-
-    // 10. Products Moved / Allocated to Branch with Sold & Remaining Quantities
+    // 10. Products Moved / Allocated to Branch (opt-in via ?include_moved=1 since Dashboard no longer renders it)
     let movedProducts = [];
     let todayMovedProducts = [];
     let branchSoldItems = [];
+    if (req.query.include_moved === '1') {
+      const stockSelect = `
+        bs.id, bs.branch_id, bs.product_id, bs.stock AS remaining_qty, bs.stock, bs.low_stock_threshold, bs.updated_at, bs.is_active,
+        b.name AS branch_name, b.code AS branch_code,
+        p.name AS product_name, p.price, p.sale_price, p.mrp, p.barcode_short_name,
+        COALESCE(p.stock, 0) AS main_branch_stock,
+        (SELECT image_url FROM product_images WHERE product_id = p.id ORDER BY is_primary DESC, id ASC LIMIT 1) AS image,
+        c.name AS category_name,
+        COALESCE((
+          SELECT SUM(oi.quantity)
+          FROM order_items oi
+          JOIN orders o ON oi.order_id = o.id
+          WHERE o.branch_id = bs.branch_id
+            AND o.order_status != 'cancelled'
+            AND (oi.product_id = bs.product_id OR oi.product_name = p.name)
+        ), 0) AS sold_qty,
+        COALESCE((
+          SELECT SUM(oi.total)
+          FROM order_items oi
+          JOIN orders o ON oi.order_id = o.id
+          WHERE o.branch_id = bs.branch_id
+            AND o.order_status != 'cancelled'
+            AND (oi.product_id = bs.product_id OR oi.product_name = p.name)
+        ), 0) AS sold_revenue
+      `;
 
-    const stockSelect = `
-      bs.id, bs.branch_id, bs.product_id, bs.stock AS remaining_qty, bs.stock, bs.low_stock_threshold, bs.updated_at, bs.is_active,
-      b.name AS branch_name, b.code AS branch_code,
-      p.name AS product_name, p.price, p.sale_price, p.mrp, p.barcode_short_name,
-      COALESCE(p.stock, 0) AS main_branch_stock,
-      (SELECT image_url FROM product_images WHERE product_id = p.id ORDER BY is_primary DESC, id ASC LIMIT 1) AS image,
-      c.name AS category_name,
-      COALESCE((
-        SELECT SUM(oi.quantity)
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        WHERE o.branch_id = bs.branch_id
-          AND o.order_status != 'cancelled'
-          AND (oi.product_id = bs.product_id OR oi.product_name = p.name)
-      ), 0) AS sold_qty,
-      COALESCE((
-        SELECT SUM(oi.total)
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        WHERE o.branch_id = bs.branch_id
-          AND o.order_status != 'cancelled'
-          AND (oi.product_id = bs.product_id OR oi.product_name = p.name)
-      ), 0) AS sold_revenue
-    `;
+      if (effectiveBranchId) {
+        [movedProducts, todayMovedProducts, branchSoldItems] = await Promise.all([
+          query(`
+            SELECT ${stockSelect}
+            FROM branch_stocks bs
+            JOIN branches b ON bs.branch_id = b.id
+            JOIN products p ON bs.product_id = p.id
+            LEFT JOIN categories c ON p.category_id = c.id
+            WHERE bs.branch_id = ?
+            ORDER BY bs.updated_at DESC
+            LIMIT 50
+          `, [effectiveBranchId]),
+          query(`
+            SELECT ${stockSelect}
+            FROM branch_stocks bs
+            JOIN branches b ON bs.branch_id = b.id
+            JOIN products p ON bs.product_id = p.id
+            LEFT JOIN categories c ON p.category_id = c.id
+            WHERE bs.branch_id = ? AND DATE(bs.updated_at) = CURDATE()
+            ORDER BY bs.updated_at DESC
+          `, [effectiveBranchId]),
+          query(`
+            SELECT oi.product_id, oi.product_name,
+                   SUM(oi.quantity) AS sold_qty,
+                   SUM(oi.total) AS total_revenue,
+                   MAX(o.created_at) AS last_sold_at,
+                   COALESCE(bs.stock, 0) AS remaining_qty,
+                   (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, id ASC LIMIT 1) AS image,
+                   p.price, p.mrp
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            LEFT JOIN products p ON oi.product_id = p.id
+            LEFT JOIN branch_stocks bs ON bs.branch_id = o.branch_id AND bs.product_id = oi.product_id
+            WHERE o.branch_id = ? AND o.order_status != 'cancelled'
+            GROUP BY oi.product_id, oi.product_name, bs.stock, p.price, p.mrp
+            ORDER BY sold_qty DESC
+            LIMIT 50
+          `, [effectiveBranchId])
+        ]);
+      } else {
+        [movedProducts, todayMovedProducts, branchSoldItems] = await Promise.all([
+          query(`
+            SELECT ${stockSelect}
+            FROM branch_stocks bs
+            JOIN branches b ON bs.branch_id = b.id
+            JOIN products p ON bs.product_id = p.id
+            LEFT JOIN categories c ON p.category_id = c.id
+            ORDER BY bs.updated_at DESC
+            LIMIT 50
+          `),
+          query(`
+            SELECT ${stockSelect}
+            FROM branch_stocks bs
+            JOIN branches b ON bs.branch_id = b.id
+            JOIN products p ON bs.product_id = p.id
+            LEFT JOIN categories c ON p.category_id = c.id
+            WHERE DATE(bs.updated_at) = CURDATE()
+            ORDER BY bs.updated_at DESC
+          `),
+          query(`
+            SELECT oi.product_id, oi.product_name, o.branch_id,
+                   b.name AS branch_name, b.code AS branch_code,
+                   SUM(oi.quantity) AS sold_qty,
+                   SUM(oi.total) AS total_revenue,
+                   MAX(o.created_at) AS last_sold_at,
+                   COALESCE(bs.stock, 0) AS remaining_qty,
+                   (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, id ASC LIMIT 1) AS image,
+                   p.price, p.mrp
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            LEFT JOIN branches b ON o.branch_id = b.id
+            LEFT JOIN products p ON oi.product_id = p.id
+            LEFT JOIN branch_stocks bs ON bs.branch_id = o.branch_id AND bs.product_id = oi.product_id
+            WHERE o.branch_id IS NOT NULL AND o.order_status != 'cancelled'
+            GROUP BY oi.product_id, oi.product_name, o.branch_id, b.name, b.code, bs.stock, p.price, p.mrp
+            ORDER BY sold_qty DESC
+            LIMIT 50
+          `)
+        ]);
+      }
 
-    if (effectiveBranchId) {
-      movedProducts = await query(`
-        SELECT ${stockSelect}
-        FROM branch_stocks bs
-        JOIN branches b ON bs.branch_id = b.id
-        JOIN products p ON bs.product_id = p.id
-        LEFT JOIN categories c ON p.category_id = c.id
-        WHERE bs.branch_id = ?
-        ORDER BY bs.updated_at DESC
-        LIMIT 50
-      `, [effectiveBranchId]);
+      movedProducts = movedProducts.map(p => ({
+        ...p,
+        remaining_qty: parseInt(p.stock, 10) || 0,
+        sold_qty: parseInt(p.sold_qty, 10) || 0,
+        total_allocated: (parseInt(p.stock, 10) || 0) + (parseInt(p.sold_qty, 10) || 0)
+      }));
 
-      todayMovedProducts = await query(`
-        SELECT ${stockSelect}
-        FROM branch_stocks bs
-        JOIN branches b ON bs.branch_id = b.id
-        JOIN products p ON bs.product_id = p.id
-        LEFT JOIN categories c ON p.category_id = c.id
-        WHERE bs.branch_id = ? AND DATE(bs.updated_at) = CURDATE()
-        ORDER BY bs.updated_at DESC
-      `, [effectiveBranchId]);
-
-      branchSoldItems = await query(`
-        SELECT oi.product_id, oi.product_name,
-               SUM(oi.quantity) AS sold_qty,
-               SUM(oi.total) AS total_revenue,
-               MAX(o.created_at) AS last_sold_at,
-               COALESCE(bs.stock, 0) AS remaining_qty,
-               (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, id ASC LIMIT 1) AS image,
-               p.price, p.mrp
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        LEFT JOIN products p ON oi.product_id = p.id
-        LEFT JOIN branch_stocks bs ON bs.branch_id = o.branch_id AND bs.product_id = oi.product_id
-        WHERE o.branch_id = ? AND o.order_status != 'cancelled'
-        GROUP BY oi.product_id, oi.product_name, bs.stock, p.price, p.mrp
-        ORDER BY sold_qty DESC
-        LIMIT 50
-      `, [effectiveBranchId]);
-    } else {
-      movedProducts = await query(`
-        SELECT ${stockSelect}
-        FROM branch_stocks bs
-        JOIN branches b ON bs.branch_id = b.id
-        JOIN products p ON bs.product_id = p.id
-        LEFT JOIN categories c ON p.category_id = c.id
-        ORDER BY bs.updated_at DESC
-        LIMIT 50
-      `);
-
-      todayMovedProducts = await query(`
-        SELECT ${stockSelect}
-        FROM branch_stocks bs
-        JOIN branches b ON bs.branch_id = b.id
-        JOIN products p ON bs.product_id = p.id
-        LEFT JOIN categories c ON p.category_id = c.id
-        WHERE DATE(bs.updated_at) = CURDATE()
-        ORDER BY bs.updated_at DESC
-      `);
-
-      branchSoldItems = await query(`
-        SELECT oi.product_id, oi.product_name, o.branch_id,
-               b.name AS branch_name, b.code AS branch_code,
-               SUM(oi.quantity) AS sold_qty,
-               SUM(oi.total) AS total_revenue,
-               MAX(o.created_at) AS last_sold_at,
-               COALESCE(bs.stock, 0) AS remaining_qty,
-               (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, id ASC LIMIT 1) AS image,
-               p.price, p.mrp
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        LEFT JOIN branches b ON o.branch_id = b.id
-        LEFT JOIN products p ON oi.product_id = p.id
-        LEFT JOIN branch_stocks bs ON bs.branch_id = o.branch_id AND bs.product_id = oi.product_id
-        WHERE o.branch_id IS NOT NULL AND o.order_status != 'cancelled'
-        GROUP BY oi.product_id, oi.product_name, o.branch_id, b.name, b.code, bs.stock, p.price, p.mrp
-        ORDER BY sold_qty DESC
-        LIMIT 50
-      `);
+      todayMovedProducts = todayMovedProducts.map(p => ({
+        ...p,
+        remaining_qty: parseInt(p.stock, 10) || 0,
+        sold_qty: parseInt(p.sold_qty, 10) || 0,
+        total_allocated: (parseInt(p.stock, 10) || 0) + (parseInt(p.sold_qty, 10) || 0)
+      }));
     }
-
-    // Format remaining and total allocated numbers
-    movedProducts = movedProducts.map(p => ({
-      ...p,
-      remaining_qty: parseInt(p.stock, 10) || 0,
-      sold_qty: parseInt(p.sold_qty, 10) || 0,
-      total_allocated: (parseInt(p.stock, 10) || 0) + (parseInt(p.sold_qty, 10) || 0)
-    }));
-
-    todayMovedProducts = todayMovedProducts.map(p => ({
-      ...p,
-      remaining_qty: parseInt(p.stock, 10) || 0,
-      sold_qty: parseInt(p.sold_qty, 10) || 0,
-      total_allocated: (parseInt(p.stock, 10) || 0) + (parseInt(p.sold_qty, 10) || 0)
-    }));
 
     const totalAllocatedUnits = movedProducts.reduce((sum, p) => sum + (p.total_allocated || 0), 0);
     const totalRemainingUnits = movedProducts.reduce((sum, p) => sum + (p.remaining_qty || 0), 0);

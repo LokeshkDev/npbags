@@ -1,11 +1,41 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { getAdminToken, setAdminToken, removeAdminToken, loginAdmin } from './api';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 const AdminAuthContext = createContext(null);
+const PROFILE_REFRESH_INTERVAL_MS = 60 * 1000;
+
+function checkRestrictedRoute(user, pathname) {
+  if (!user || user.role === 'admin' || pathname === '/login' || pathname === '/dashboard') {
+    return null;
+  }
+  if (pathname.startsWith('/branches') || pathname.startsWith('/settings')) {
+    return '/dashboard';
+  }
+  if (Array.isArray(user.allowed_menus) && user.allowed_menus.length > 0) {
+    const routeKeyMap = {
+      '/pos': 'pos',
+      '/orders': 'orders',
+      '/inventory': 'inventory',
+      '/products': 'products',
+      '/categories': 'categories',
+      '/barcodes': 'barcodes',
+      '/customers': 'customers',
+      '/salespersons': 'salespersons',
+      '/vendors': 'vendors',
+      '/audit-logs': 'audit_logs',
+      '/cms': 'cms'
+    };
+    const matchedKey = Object.keys(routeKeyMap).find(k => pathname.startsWith(k));
+    if (matchedKey && !user.allowed_menus.includes(routeKeyMap[matchedKey])) {
+      return '/dashboard';
+    }
+  }
+  return null;
+}
 
 export function AdminAuthProvider({ children }) {
   const router = useRouter();
@@ -13,11 +43,19 @@ export function AdminAuthProvider({ children }) {
 
   const [adminUser, setAdminUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const lastRefreshRef = useRef(0);
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
 
   // Re-fetch current user profile and live allowed_menus permissions from database
-  const refreshProfile = useCallback(async () => {
+  const refreshProfile = useCallback(async (force = false) => {
     const token = getAdminToken();
     if (!token) return null;
+    const now = Date.now();
+    if (!force && lastRefreshRef.current > 0 && (now - lastRefreshRef.current) < PROFILE_REFRESH_INTERVAL_MS) {
+      return null;
+    }
+    lastRefreshRef.current = now;
     try {
       const res = await fetch(`${API_BASE}/auth/me`, {
         headers: { Authorization: `Bearer ${token}` }
@@ -28,12 +66,14 @@ export function AdminAuthProvider({ children }) {
         if (fresh) {
           setAdminUser(fresh);
           localStorage.setItem('npgrand_admin_user', JSON.stringify(fresh));
+          const redirectTarget = checkRestrictedRoute(fresh, pathnameRef.current);
+          if (redirectTarget) router.replace(redirectTarget);
           return fresh;
         }
       } else if (res.status === 401) {
         removeAdminToken();
         setAdminUser(null);
-        if (pathname !== '/login') {
+        if (pathnameRef.current !== '/login') {
           router.push('/login?expired=1');
         }
         return null;
@@ -42,7 +82,7 @@ export function AdminAuthProvider({ children }) {
       console.warn('Could not refresh admin user profile:', e);
     }
     return null;
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     const token = getAdminToken();
@@ -57,35 +97,19 @@ export function AdminAuthProvider({ children }) {
       return;
     }
 
+    let hydrated = false;
     if (storedUser) {
       try {
         const user = JSON.parse(storedUser);
         setAdminUser(user);
+        hydrated = true;
 
-        // Menu route guard for restricted branch users
-        if (user.role !== 'admin' && pathname !== '/login' && pathname !== '/dashboard') {
-          if (pathname.startsWith('/branches') || pathname.startsWith('/settings')) {
-            router.replace('/dashboard');
-          } else if (Array.isArray(user.allowed_menus) && user.allowed_menus.length > 0) {
-            const routeKeyMap = {
-              '/pos': 'pos',
-              '/orders': 'orders',
-              '/inventory': 'inventory',
-              '/products': 'products',
-              '/categories': 'categories',
-              '/barcodes': 'barcodes',
-              '/customers': 'customers',
-              '/salespersons': 'salespersons',
-              '/vendors': 'vendors',
-              '/audit-logs': 'audit_logs',
-              '/cms': 'cms'
-            };
-            const matchedKey = Object.keys(routeKeyMap).find(k => pathname.startsWith(k));
-            if (matchedKey && !user.allowed_menus.includes(routeKeyMap[matchedKey])) {
-              router.replace('/dashboard');
-            }
-          }
+        const redirectTarget = checkRestrictedRoute(user, pathname);
+        if (redirectTarget) {
+          router.replace(redirectTarget);
         }
+        // Unlock UI immediately from cached session while /auth/me validates silently in background
+        setLoading(false);
       } catch (e) {
         removeAdminToken();
         setAdminUser(null);
@@ -96,8 +120,10 @@ export function AdminAuthProvider({ children }) {
         return;
       }
     }
-    // Always pull live permissions from server on mount/transition to reflect permission edits instantly
-    refreshProfile().finally(() => setLoading(false));
+
+    refreshProfile(false).finally(() => {
+      if (!hydrated) setLoading(false);
+    });
   }, [pathname, router, refreshProfile]);
 
   // Real-time synchronization across tabs and when user permissions are updated
@@ -107,14 +133,17 @@ export function AdminAuthProvider({ children }) {
         setAdminUser(e.detail);
         localStorage.setItem('npgrand_admin_user', JSON.stringify(e.detail));
       } else {
-        refreshProfile();
+        refreshProfile(true);
       }
     };
+    const handleFocus = () => refreshProfile(false);
     window.addEventListener('np_user_updated', handleUserUpdate);
     window.addEventListener('storage', handleUserUpdate);
+    window.addEventListener('focus', handleFocus);
     return () => {
       window.removeEventListener('np_user_updated', handleUserUpdate);
       window.removeEventListener('storage', handleUserUpdate);
+      window.removeEventListener('focus', handleFocus);
     };
   }, [refreshProfile]);
 

@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
   getAdminCustomers,
   getAdminCustomerById,
@@ -59,30 +60,38 @@ export default function AdminCustomersPage() {
     setTimeout(() => setStatusMsg({ type: '', text: '' }), 4000);
   };
 
+  const debouncedSearch = useDebouncedValue(search, 220);
+  const fetchAbortRef = useRef(null);
+
   // Fetch all customers
   const loadCustomers = async (searchTerm = '') => {
+    if (fetchAbortRef.current) fetchAbortRef.current.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
     setLoading(true);
     try {
-      const data = await getAdminCustomers(searchTerm);
+      const data = await getAdminCustomers(searchTerm, { signal: controller.signal });
       if (Array.isArray(data)) {
         setCustomers(data);
       }
     } catch (err) {
-      showToast('error', err.message || 'Failed to load customers');
+      if (err?.name !== 'AbortError') {
+        showToast('error', err.message || 'Failed to load customers');
+      }
     } finally {
-      setLoading(false);
+      if (fetchAbortRef.current === controller) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadCustomers(search);
-  }, []);
+    loadCustomers(debouncedSearch);
+  }, [debouncedSearch]);
 
-  // Search handler with debounce effect
+  // Search handler (debounced via debouncedSearch effect above)
   const handleSearchChange = (e) => {
-    const val = e.target.value;
-    setSearch(val);
-    loadCustomers(val);
+    setSearch(e.target.value);
   };
 
   // Filter customers by role

@@ -151,7 +151,7 @@ test('createProduct saves the scanned barcode when it is unique', async () => {
 
   assert.deepEqual(db.state.stockUpdates, [['canvas-tote']]);
   assert.equal(db.state.variantInserts.length, 1);
-  assert.equal(db.state.variantInserts[0][4], 0, 'missing variant stock defaults to 0');
+  assert.equal(db.state.variantInserts[0][5], 0, 'missing variant stock defaults to 0');
 
   assert.equal(db.state.barcodeInserts.length, 1);
   assert.deepEqual(db.state.barcodeInserts[0], ['canvas-tote', 'NP-NEW-123', 5, 7]);
@@ -167,7 +167,7 @@ test('createProduct preserves an explicitly supplied variant quantity', async ()
 
   assert.equal(res.statusCode, 201);
   assert.equal(db.state.variantInserts.length, 1);
-  assert.equal(db.state.variantInserts[0][4], 7);
+  assert.equal(db.state.variantInserts[0][5], 7);
 });
 
 test('createProduct generates a fresh barcode when the scanned code already exists', async () => {

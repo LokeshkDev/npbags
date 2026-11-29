@@ -606,9 +606,7 @@ async function getBranchTransferCatalog(req, res, next) {
              COALESCE(p.stock, 0) AS main_stock,
              c.name AS category_name,
              COALESCE(bs.stock, 0) AS branch_stock,
-             COALESCE(bs.is_active, 1) AS is_branch_active,
-             (SELECT barcode FROM product_barcodes WHERE product_id = p.id AND status = 'active' ORDER BY is_primary DESC, id ASC LIMIT 1) AS barcode,
-             (SELECT image_url FROM product_images WHERE product_id = p.id ORDER BY is_primary DESC, id ASC LIMIT 1) AS image
+             COALESCE(bs.is_active, 1) AS is_branch_active
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ?
@@ -647,29 +645,64 @@ async function getBranchTransferCatalog(req, res, next) {
     const productIds = products.map(p => p.id);
     const placeholders = productIds.map(() => '?').join(',');
 
-    // Fetch all variants for these products
-    const variants = await query(`
-      SELECT pv.id, pv.product_id, pv.color_name, pv.color_hex, pv.model_name, pv.size_name,
-             COALESCE(pv.stock_quantity, 0) AS main_stock,
-             pv.purchase_price, pv.purchase_rate_alias, pv.price, pv.sale_price, pv.mrp, pv.sku,
-             pv.image_url,
-             COALESCE(
-               NULLIF(pv.image_url, ''),
-               (SELECT pi.image_url FROM product_images pi 
-                WHERE pi.product_id = pv.product_id AND pi.image_url IS NOT NULL AND pi.image_url != ''
-                  AND (pi.color_name = pv.model_name OR pi.color_name = pv.color_name)
-                LIMIT 1)
-             ) AS effective_image,
-             COALESCE(bvs.stock, 0) AS branch_stock,
-             (SELECT barcode FROM product_barcodes WHERE variant_id = pv.id AND status = 'active' LIMIT 1) AS barcode
-      FROM product_variants pv
-      LEFT JOIN branch_variant_stocks bvs ON bvs.variant_id = pv.id AND bvs.branch_id = ?
-      WHERE pv.product_id IN (${placeholders})
-      ORDER BY pv.id ASC
-    `, [branchId, ...productIds]);
+    // Batch fetch variants, images, and active barcodes in 3 parallel queries (zero correlated subqueries)
+    const [variants, allImages, allBarcodes] = await Promise.all([
+      query(`
+        SELECT pv.id, pv.product_id, pv.color_name, pv.color_hex, pv.model_name, pv.size_name,
+               COALESCE(pv.stock_quantity, 0) AS main_stock,
+               pv.purchase_price, pv.purchase_rate_alias, pv.price, pv.sale_price, pv.mrp, pv.sku,
+               pv.image_url,
+               COALESCE(bvs.stock, 0) AS branch_stock
+        FROM product_variants pv
+        LEFT JOIN branch_variant_stocks bvs ON bvs.variant_id = pv.id AND bvs.branch_id = ?
+        WHERE pv.product_id IN (${placeholders})
+        ORDER BY pv.id ASC
+      `, [branchId, ...productIds]),
+      query(
+        `SELECT product_id, image_url, color_name, is_primary FROM product_images
+         WHERE product_id IN (${placeholders}) ORDER BY is_primary DESC, id ASC`,
+        productIds
+      ),
+      query(
+        `SELECT product_id, variant_id, barcode, is_primary FROM product_barcodes
+         WHERE product_id IN (${placeholders}) AND status = 'active'
+         ORDER BY is_primary DESC, id ASC`,
+        productIds
+      )
+    ]);
+
+    const primaryImageByProd = new Map();
+    const colorImagesByProd = new Map();
+    for (const img of allImages) {
+      if (!primaryImageByProd.has(img.product_id) && img.image_url) {
+        primaryImageByProd.set(img.product_id, img.image_url);
+      }
+      if (img.image_url && img.color_name) {
+        if (!colorImagesByProd.has(img.product_id)) colorImagesByProd.set(img.product_id, []);
+        colorImagesByProd.get(img.product_id).push(img);
+      }
+    }
+
+    const primaryBarcodeByProd = new Map();
+    const barcodeByVar = new Map();
+    for (const b of allBarcodes) {
+      if (!primaryBarcodeByProd.has(b.product_id)) primaryBarcodeByProd.set(b.product_id, b.barcode);
+      if (b.variant_id && !barcodeByVar.has(b.variant_id)) barcodeByVar.set(b.variant_id, b.barcode);
+    }
 
     const variantMap = new Map();
     for (const v of variants) {
+      v.barcode = barcodeByVar.get(v.id) || null;
+      if (v.image_url && String(v.image_url).trim()) {
+        v.effective_image = v.image_url;
+      } else {
+        const imgs = colorImagesByProd.get(v.product_id) || [];
+        const matchedImg = imgs.find(img =>
+          (v.model_name && img.color_name === v.model_name) ||
+          (v.color_name && img.color_name === v.color_name)
+        );
+        v.effective_image = matchedImg ? matchedImg.image_url : null;
+      }
       if (!variantMap.has(v.product_id)) {
         variantMap.set(v.product_id, []);
       }
@@ -682,6 +715,8 @@ async function getBranchTransferCatalog(req, res, next) {
       const branchStock = sumVariantBranchStock > 0 ? sumVariantBranchStock : (Number(p.branch_stock) || 0);
       return {
         ...p,
+        barcode: primaryBarcodeByProd.get(p.id) || null,
+        image: primaryImageByProd.get(p.id) || null,
         branch_stock: branchStock,
         variants: pVariants
       };

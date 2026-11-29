@@ -705,67 +705,107 @@ async function getAllOrdersAdmin(req, res, next) {
       params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
     }
 
-    sql += ` ORDER BY o.created_at DESC`;
-    const offset = (parseInt(page, 10) - 1) * parseInt(limit, 10);
-    sql += ` LIMIT ? OFFSET ?`;
-    params.push(parseInt(limit, 10), offset);
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+    const parsedLimit = Math.max(1, parseInt(limit, 10) || 20);
+    const offset = (parsedPage - 1) * parsedLimit;
 
-    const orders = await query(sql, params);
+    // Build shared filter SQL once so count and list queries stay in sync
+    let filterSql = '';
+    const filterParams = [];
+    if (is_accountable === '0' || is_accountable === 0) {
+      filterSql += ` AND o.is_accountable = 0`;
+    } else if (is_accountable !== 'all') {
+      filterSql += ` AND COALESCE(o.is_accountable, 1) = 1`;
+    }
+    if (effectiveBranchId) {
+      filterSql += ` AND (o.branch_id = ? OR (o.branch_id IS NULL AND ? = 1))`;
+      filterParams.push(effectiveBranchId, effectiveBranchId);
+    }
+    if (status && status !== 'all') {
+      filterSql += ` AND o.order_status = ?`;
+      filterParams.push(status);
+    }
+    if (search) {
+      filterSql += ` AND (o.order_number LIKE ? OR o.customer_name LIKE ? OR o.customer_email LIKE ? OR o.customer_phone LIKE ?)`;
+      filterParams.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    }
 
-    for (const order of orders) {
-      const items = await query(
-        `SELECT oi.*,
-          (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, display_order ASC, id ASC LIMIT 1) AS db_primary_image
-         FROM order_items oi
-         WHERE oi.order_id = ?`,
-        [order.id]
+    const listSql = `SELECT o.*, b.name AS branch_name, b.code AS branch_code
+      FROM orders o
+      LEFT JOIN branches b ON o.branch_id = b.id
+      WHERE 1=1 ${filterSql}
+      ORDER BY o.created_at DESC
+      LIMIT ? OFFSET ?`;
+
+    const orders = await query(listSql, [...filterParams, parsedLimit, offset]);
+
+    // Batch fetch order items and fallback primary images in 2 queries instead of N+1
+    const itemsByOrderId = new Map();
+    if (orders.length > 0) {
+      const orderIds = orders.map(o => o.id);
+      const orderPlaceholders = orderIds.map(() => '?').join(',');
+      const allItems = await query(
+        `SELECT oi.* FROM order_items oi WHERE oi.order_id IN (${orderPlaceholders}) ORDER BY oi.id ASC`,
+        orderIds
       );
-      order.items = items.map(it => {
+
+      const fallbackProdIds = Array.from(new Set(
+        allItems
+          .filter(it => it.product_id && (!it.image_url || it.image_url.includes('best-handbag.png') || it.image_url.includes('brand-logo.png')))
+          .map(it => it.product_id)
+      ));
+
+      const primaryImgByProd = new Map();
+      if (fallbackProdIds.length > 0) {
+        const prodPlaceholders = fallbackProdIds.map(() => '?').join(',');
+        const imgRows = await query(
+          `SELECT product_id, image_url FROM product_images
+           WHERE product_id IN (${prodPlaceholders})
+           ORDER BY is_primary DESC, display_order ASC, id ASC`,
+          fallbackProdIds
+        );
+        for (const row of imgRows) {
+          if (!primaryImgByProd.has(row.product_id) && row.image_url) {
+            primaryImgByProd.set(row.product_id, row.image_url);
+          }
+        }
+      }
+
+      for (const it of allItems) {
         let finalImg = it.image_url;
         if (!finalImg || finalImg.includes('best-handbag.png') || finalImg.includes('brand-logo.png')) {
-          finalImg = it.db_primary_image || DEFAULT_PRODUCT_IMAGE;
+          finalImg = primaryImgByProd.get(it.product_id) || DEFAULT_PRODUCT_IMAGE;
         }
-        return {
+        if (!itemsByOrderId.has(it.order_id)) itemsByOrderId.set(it.order_id, []);
+        itemsByOrderId.get(it.order_id).push({
           ...it,
           image_url: finalImg,
           image: finalImg
-        };
-      });
+        });
+      }
+    }
+
+    for (const order of orders) {
+      order.items = itemsByOrderId.get(order.id) || [];
       if (typeof order.shipping_address === 'string') {
         try { order.shipping_address = JSON.parse(order.shipping_address); } catch (e) {}
       }
       order.customer_email = cleanCustomerEmail(order.customer_email);
     }
 
-    let countSql = `SELECT COUNT(*) AS total FROM orders WHERE 1=1`;
-    const countParams = [];
-    if (is_accountable === '0' || is_accountable === 0) {
-      countSql += ` AND is_accountable = 0`;
-    } else if (is_accountable !== 'all') {
-      countSql += ` AND COALESCE(is_accountable, 1) = 1`;
+    let total = orders.length;
+    if (parsedPage > 1 || orders.length >= parsedLimit) {
+      const countResult = await query(`SELECT COUNT(*) AS total FROM orders o WHERE 1=1 ${filterSql}`, filterParams);
+      total = countResult[0] ? countResult[0].total : orders.length;
     }
-    if (status && status !== 'all') {
-      countSql += ` AND order_status = ?`;
-      countParams.push(status);
-    }
-    if (search) {
-      countSql += ` AND (order_number LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR customer_phone LIKE ?)`;
-      countParams.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
-    }
-    if (effectiveBranchId) {
-      countSql += ` AND branch_id = ?`;
-      countParams.push(effectiveBranchId);
-    }
-    const countResult = await query(countSql, countParams);
-    const total = countResult[0] ? countResult[0].total : orders.length;
 
     return sendSuccess(res, {
       orders,
       pagination: {
         total,
-        page: parseInt(page, 10),
-        limit: parseInt(limit, 10),
-        pages: Math.ceil(total / parseInt(limit, 10))
+        page: parsedPage,
+        limit: parsedLimit,
+        pages: Math.ceil(total / parsedLimit)
       }
     });
   } catch (error) {

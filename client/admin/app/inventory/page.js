@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
@@ -174,11 +174,12 @@ export default function AdminInventoryPage() {
   };
 
   // Filtered and Sorted grouped products
+  const deferredSearch = useDeferredValue(search);
   const groupedProducts = useMemo(() => {
     return allGroupedProducts.filter(p => {
       // 1. Search text (matches product title, slug, barcode, brand, category, or child variants)
-      if (search.trim()) {
-        const q = search.toLowerCase();
+      if (deferredSearch.trim()) {
+        const q = deferredSearch.toLowerCase();
         const matchesName = p.name && p.name.toLowerCase().includes(q);
         const matchesSlug = p.slug && p.slug.toLowerCase().includes(q);
         const matchesCat = p.category_name && p.category_name.toLowerCase().includes(q);
@@ -241,7 +242,7 @@ export default function AdminInventoryPage() {
       if (a.created_at && b.created_at) return new Date(b.created_at) - new Date(a.created_at);
       return String(b.id).localeCompare(String(a.id));
     });
-  }, [allGroupedProducts, search, categoryFilter, brandFilter, stockFilter, badgeFilter, statusFilter, channelFilter, sortBy, categories]);
+  }, [allGroupedProducts, deferredSearch, categoryFilter, brandFilter, stockFilter, badgeFilter, statusFilter, channelFilter, sortBy, categories]);
 
   // Accordion toggle helpers
   const toggleProductAccordion = (productId) => {
@@ -852,6 +853,8 @@ export default function AdminInventoryPage() {
                           <img
                             src={product.image}
                             alt={product.name}
+                            loading="lazy"
+                            decoding="async"
                             style={{ width: '40px', height: '40px', borderRadius: '7px', objectFit: 'cover', border: '1px solid #cbd5e1', flexShrink: 0 }}
                           />
                         ) : (
@@ -928,6 +931,8 @@ export default function AdminInventoryPage() {
                                         <img
                                           src={v.effective_variant_image || v.image_url || product.image}
                                           alt={v.model_name || v.color_name || 'Variant'}
+                                          loading="lazy"
+                                          decoding="async"
                                           style={{
                                             width: '32px',
                                             height: '32px',

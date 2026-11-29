@@ -963,39 +963,53 @@ async function getAllPurchaseBills(req, res, next) {
       params.push(term, term, term, term, term, term);
     }
 
-    const totalRows = await query(
-      `SELECT COUNT(*) AS total FROM purchase_bills pb JOIN vendors v ON pb.vendor_id = v.id ${where}`,
-      params
-    );
-    const total = Number(totalRows[0]?.total || 0);
-
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
     const offset = (pageNum - 1) * limitNum;
 
-    const bills = await query(
-      `SELECT pb.*, v.name AS vendor_name, v.company_name AS vendor_company,
-              b.name AS branch_name, b.code AS branch_code,
-              (SELECT COUNT(*) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS item_count,
-              (SELECT COALESCE(SUM(quantity), 0) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS total_quantity
-       FROM purchase_bills pb
-       JOIN vendors v ON pb.vendor_id = v.id
-       LEFT JOIN branches b ON pb.branch_id = b.id
-       ${where}
-       ORDER BY pb.purchase_date DESC, pb.id DESC
-       LIMIT ? OFFSET ?`,
-      [...params, limitNum, offset]
-    );
+    const [bills, summaryRows] = await Promise.all([
+      query(
+        `SELECT pb.*, v.name AS vendor_name, v.company_name AS vendor_company,
+                b.name AS branch_name, b.code AS branch_code
+         FROM purchase_bills pb
+         JOIN vendors v ON pb.vendor_id = v.id
+         LEFT JOIN branches b ON pb.branch_id = b.id
+         ${where}
+         ORDER BY pb.purchase_date DESC, pb.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limitNum, offset]
+      ),
+      query(
+        `SELECT
+           COUNT(*) AS total_bills,
+           COALESCE(SUM(pb.grand_total), 0) AS total_purchase_value,
+           COALESCE(SUM(pb.amount_paid), 0) AS total_paid,
+           COALESCE(SUM(pb.outstanding_amount), 0) AS total_outstanding
+         FROM purchase_bills pb JOIN vendors v ON pb.vendor_id = v.id ${where}`,
+        params
+      )
+    ]);
 
-    const summaryRows = await query(
-      `SELECT
-         COUNT(*) AS total_bills,
-         COALESCE(SUM(pb.grand_total), 0) AS total_purchase_value,
-         COALESCE(SUM(pb.amount_paid), 0) AS total_paid,
-         COALESCE(SUM(pb.outstanding_amount), 0) AS total_outstanding
-       FROM purchase_bills pb JOIN vendors v ON pb.vendor_id = v.id ${where}`,
-      params
-    );
+    const summary = summaryRows[0] || {};
+    const total = Number(summary.total_bills || 0);
+
+    if (bills.length > 0) {
+      const billIds = bills.map(b => b.id);
+      const ph = billIds.map(() => '?').join(',');
+      const aggRows = await query(
+        `SELECT purchase_bill_id, COUNT(*) AS item_count, COALESCE(SUM(quantity), 0) AS total_quantity
+         FROM purchase_bill_items
+         WHERE purchase_bill_id IN (${ph})
+         GROUP BY purchase_bill_id`,
+        billIds
+      );
+      const aggMap = new Map(aggRows.map(r => [r.purchase_bill_id, r]));
+      bills.forEach(bill => {
+        const agg = aggMap.get(bill.id);
+        bill.item_count = agg ? Number(agg.item_count) : 0;
+        bill.total_quantity = agg ? Number(agg.total_quantity) : 0;
+      });
+    }
 
     return sendSuccess(res, {
       bills,
@@ -1005,7 +1019,7 @@ async function getAllPurchaseBills(req, res, next) {
         limit: limitNum,
         pages: Math.ceil(total / limitNum)
       },
-      summary: summaryRows[0] || {}
+      summary
     });
   } catch (error) {
     next(error);

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Sidebar } from '../../components/Sidebar';
@@ -1526,7 +1526,7 @@ export default function AdminProductsPage() {
   };
 
   // Flat list of every category (any depth) with its indent level, for dropdowns
-  const categoryOptions = (() => {
+  const categoryOptions = useMemo(() => {
     const options = [];
     const visited = new Set();
     const walk = (parentId, depth) => {
@@ -1545,40 +1545,76 @@ export default function AdminProductsPage() {
       if (!visited.has(String(cat.id))) options.push({ cat, depth: 0 });
     });
     return options;
-  })();
+  }, [categories]);
 
-  const getCategoryProductCount = (catId) => {
-    const cidStr = String(catId);
-    const allIds = [cidStr, ...getDescendantIds(catId)];
-    return products.filter(p => allIds.includes(String(p.category_id || '')) || (p.parent_id && allIds.includes(String(p.parent_id)))).length;
-  };
+  const categoryProductCounts = useMemo(() => {
+    const counts = new Map();
+    const list = Array.isArray(products) ? products : [];
+    for (const cat of categories) {
+      const cidStr = String(cat.id);
+      const allIds = new Set([cidStr, ...getDescendantIds(cat.id)]);
+      let cnt = 0;
+      for (const p of list) {
+        if (allIds.has(String(p.category_id || '')) || (p.parent_id && allIds.has(String(p.parent_id)))) {
+          cnt++;
+        }
+      }
+      counts.set(cidStr, cnt);
+    }
+    return counts;
+  }, [products, categories]);
 
-  const countWomen = products.filter(p => (p.gender || '').toLowerCase() === 'women').length;
-  const countMen = products.filter(p => (p.gender || '').toLowerCase() === 'men').length;
-  const countKids = products.filter(p => (p.gender || '').toLowerCase() === 'kids').length;
-  const countBoys = products.filter(p => (p.gender || '').toLowerCase() === 'boys').length;
-  const countGirls = products.filter(p => (p.gender || '').toLowerCase() === 'girls').length;
-  const countUnisex = products.filter(p => {
-    const g = (p.gender || '').toLowerCase();
-    return g === 'all' || g === 'unisex';
-  }).length;
-  const countNoDept = products.filter(p => {
-    const g = (p.gender || '').toLowerCase();
-    return g === '' || g === 'none';
-  }).length;
+  const getCategoryProductCount = (catId) => categoryProductCounts.get(String(catId)) || 0;
 
-  const brandOptions = [...new Set(brandsList.map(b => String(b.name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const {
+    countWomen,
+    countMen,
+    countKids,
+    countBoys,
+    countGirls,
+    countUnisex,
+    countNoDept,
+    countInStock,
+    countLowStock,
+    countOutOfStock,
+    countActive,
+    countInactive,
+    countOnline,
+    countInStoreOnly
+  } = useMemo(() => {
+    const counts = {
+      countWomen: 0, countMen: 0, countKids: 0, countBoys: 0, countGirls: 0,
+      countUnisex: 0, countNoDept: 0, countInStock: 0, countLowStock: 0, countOutOfStock: 0,
+      countActive: 0, countInactive: 0, countOnline: 0, countInStoreOnly: 0
+    };
+    for (const p of (Array.isArray(products) ? products : [])) {
+      const g = (p.gender || '').toLowerCase();
+      if (g === 'women') counts.countWomen++;
+      else if (g === 'men') counts.countMen++;
+      else if (g === 'kids') counts.countKids++;
+      else if (g === 'boys') counts.countBoys++;
+      else if (g === 'girls') counts.countGirls++;
+      else if (g === 'all' || g === 'unisex') counts.countUnisex++;
+      else if (g === '' || g === 'none') counts.countNoDept++;
 
-  const countInStock = products.filter(p => getProductStock(p) > 10).length;
-  const countLowStock = products.filter(p => {
-    const s = getProductStock(p);
-    return s > 0 && s <= 10;
-  }).length;
-  const countOutOfStock = products.filter(p => getProductStock(p) === 0).length;
-  const countActive = products.filter(p => Number(p.is_active) === 1 || p.is_active === true).length;
-  const countInactive = products.filter(p => Number(p.is_active) === 0 || p.is_active === false).length;
-  const countOnline = products.filter(p => Number(p.is_online) === 1 || p.is_online === true || p.is_online === null || p.is_online === undefined).length;
-  const countInStoreOnly = products.filter(p => Number(p.is_online) === 0 || p.is_online === false).length;
+      const s = getProductStock(p);
+      if (s > 10) counts.countInStock++;
+      else if (s > 0) counts.countLowStock++;
+      else counts.countOutOfStock++;
+
+      if (Number(p.is_active) === 1 || p.is_active === true) counts.countActive++;
+      else if (Number(p.is_active) === 0 || p.is_active === false) counts.countInactive++;
+
+      if (Number(p.is_online) === 0 || p.is_online === false) counts.countInStoreOnly++;
+      else counts.countOnline++;
+    }
+    return counts;
+  }, [products]);
+
+  const brandOptions = useMemo(
+    () => [...new Set(brandsList.map(b => String(b.name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [brandsList]
+  );
 
   const hasActiveFilters = Boolean(
     search.trim() ||
@@ -1604,81 +1640,86 @@ export default function AdminProductsPage() {
     setSortBy('newest');
   };
 
-  const filtered = (Array.isArray(products) ? products : []).filter(p => {
-    // 1. Search text
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      const matchesName = p.name && p.name.toLowerCase().includes(q);
-      const matchesSlug = p.slug && p.slug.toLowerCase().includes(q);
-      const matchesCat = (p.category_name && p.category_name.toLowerCase().includes(q)) || (p.cat && p.cat.toLowerCase().includes(q));
-      const matchesBrand = p.brand && String(p.brand).toLowerCase().includes(q);
-      const matchesBadge = p.badge && p.badge.toLowerCase().includes(q);
-      if (!matchesName && !matchesSlug && !matchesCat && !matchesBrand && !matchesBadge) return false;
-    }
+  const deferredSearch = useDeferredValue(search);
 
-    // 2. Category Filter (Main category includes its subcategories, or specific subcategory)
-    if (categoryFilter !== 'all') {
-      const catIdStr = String(categoryFilter);
-      const allowedCatIds = [catIdStr, ...getDescendantIds(categoryFilter)];
-      const pCatId = String(p.category_id || '');
-      const pParentId = String(p.parent_id || '');
-      const matchesCategory = allowedCatIds.includes(pCatId) || (pParentId && allowedCatIds.includes(pParentId));
-      if (!matchesCategory) return false;
-    }
+  const filtered = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    const allowedCatIds = categoryFilter !== 'all'
+      ? new Set([String(categoryFilter), ...getDescendantIds(categoryFilter)])
+      : null;
 
-    // 3. Brand Filter
-    if (brandFilter !== 'all') {
-      const brandValue = String(p.brand || '').trim();
-      if (brandFilter === '__none__') {
-        if (brandValue) return false;
-      } else if (brandValue.toLowerCase() !== brandFilter.toLowerCase()) {
-        return false;
+    return (Array.isArray(products) ? products : []).filter(p => {
+      // 1. Search text
+      if (q) {
+        const matchesName = p.name && p.name.toLowerCase().includes(q);
+        const matchesSlug = p.slug && p.slug.toLowerCase().includes(q);
+        const matchesCat = (p.category_name && p.category_name.toLowerCase().includes(q)) || (p.cat && p.cat.toLowerCase().includes(q));
+        const matchesBrand = p.brand && String(p.brand).toLowerCase().includes(q);
+        const matchesBadge = p.badge && p.badge.toLowerCase().includes(q);
+        if (!matchesName && !matchesSlug && !matchesCat && !matchesBrand && !matchesBadge) return false;
       }
-    }
 
-    // 4. Gender / Department Filter
-    if (genderFilter !== 'all') {
-      const pGender = (p.gender || 'none').toLowerCase();
-      if (genderFilter === 'unisex') {
-        if (pGender !== 'all' && pGender !== 'unisex') return false;
-      } else if (genderFilter === 'none') {
-        if (pGender !== 'none' && pGender !== '') return false;
-      } else {
-        if (pGender !== genderFilter && pGender !== 'all') return false;
+      // 2. Category Filter (Main category includes its subcategories, or specific subcategory)
+      if (allowedCatIds) {
+        const pCatId = String(p.category_id || '');
+        const pParentId = String(p.parent_id || '');
+        if (!allowedCatIds.has(pCatId) && !(pParentId && allowedCatIds.has(pParentId))) return false;
       }
-    }
 
-    // 5. Stock Level Filter
-    const totalStock = getProductStock(p);
-    if (stockFilter === 'in_stock' && totalStock <= 10) return false;
-    if (stockFilter === 'low_stock' && (totalStock <= 0 || totalStock > 10)) return false;
-    if (stockFilter === 'out_of_stock' && totalStock > 0) return false;
+      // 3. Brand Filter
+      if (brandFilter !== 'all') {
+        const brandValue = String(p.brand || '').trim();
+        if (brandFilter === '__none__') {
+          if (brandValue) return false;
+        } else if (brandValue.toLowerCase() !== brandFilter.toLowerCase()) {
+          return false;
+        }
+      }
 
-    // 6. Badge / Highlight Filter
-    if (badgeFilter === 'featured' && !p.is_featured) return false;
-    if (badgeFilter === 'new_arrival' && !p.is_new_arrival) return false;
-    if (badgeFilter === 'best_selling' && !p.is_best_selling) return false;
-    if (badgeFilter === 'sale' && !(p.sale_price > 0 && p.sale_price < p.price)) return false;
+      // 4. Gender / Department Filter
+      if (genderFilter !== 'all') {
+        const pGender = (p.gender || 'none').toLowerCase();
+        if (genderFilter === 'unisex') {
+          if (pGender !== 'all' && pGender !== 'unisex') return false;
+        } else if (genderFilter === 'none') {
+          if (pGender !== 'none' && pGender !== '') return false;
+        } else {
+          if (pGender !== genderFilter && pGender !== 'all') return false;
+        }
+      }
 
-    // 7. Active / Inactive Status Filter
-    const isActive = Number(p.is_active) === 1 || p.is_active === true;
-    if (statusFilter === 'active' && !isActive) return false;
-    if (statusFilter === 'inactive' && isActive) return false;
+      // 5. Stock Level Filter
+      const totalStock = getProductStock(p);
+      if (stockFilter === 'in_stock' && totalStock <= 10) return false;
+      if (stockFilter === 'low_stock' && (totalStock <= 0 || totalStock > 10)) return false;
+      if (stockFilter === 'out_of_stock' && totalStock > 0) return false;
 
-    // 8. Channel / Visibility Filter
-    const isOnline = Number(p.is_online) === 1 || p.is_online === true || p.is_online === null || p.is_online === undefined;
-    if (channelFilter === 'online' && !isOnline) return false;
-    if (channelFilter === 'offline' && isOnline) return false;
+      // 6. Badge / Highlight Filter
+      if (badgeFilter === 'featured' && !p.is_featured) return false;
+      if (badgeFilter === 'new_arrival' && !p.is_new_arrival) return false;
+      if (badgeFilter === 'best_selling' && !p.is_best_selling) return false;
+      if (badgeFilter === 'sale' && !(p.sale_price > 0 && p.sale_price < p.price)) return false;
 
-    return true;
-  }).sort((a, b) => {
-    if (sortBy === 'price_asc') return (parseFloat(a.price) || 0) - (parseFloat(b.price) || 0);
-    if (sortBy === 'price_desc') return (parseFloat(b.price) || 0) - (parseFloat(a.price) || 0);
-    if (sortBy === 'name_asc') return (a.name || '').localeCompare(b.name || '');
-    if (sortBy === 'stock_asc') return getProductStock(a) - getProductStock(b);
-    if (sortBy === 'stock_desc') return getProductStock(b) - getProductStock(a);
-    return new Date(b.created_at || 0) - new Date(a.created_at || 0);
-  });
+      // 7. Active / Inactive Status Filter
+      const isActive = Number(p.is_active) === 1 || p.is_active === true;
+      if (statusFilter === 'active' && !isActive) return false;
+      if (statusFilter === 'inactive' && isActive) return false;
+
+      // 8. Channel / Visibility Filter
+      const isOnline = Number(p.is_online) === 1 || p.is_online === true || p.is_online === null || p.is_online === undefined;
+      if (channelFilter === 'online' && !isOnline) return false;
+      if (channelFilter === 'offline' && isOnline) return false;
+
+      return true;
+    }).sort((a, b) => {
+      if (sortBy === 'price_asc') return (parseFloat(a.price) || 0) - (parseFloat(b.price) || 0);
+      if (sortBy === 'price_desc') return (parseFloat(b.price) || 0) - (parseFloat(a.price) || 0);
+      if (sortBy === 'name_asc') return (a.name || '').localeCompare(b.name || '');
+      if (sortBy === 'stock_asc') return getProductStock(a) - getProductStock(b);
+      if (sortBy === 'stock_desc') return getProductStock(b) - getProductStock(a);
+      return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+    });
+  }, [products, categories, deferredSearch, categoryFilter, brandFilter, genderFilter, stockFilter, badgeFilter, statusFilter, channelFilter, sortBy]);
 
   return (
     <div className="admin-layout">
@@ -2016,6 +2057,8 @@ export default function AdminProductsPage() {
                               <img
                                 src={img}
                                 alt=""
+                                loading="lazy"
+                                decoding="async"
                                 style={{ width: '48px', height: '48px', borderRadius: '8px', objectFit: 'cover', background: '#f3f4f6' }}
                                 onError={(e) => {
                                   e.currentTarget.onerror = null;

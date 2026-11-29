@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
 import { useAdminAuth } from '../../lib/auth';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
   getAdminBranches,
   getAdminCategories,
@@ -80,27 +81,37 @@ export default function BranchPushPage() {
   const sourceBranch = direction === 'main_to_branch' ? mainBranch : regionalBranch;
   const targetBranch = direction === 'main_to_branch' ? regionalBranch : mainBranch;
 
+  const debouncedSearch = useDebouncedValue(search, 220);
+  const catalogAbortRef = useRef(null);
+
   // Load catalog data
   const loadCatalog = useCallback(async () => {
     if (!regionalBranchId) return;
+    if (catalogAbortRef.current) catalogAbortRef.current.abort();
+    const controller = new AbortController();
+    catalogAbortRef.current = controller;
     setLoading(true);
     try {
       const res = await getAdminBranchTransferCatalog({
         branch_id: regionalBranchId,
         category_id: selectedCategory,
         stock_filter: stockFilter,
-        search: search.trim()
-      });
+        search: debouncedSearch.trim()
+      }, { signal: controller.signal });
       const prods = Array.isArray(res?.products) ? res.products : [];
       setProducts(prods);
       setExpandedProductIds(new Set(prods.map(p => p.id)));
     } catch (err) {
-      console.error('Failed to load branch transfer catalog:', err);
-      showToast(err.message || 'Failed to load transfer catalog', 'error');
+      if (err?.name !== 'AbortError') {
+        console.error('Failed to load branch transfer catalog:', err);
+        showToast(err.message || 'Failed to load transfer catalog', 'error');
+      }
     } finally {
-      setLoading(false);
+      if (catalogAbortRef.current === controller) {
+        setLoading(false);
+      }
     }
-  }, [regionalBranchId, selectedCategory, stockFilter, search]);
+  }, [regionalBranchId, selectedCategory, stockFilter, debouncedSearch]);
 
   useEffect(() => {
     loadCatalog();
@@ -613,6 +624,8 @@ export default function BranchPushPage() {
                           <img
                             src={product.image}
                             alt={product.name}
+                            loading="lazy"
+                            decoding="async"
                             style={{ width: '42px', height: '42px', borderRadius: '7px', objectFit: 'cover', border: '1px solid #cbd5e1' }}
                           />
                         ) : (
@@ -724,6 +737,8 @@ export default function BranchPushPage() {
                                         <img
                                           src={v.effective_image || v.image_url || product.image}
                                           alt={v.model_name || v.color_name || 'Variant'}
+                                          loading="lazy"
+                                          decoding="async"
                                           style={{
                                             width: '32px',
                                             height: '32px',

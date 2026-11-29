@@ -1225,6 +1225,8 @@ export default function AdminDashboardPage() {
                                   <img
                                     src={p.primary_image || p.image}
                                     alt={p.name}
+                                    loading="lazy"
+                                    decoding="async"
                                     style={{ width: '36px', height: '36px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #e2e8f0' }}
                                   />
                                 ) : (
@@ -1455,6 +1457,8 @@ export default function AdminDashboardPage() {
                                 <img
                                   src={item.image}
                                   alt={item.product_name}
+                                  loading="lazy"
+                                  decoding="async"
                                   style={{ width: '38px', height: '38px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #e2e8f0', flexShrink: 0 }}
                                 />
                               ) : (

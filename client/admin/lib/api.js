@@ -1,5 +1,36 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
+// In-flight GET deduplication & short-TTL response cache so switching admin tabs
+// reuses shared reference data (categories, brands, branches, settings) instantaneously
+const inflightGetRequests = new Map();
+const responseCache = new Map();
+const CACHE_TTL_BY_PREFIX = [
+  ['/categories', 45000],
+  ['/admin/brands', 45000],
+  ['/brands', 45000],
+  ['/admin/branches', 45000],
+  ['/admin/settings', 60000]
+];
+
+function getEndpointTtl(endpoint) {
+  for (const [prefix, ttl] of CACHE_TTL_BY_PREFIX) {
+    if (endpoint === prefix || endpoint.startsWith(`${prefix}?`)) {
+      return ttl;
+    }
+  }
+  return 0;
+}
+
+export function invalidateAdminApiCache(prefix = null) {
+  if (!prefix) {
+    responseCache.clear();
+    return;
+  }
+  for (const key of responseCache.keys()) {
+    if (key.includes(prefix)) responseCache.delete(key);
+  }
+}
+
 export function getAdminToken() {
   if (typeof window === 'undefined') return null;
   return localStorage.getItem('npgrand_admin_token');
@@ -17,11 +48,13 @@ export function removeAdminToken() {
     localStorage.removeItem('npgrand_admin_token');
     localStorage.removeItem('npgrand_admin_user');
     document.cookie = 'npgrand_admin_token=; path=/; max-age=0; SameSite=Lax';
+    responseCache.clear();
   }
 }
 
 async function adminFetch(endpoint, options = {}) {
   const token = getAdminToken();
+  const method = String(options.method || 'GET').toUpperCase();
   const headers = {
     ...(options.headers || {})
   };
@@ -35,25 +68,70 @@ async function adminFetch(endpoint, options = {}) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${endpoint}`, {
-    cache: 'no-store',
-    ...options,
-    headers
-  });
-
-  const data = await res.json().catch(() => ({}));
-
-  if (!res.ok) {
-    if (res.status === 401 && typeof window !== 'undefined') {
-      removeAdminToken();
-      if (!window.location.pathname.startsWith('/login')) {
-        window.location.href = '/login?expired=1';
-      }
+  // Invalidate cached reference data automatically on any mutation
+  if (method !== 'GET') {
+    if (endpoint.includes('/categor')) invalidateAdminApiCache('/categories');
+    else if (endpoint.includes('/brand')) invalidateAdminApiCache('/brands');
+    else if (endpoint.includes('/branch')) invalidateAdminApiCache('/branches');
+    else if (endpoint.includes('/settings')) invalidateAdminApiCache('/settings');
+    else if (endpoint.includes('/product')) {
+      invalidateAdminApiCache('/categories');
+      invalidateAdminApiCache('/brands');
     }
-    throw new Error(data.message || `Request failed with status ${res.status}`);
   }
 
-  return data.data !== undefined ? data.data : data;
+  const cacheTtl = method === 'GET' && !options.signal && !options.bypassCache ? getEndpointTtl(endpoint) : 0;
+  const cacheKey = `${token || 'anon'}:${endpoint}`;
+
+  if (cacheTtl > 0) {
+    const cached = responseCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < cacheTtl) {
+      return cached.value;
+    }
+  }
+
+  const dedupKey = method === 'GET' && !options.signal ? cacheKey : null;
+  if (dedupKey && inflightGetRequests.has(dedupKey)) {
+    return inflightGetRequests.get(dedupKey);
+  }
+
+  const execPromise = (async () => {
+    const { bypassCache: _bc, ...fetchOpts } = options;
+    const res = await fetch(`${API_BASE}${endpoint}`, {
+      cache: 'no-store',
+      ...fetchOpts,
+      headers
+    });
+
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      if (res.status === 401 && typeof window !== 'undefined') {
+        removeAdminToken();
+        if (!window.location.pathname.startsWith('/login')) {
+          window.location.href = '/login?expired=1';
+        }
+      }
+      throw new Error(data.message || `Request failed with status ${res.status}`);
+    }
+
+    const result = data.data !== undefined ? data.data : data;
+    if (cacheTtl > 0) {
+      responseCache.set(cacheKey, { ts: Date.now(), value: result });
+    }
+    return result;
+  })();
+
+  if (dedupKey) {
+    inflightGetRequests.set(dedupKey, execPromise);
+    execPromise.finally(() => {
+      if (inflightGetRequests.get(dedupKey) === execPromise) {
+        inflightGetRequests.delete(dedupKey);
+      }
+    });
+  }
+
+  return execPromise;
 }
 
 // Authentication
@@ -75,9 +153,9 @@ export async function getAdminDashboardAnalytics(params = {}) {
 }
 
 // Products
-export async function getAdminProducts(params = {}) {
-  const query = new URLSearchParams({ status: 'all', ...params }).toString();
-  return adminFetch(`/products${query ? `?${query}` : ''}`);
+export async function getAdminProducts(params = {}, fetchOptions = {}) {
+  const query = new URLSearchParams({ status: 'all', view: 'summary', ...params }).toString();
+  return adminFetch(`/products${query ? `?${query}` : ''}`, fetchOptions);
 }
 
 export async function getAdminProductById(id) {
@@ -206,9 +284,9 @@ export async function deleteAdminBrand(id) {
 }
 
 // Orders
-export async function getAdminOrders(params = {}) {
+export async function getAdminOrders(params = {}, fetchOptions = {}) {
   const query = new URLSearchParams(params).toString();
-  return adminFetch(`/admin/orders${query ? `?${query}` : ''}`);
+  return adminFetch(`/admin/orders${query ? `?${query}` : ''}`, fetchOptions);
 }
 
 export async function updateOrderStatus(id, statusData) {
@@ -359,9 +437,9 @@ export async function updateAdminStoreSettings(formData) {
 }
 
 // Customers & Registered Users
-export async function getAdminCustomers(search = '') {
+export async function getAdminCustomers(search = '', fetchOptions = {}) {
   const query = search ? `?search=${encodeURIComponent(search)}` : '';
-  return adminFetch(`/admin/customers${query}`);
+  return adminFetch(`/admin/customers${query}`, fetchOptions);
 }
 
 export async function getAdminCustomerById(id) {
@@ -487,9 +565,9 @@ export async function adjustAdminVariantStock(data) {
   });
 }
 
-export async function getAdminAllBarcodes(params = {}) {
+export async function getAdminAllBarcodes(params = {}, fetchOptions = {}) {
   const query = new URLSearchParams(params).toString();
-  return adminFetch(`/admin/barcodes${query ? '?' + query : ''}`);
+  return adminFetch(`/admin/barcodes${query ? '?' + query : ''}`, fetchOptions);
 }
 
 export async function lookupCustomerByPhone(phone) {
@@ -772,14 +850,14 @@ export async function pushAdminStockToMainBranch(branchId, productId, data) {
   });
 }
 
-export async function getAdminBranchTransferCatalog(params = {}) {
+export async function getAdminBranchTransferCatalog(params = {}, fetchOptions = {}) {
   const query = new URLSearchParams();
   if (params.branch_id) query.set('branch_id', params.branch_id);
   if (params.search) query.set('search', params.search);
   if (params.category_id && params.category_id !== 'all') query.set('category_id', params.category_id);
   if (params.stock_filter) query.set('stock_filter', params.stock_filter);
   const qs = query.toString();
-  return adminFetch(`/admin/branches/transfer-catalog${qs ? `?${qs}` : ''}`);
+  return adminFetch(`/admin/branches/transfer-catalog${qs ? `?${qs}` : ''}`, fetchOptions);
 }
 
 export async function transferAdminBranchStock(payload) {

@@ -64,16 +64,7 @@ async function getVariantStockSummary(req, res, next) {
              p.created_at AS product_created_at,
              COALESCE(p.stock, 0) AS main_product_stock,
              c.name AS category_name,
-             COALESCE(p.low_stock_threshold, 5) AS threshold,
-             COALESCE(
-               NULLIF(pv.image_url, ''),
-               (SELECT pi.image_url FROM product_images pi 
-                WHERE pi.product_id = p.id AND pi.image_url IS NOT NULL AND pi.image_url != ''
-                  AND (pi.color_name = pv.model_name OR pi.color_name = pv.color_name)
-                LIMIT 1)
-             ) AS effective_variant_image,
-             (SELECT image_url FROM product_images WHERE product_id = p.id ORDER BY is_primary DESC, id ASC LIMIT 1) AS product_image,
-             (SELECT barcode FROM product_barcodes WHERE variant_id = pv.id AND status = 'active' LIMIT 1) AS barcode
+             COALESCE(p.low_stock_threshold, 5) AS threshold
       FROM product_variants pv
       JOIN products p ON pv.product_id = p.id
       LEFT JOIN categories c ON p.category_id = c.id
@@ -116,6 +107,61 @@ async function getVariantStockSummary(req, res, next) {
     sql += ` ORDER BY p.name ASC, pv.stock_quantity ASC`;
 
     const rows = await query(sql, params);
+    if (rows.length > 0) {
+      const prodIds = Array.from(new Set(rows.map(r => r.product_id).filter(Boolean)));
+      const varIds = Array.from(new Set(rows.map(r => r.id).filter(Boolean)));
+      const pPh = prodIds.map(() => '?').join(',');
+      const vPh = varIds.map(() => '?').join(',');
+
+      const [imgRows, barcodeRows] = await Promise.all([
+        prodIds.length > 0
+          ? query(
+              `SELECT product_id, image_url, color_name, is_primary FROM product_images
+               WHERE product_id IN (${pPh}) ORDER BY is_primary DESC, id ASC`,
+              prodIds
+            )
+          : Promise.resolve([]),
+        varIds.length > 0
+          ? query(
+              `SELECT variant_id, barcode FROM product_barcodes
+               WHERE variant_id IN (${vPh}) AND status = 'active' ORDER BY id ASC`,
+              varIds
+            )
+          : Promise.resolve([])
+      ]);
+
+      const imgsByProd = new Map();
+      const primaryImgByProd = new Map();
+      for (const img of imgRows) {
+        if (!primaryImgByProd.has(img.product_id) && img.image_url) {
+          primaryImgByProd.set(img.product_id, img.image_url);
+        }
+        if (img.image_url && img.color_name) {
+          if (!imgsByProd.has(img.product_id)) imgsByProd.set(img.product_id, []);
+          imgsByProd.get(img.product_id).push(img);
+        }
+      }
+
+      const barcodeByVar = new Map();
+      for (const b of barcodeRows) {
+        if (!barcodeByVar.has(b.variant_id)) barcodeByVar.set(b.variant_id, b.barcode);
+      }
+
+      for (const r of rows) {
+        r.product_image = primaryImgByProd.get(r.product_id) || null;
+        r.barcode = barcodeByVar.get(r.id) || null;
+        if (r.image_url && String(r.image_url).trim()) {
+          r.effective_variant_image = r.image_url;
+        } else {
+          const pImgs = imgsByProd.get(r.product_id) || [];
+          const match = pImgs.find(img =>
+            (r.model_name && img.color_name === r.model_name) ||
+            (r.color_name && img.color_name === r.color_name)
+          );
+          r.effective_variant_image = match ? match.image_url : null;
+        }
+      }
+    }
     return sendSuccess(res, rows);
   } catch (error) {
     next(error);

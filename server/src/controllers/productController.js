@@ -120,8 +120,10 @@ async function getAllProducts(req, res, next) {
       channel,
       is_online,
       include_inactive,
-      branch_id: queryBranchId
+      branch_id: queryBranchId,
+      view
     } = req.query;
+    const isSummaryView = view === 'summary' || view === 'picker';
 
     const branch_id = queryBranchId || (req.user && req.user.role !== 'admin' ? req.user.branch_id : null);
     const isRegionalBranch = Boolean(branch_id && Number(branch_id) > 1);
@@ -145,9 +147,15 @@ async function getAllProducts(req, res, next) {
       params.push(branch_id);
     }
 
+    const productColumns = isSummaryView
+      ? `p.id, p.name, p.slug, p.tagline, p.price, p.sale_price, p.mrp, p.purchase_price, p.purchased_rate,
+         p.purchase_rate_alias, p.stock, p.low_stock_threshold, p.category_id, p.vendor_id, p.brand, p.badge,
+         p.gender, p.barcode_short_name, p.hsn_code, p.gst_type, p.gst_rate, p.manufacturing_date, p.expiry_date,
+         p.is_active, p.is_online, p.is_featured, p.is_new_arrival, p.is_best_selling, p.rating, p.created_at, p.updated_at`
+      : `p.*`;
+
     let sql = `
-      SELECT p.*${branchSelect},
-             (SELECT barcode FROM product_barcodes WHERE product_id = p.id AND is_primary = 1 AND status = 'active' LIMIT 1) AS barcode,
+      SELECT ${productColumns}${branchSelect},
              c.name AS category_name, c.slug AS category_slug, c.parent_id,
              parent.slug AS parent_category_slug, parent.name AS parent_category_name,
              v.name AS vendor_name, v.company_name AS vendor_company_name
@@ -288,22 +296,30 @@ async function getAllProducts(req, res, next) {
 
     const products = await query(sql, params);
 
-    // Batch fetch images and variants across all returned products to eliminate N+1 DB round-trips
+    // Batch fetch images, variants, and active barcodes across all returned products (zero N+1 / correlated subqueries)
     const imagesByProd = new Map();
     const variantsByProd = new Map();
+    const primaryBarcodeByProd = new Map();
+    const barcodeByVar = new Map();
     if (products.length > 0) {
       const prodIds = products.map(p => p.id);
       const idPlaceholders = prodIds.map(() => '?').join(',');
-      const [allImages, allVariants] = await Promise.all([
+      const [allImages, allVariants, allBarcodes] = await Promise.all([
         query(
           `SELECT id, product_id, image_url, color_name, is_primary, display_order FROM product_images WHERE product_id IN (${idPlaceholders}) ORDER BY is_primary DESC, display_order ASC, id ASC`,
           prodIds
         ),
         query(
-          `SELECT pv.id, pv.product_id, pv.color_name, pv.color_hex, pv.model_name, pv.size_name, pv.stock_quantity, pv.purchase_price, pv.price, pv.sale_price, pv.mrp, pv.sku, pv.image_url,
-                  (SELECT barcode FROM product_barcodes WHERE variant_id = pv.id AND status = 'active' LIMIT 1) AS barcode
+          `SELECT pv.id, pv.product_id, pv.color_name, pv.color_hex, pv.model_name, pv.size_name, pv.stock_quantity, pv.purchase_price, pv.purchase_rate_alias, pv.price, pv.sale_price, pv.mrp, pv.sku, pv.image_url
            FROM product_variants pv
            WHERE pv.product_id IN (${idPlaceholders})`,
+          prodIds
+        ),
+        query(
+          `SELECT product_id, variant_id, barcode, is_primary
+           FROM product_barcodes
+           WHERE product_id IN (${idPlaceholders}) AND status = 'active'
+           ORDER BY is_primary DESC, id ASC`,
           prodIds
         )
       ]);
@@ -311,7 +327,16 @@ async function getAllProducts(req, res, next) {
         if (!imagesByProd.has(img.product_id)) imagesByProd.set(img.product_id, []);
         imagesByProd.get(img.product_id).push(img);
       }
+      for (const b of allBarcodes) {
+        if (!primaryBarcodeByProd.has(b.product_id)) {
+          primaryBarcodeByProd.set(b.product_id, b.barcode);
+        }
+        if (b.variant_id && !barcodeByVar.has(b.variant_id)) {
+          barcodeByVar.set(b.variant_id, b.barcode);
+        }
+      }
       for (const v of allVariants) {
+        v.barcode = barcodeByVar.get(v.id) || null;
         if (!variantsByProd.has(v.product_id)) variantsByProd.set(v.product_id, []);
         variantsByProd.get(v.product_id).push(v);
       }
@@ -319,10 +344,13 @@ async function getAllProducts(req, res, next) {
 
     // Attach primary images, images, and variants for each product
     for (const prod of products) {
+      prod.barcode = primaryBarcodeByProd.get(prod.id) || null;
       const images = imagesByProd.get(prod.id) || [];
       prod.images = images.map(img => img.image_url);
       prod.primary_image = images.length > 0 ? images[0].image_url : null;
-      prod.images_detailed = images;
+      if (!isSummaryView) {
+        prod.images_detailed = images;
+      }
 
       const variants = variantsByProd.get(prod.id) || [];
 
@@ -408,18 +436,21 @@ async function getAllProducts(req, res, next) {
       prod.stock_quantity = prod.stock;
     }
 
-    // Get total count matching active filters
-    const countSql = `SELECT COUNT(*) AS total FROM (${sql}) AS sub`;
-    const countResult = await query(countSql, params);
-    const total = countResult[0] ? countResult[0].total : products.length;
+    // Avoid redundant full-subquery count scan when first page contains all results
+    let total = products.length;
+    if (parsedPage > 1 || products.length >= parsedLimit) {
+      const countSql = `SELECT COUNT(*) AS total FROM (${sql}) AS sub`;
+      const countResult = await query(countSql, params);
+      total = countResult[0] ? countResult[0].total : products.length;
+    }
 
     return sendSuccess(res, {
       products,
       pagination: {
         total,
-        page: parseInt(page, 10),
-        limit: parseInt(limit, 10),
-        pages: Math.ceil(total / parseInt(limit, 10))
+        page: parsedPage,
+        limit: parsedLimit,
+        pages: Math.ceil(total / parsedLimit)
       }
     });
   } catch (error) {

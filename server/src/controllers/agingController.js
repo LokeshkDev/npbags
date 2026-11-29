@@ -6,7 +6,7 @@ async function getProductAgingAlerts(req, res) {
     const { minDays = 60 } = req.query;
     const thresholdDays = parseInt(minDays, 10) || 60;
 
-    // Fetch products with stock > 0 and calculate days in inventory
+    // Fetch products with stock > 0 and pre-aggregated sales metrics (avoids correlated subqueries per row)
     const products = await query(`
       SELECT p.id, p.name, p.slug, p.price, p.sale_price, p.purchase_price, p.stock,
              p.created_at, p.updated_at,
@@ -14,16 +14,39 @@ async function getProductAgingAlerts(req, res) {
              c.name AS category_name,
              v.name AS vendor_name,
              v.phone AS vendor_phone,
-             (SELECT image_url FROM product_images WHERE product_id = p.id AND is_primary = TRUE LIMIT 1) AS primary_image,
-             (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi WHERE oi.product_id = p.id) AS units_sold,
-             (SELECT MAX(o.created_at) FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE oi.product_id = p.id) AS last_sold_at
+             COALESCE(sales.units_sold, 0) AS units_sold,
+             sales.last_sold_at
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN vendors v ON p.vendor_id = v.id
+      LEFT JOIN (
+        SELECT oi.product_id,
+               COALESCE(SUM(oi.quantity), 0) AS units_sold,
+               MAX(o.created_at) AS last_sold_at
+        FROM order_items oi
+        JOIN orders o ON oi.order_id = o.id
+        GROUP BY oi.product_id
+      ) sales ON sales.product_id = p.id
       WHERE p.is_active = TRUE AND p.stock > 0
       HAVING days_in_stock >= ?
       ORDER BY days_in_stock DESC
     `, [thresholdDays]);
+
+    const imgByProd = new Map();
+    if (products.length > 0) {
+      const prodIds = products.map(p => p.id);
+      const ph = prodIds.map(() => '?').join(',');
+      const imgRows = await query(
+        `SELECT product_id, image_url FROM product_images WHERE product_id IN (${ph}) AND is_primary = TRUE`,
+        prodIds
+      );
+      for (const r of imgRows) {
+        if (!imgByProd.has(r.product_id)) imgByProd.set(r.product_id, r.image_url);
+      }
+    }
+    products.forEach(p => {
+      p.primary_image = imgByProd.get(p.id) || null;
+    });
 
     // Format metrics
     let slowMovingCount = 0; // 60 - 90 days

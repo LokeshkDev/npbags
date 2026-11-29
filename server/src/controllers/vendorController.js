@@ -38,30 +38,35 @@ async function getAllVendors(req, res) {
       SELECT v.*, 
              b.name AS branch_name,
              b.code AS branch_code,
-             COUNT(p.id) AS products_count,
-             COALESCE(SUM(p.stock), 0) AS total_stock_units,
-             COALESCE(SUM(p.stock * COALESCE(p.purchase_price, p.price * 0.6)), 0) AS total_inventory_value,
-             COALESCE((
-               SELECT SUM(pb.grand_total) FROM purchase_bills pb
-               WHERE pb.vendor_id = v.id AND pb.status <> 'cancelled'
-             ), 0) AS total_purchase_value,
-             COALESCE((
-               SELECT SUM(pb.outstanding_amount) FROM purchase_bills pb
-               WHERE pb.vendor_id = v.id AND pb.status <> 'cancelled'
-             ), 0) AS total_outstanding,
-             (
-               SELECT COUNT(*) FROM purchase_bills pb
-               WHERE pb.vendor_id = v.id AND pb.status <> 'cancelled'
-             ) AS purchase_bills_count,
-             (
-               SELECT MAX(pb.purchase_date) FROM purchase_bills pb
-               WHERE pb.vendor_id = v.id AND pb.status <> 'cancelled'
-             ) AS last_purchase_date
+             COALESCE(p_agg.products_count, 0) AS products_count,
+             COALESCE(p_agg.total_stock_units, 0) AS total_stock_units,
+             COALESCE(p_agg.total_inventory_value, 0) AS total_inventory_value,
+             COALESCE(pb_agg.total_purchase_value, 0) AS total_purchase_value,
+             COALESCE(pb_agg.total_outstanding, 0) AS total_outstanding,
+             COALESCE(pb_agg.purchase_bills_count, 0) AS purchase_bills_count,
+             pb_agg.last_purchase_date
       FROM vendors v
       LEFT JOIN branches b ON v.branch_id = b.id
-      LEFT JOIN products p ON p.vendor_id = v.id AND p.is_active = TRUE
+      LEFT JOIN (
+        SELECT vendor_id,
+               COUNT(*) AS products_count,
+               COALESCE(SUM(stock), 0) AS total_stock_units,
+               COALESCE(SUM(stock * COALESCE(purchase_price, price * 0.6)), 0) AS total_inventory_value
+        FROM products
+        WHERE is_active = TRUE
+        GROUP BY vendor_id
+      ) p_agg ON p_agg.vendor_id = v.id
+      LEFT JOIN (
+        SELECT vendor_id,
+               COALESCE(SUM(grand_total), 0) AS total_purchase_value,
+               COALESCE(SUM(outstanding_amount), 0) AS total_outstanding,
+               COUNT(*) AS purchase_bills_count,
+               MAX(purchase_date) AS last_purchase_date
+        FROM purchase_bills
+        WHERE status <> 'cancelled'
+        GROUP BY vendor_id
+      ) pb_agg ON pb_agg.vendor_id = v.id
       ${whereClause}
-      GROUP BY v.id
       ORDER BY v.name ASC
     `, params);
     res.json(rows);
