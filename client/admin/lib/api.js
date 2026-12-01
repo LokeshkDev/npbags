@@ -1,3 +1,5 @@
+import { compressImageFile } from './imageCapture.js';
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
 // In-flight GET deduplication & short-TTL response cache so switching admin tabs
@@ -9,7 +11,8 @@ const CACHE_TTL_BY_PREFIX = [
   ['/admin/brands', 45000],
   ['/brands', 45000],
   ['/admin/branches', 45000],
-  ['/admin/settings', 60000]
+  ['/admin/settings', 60000],
+  ['/admin/media', 20000]
 ];
 
 function getEndpointTtl(endpoint) {
@@ -70,13 +73,18 @@ async function adminFetch(endpoint, options = {}) {
 
   // Invalidate cached reference data automatically on any mutation
   if (method !== 'GET') {
-    if (endpoint.includes('/categor')) invalidateAdminApiCache('/categories');
-    else if (endpoint.includes('/brand')) invalidateAdminApiCache('/brands');
+    if (endpoint.includes('/categor')) {
+      invalidateAdminApiCache('/categories');
+      invalidateAdminApiCache('/admin/media');
+    } else if (endpoint.includes('/brand')) invalidateAdminApiCache('/brands');
     else if (endpoint.includes('/branch')) invalidateAdminApiCache('/branches');
     else if (endpoint.includes('/settings')) invalidateAdminApiCache('/settings');
-    else if (endpoint.includes('/product')) {
+    else if (endpoint.includes('/cms/upload') || endpoint.includes('/banner') || endpoint.includes('/blog')) {
+      invalidateAdminApiCache('/admin/media');
+    } else if (endpoint.includes('/product')) {
       invalidateAdminApiCache('/categories');
       invalidateAdminApiCache('/brands');
+      invalidateAdminApiCache('/admin/media');
     }
   }
 
@@ -97,6 +105,26 @@ async function adminFetch(endpoint, options = {}) {
 
   const execPromise = (async () => {
     const { bypassCache: _bc, ...fetchOpts } = options;
+
+    // Ensure any multipart FormData image upload is compressed below 850KB
+    // so reverse proxies (Nginx default 1MB limit) never return 413 without CORS headers.
+    if (fetchOpts.body instanceof FormData && typeof document !== 'undefined') {
+      const preparedForm = new FormData();
+      let didModify = false;
+      for (const [key, val] of fetchOpts.body.entries()) {
+        if (typeof File !== 'undefined' && val instanceof File && val.type?.startsWith('image/') && val.size > 850 * 1024) {
+          const compressed = await compressImageFile(val, { maxBytes: 850 * 1024 });
+          preparedForm.append(key, compressed, compressed.name || val.name);
+          didModify = true;
+        } else {
+          preparedForm.append(key, val);
+        }
+      }
+      if (didModify) {
+        fetchOpts.body = preparedForm;
+      }
+    }
+
     const res = await fetch(`${API_BASE}${endpoint}`, {
       cache: 'no-store',
       ...fetchOpts,
@@ -865,6 +893,24 @@ export async function transferAdminBranchStock(payload) {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+// Media Library (all uploaded images across R2 / local uploads / DB)
+export async function getAdminMediaLibrary(params = {}, fetchOptions = {}) {
+  const query = new URLSearchParams();
+  if (params.folder && params.folder !== 'all') query.set('folder', params.folder);
+  if (params.search) query.set('search', params.search);
+  const qs = query.toString();
+  return adminFetch(`/admin/media${qs ? `?${qs}` : ''}`, fetchOptions);
+}
+
+export function resolveAdminImageUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  if (url.startsWith('/uploads/')) {
+    const origin = API_BASE.replace(/\/api\/?$/, '');
+    return `${origin}${url}`;
+  }
+  return url;
 }
 
 

@@ -10,7 +10,7 @@ function errorHandler(err, req, res, next) {
   // Multer errors
   if (err.name === 'MulterError') {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      return sendError(res, 'File size too large. Maximum size allowed is 5MB.', 400);
+      return sendError(res, 'File size too large. Maximum size allowed is 10MB.', 413);
     }
     return sendError(res, err.message, 400);
   }

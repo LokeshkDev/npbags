@@ -8,6 +8,7 @@ import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { ImageUploader } from '../../components/ImageUploader';
 import { CameraButton } from '../../components/CameraButton';
+import { ExistingImageButton } from '../../components/ExistingImageButton';
 import { Icon } from '../../components/Icons';
 import {
   getAdminProducts,
@@ -75,6 +76,7 @@ export default function AdminProductsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedExistingCoverUrl, setSelectedExistingCoverUrl] = useState('');
   const [productImages, setProductImages] = useState([]);
   const [variants, setVariants] = useState([]);
   const [isUploadingVariantIndex, setIsUploadingVariantIndex] = useState(null);
@@ -624,6 +626,7 @@ export default function AdminProductsPage() {
     setBranchStockQty('0');
     setIsBranchActive(false);
     setSelectedFile(null);
+    setSelectedExistingCoverUrl('');
     setModalOpen(true);
   };
 
@@ -800,6 +803,7 @@ export default function AdminProductsPage() {
     }
 
     setSelectedFile(null);
+    setSelectedExistingCoverUrl('');
     setModalOpen(true);
 
     // Fetch fresh product details to ensure verified database image IDs and primary statuses
@@ -1194,6 +1198,22 @@ export default function AdminProductsPage() {
     replaceImageFile(file, imageId);
   };
 
+  const replaceImageWithUrl = async (url, imageId) => {
+    if (!url || !imageId || !editingProduct) return;
+    try {
+      const data = new FormData();
+      data.append('image_url', url);
+      const res = await replaceProductImage(editingProduct.id, imageId, data);
+      const finalUrl = res?.image_url || url;
+      setProductImages(productImages.map(img =>
+        img.id === imageId ? { ...img, image_url: finalUrl } : img
+      ));
+      loadData();
+    } catch (err) {
+      alert(err.message || 'Error replacing image');
+    }
+  };
+
   const handleSetPrimaryImage = async (imageId) => {
     if (!editingProduct) {
       setProductImages(productImages.map(img => ({
@@ -1258,6 +1278,24 @@ export default function AdminProductsPage() {
     const file = e.target.files[0];
     uploadGalleryFile(file);
     e.target.value = '';
+  };
+
+  const addExistingGalleryUrl = async (url) => {
+    if (!url || !editingProduct) return;
+    setIsUploadingGallery(true);
+    try {
+      const data = new FormData();
+      data.append('image_url', url);
+      const res = await uploadProductGalleryImage(editingProduct.id, data);
+      if (res) {
+        setProductImages([...productImages, { id: res.id, image_url: res.image_url, is_primary: productImages.length === 0 ? 1 : 0 }]);
+        loadData();
+      }
+    } catch (err) {
+      alert(err.message || 'Error adding gallery image');
+    } finally {
+      setIsUploadingGallery(false);
+    }
   };
 
   // Product Duplication
@@ -1443,6 +1481,8 @@ export default function AdminProductsPage() {
 
     if (selectedFile) {
       data.append('images', selectedFile);
+    } else if (selectedExistingCoverUrl) {
+      data.append('existing_image_url', selectedExistingCoverUrl);
     }
 
     try {
@@ -3443,6 +3483,13 @@ export default function AdminProductsPage() {
                           maxDim={1600}
                           style={{ height: '34px', padding: '0 9px', fontSize: '11px', whiteSpace: 'nowrap' }}
                         />
+                        <ExistingImageButton
+                          label="Existing Image"
+                          selectedUrl={v.image_url || ''}
+                          disabled={isUploadingVariantIndex === idx}
+                          onUrlSelect={(url) => handleVariantChange(idx, 'image_url', url)}
+                          style={{ height: '34px', padding: '0 9px', fontSize: '11px', whiteSpace: 'nowrap' }}
+                        />
                         {v.image_url && (
                           <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
                             <img
@@ -3523,6 +3570,12 @@ export default function AdminProductsPage() {
                     disabled={isUploadingGallery}
                     label="Take Photo"
                     maxDim={1600}
+                    style={{ padding: '4px 10px', fontSize: '12px', marginLeft: '6px' }}
+                  />
+                  <ExistingImageButton
+                    label="Existing Image"
+                    onUrlSelect={addExistingGalleryUrl}
+                    disabled={isUploadingGallery}
                     style={{ padding: '4px 10px', fontSize: '12px', marginLeft: '6px' }}
                   />
                 </div>
@@ -3622,6 +3675,22 @@ export default function AdminProductsPage() {
                           borderRight: '1px solid #e2e8f0'
                         }}
                       />
+                      <ExistingImageButton
+                        label="Existing"
+                        title="Replace with an existing uploaded image"
+                        selectedUrl={img.image_url || ''}
+                        onUrlSelect={(url) => replaceImageWithUrl(url, img.id)}
+                        style={{
+                          padding: '6px 6px',
+                          fontSize: '11px',
+                          border: 'none',
+                          borderRadius: 0,
+                          background: '#f8fafc',
+                          color: '#065935',
+                          cursor: 'pointer',
+                          borderRight: '1px solid #e2e8f0'
+                        }}
+                      />
                       <button
                         type="button"
                         onClick={() => handleDeleteImage(img.id)}
@@ -3648,8 +3717,15 @@ export default function AdminProductsPage() {
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 1fr) minmax(300px, 1.3fr)', gap: '16px', alignItems: 'start', marginBottom: '18px' }}>
             <ImageUploader
               label={editingProduct ? "Upload Additional Images (Saved to Cloudflare R2)" : "Upload Product Cover Image"}
-              currentImage={editingProduct?.primary_image || editingProduct?.gallery?.[0]}
-              onFileSelect={(file) => setSelectedFile(file)}
+              currentImage={selectedExistingCoverUrl || editingProduct?.primary_image || editingProduct?.gallery?.[0]}
+              onFileSelect={(file) => {
+                setSelectedExistingCoverUrl('');
+                setSelectedFile(file);
+              }}
+              onUrlSelect={(url) => {
+                setSelectedFile(null);
+                setSelectedExistingCoverUrl(url);
+              }}
             />
 
             {/* Scan Barcode to Auto-Detect & Fill Product Details */}

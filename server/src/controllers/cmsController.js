@@ -1,6 +1,202 @@
+const fs = require('fs');
+const path = require('path');
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { processUploadedFile } = require('../middleware/upload');
+const { listObjectsInR2 } = require('../services/r2Service');
+
+const IMAGE_URL_EXT_REGEX = /\.(jpe?g|png|webp|gif|avif|svg|bmp)(\?.*)?$/i;
+const UPLOADS_ROOT = path.join(__dirname, '../../uploads');
+
+function extractMediaMeta(rawUrl, fallbackFolder = 'general', fallbackDate = null, source = 'db') {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://') && !trimmed.startsWith('/uploads/')) {
+    return null;
+  }
+
+  let pathname = trimmed;
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      pathname = new URL(trimmed).pathname || trimmed;
+    }
+  } catch (e) {
+    pathname = trimmed.split('?')[0];
+  }
+
+  const parts = pathname.replace(/^\/+/, '').split('/').filter(Boolean);
+  const filename = parts[parts.length - 1] || trimmed;
+  let folder = fallbackFolder;
+  if (parts.length >= 2) {
+    const idx = parts[0] === 'uploads' ? 1 : 0;
+    if (parts[idx] && idx < parts.length - 1) {
+      folder = parts[idx];
+    }
+  }
+
+  return {
+    url: trimmed,
+    filename,
+    folder,
+    size: 0,
+    lastModified: fallbackDate ? new Date(fallbackDate).toISOString() : null,
+    source
+  };
+}
+
+function collectImageUrlsFromJson(value, results) {
+  if (!value) return;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (
+      (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/uploads/')) &&
+      IMAGE_URL_EXT_REGEX.test(trimmed)
+    ) {
+      results.push(trimmed);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectImageUrlsFromJson(item, results));
+    return;
+  }
+  if (typeof value === 'object') {
+    Object.values(value).forEach((val) => collectImageUrlsFromJson(val, results));
+  }
+}
+
+async function listLocalUploadFiles(uploadsRoot = UPLOADS_ROOT) {
+  const results = [];
+  try {
+    if (!fs.existsSync(uploadsRoot)) return results;
+    const walk = async (dir, relFolder) => {
+      const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(fullPath, relFolder ? `${relFolder}/${entry.name}` : entry.name);
+        } else if (entry.isFile() && IMAGE_URL_EXT_REGEX.test(entry.name)) {
+          const stat = await fs.promises.stat(fullPath).catch(() => null);
+          const relPath = relFolder ? `${relFolder}/${entry.name}` : entry.name;
+          results.push({
+            url: `/uploads/${relPath}`,
+            filename: entry.name,
+            folder: relFolder ? relFolder.split('/')[0] : 'general',
+            size: stat ? Number(stat.size) || 0 : 0,
+            lastModified: stat ? new Date(stat.mtimeMs).toISOString() : null,
+            source: 'local'
+          });
+        }
+      }
+    };
+    await walk(uploadsRoot, '');
+  } catch (err) {
+    console.warn('[Media Library] Failed to read local uploads:', err.message);
+  }
+  return results;
+}
+
+async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, deps = {}) {
+  const listR2 = deps.listObjectsInR2 || listObjectsInR2;
+  const runQuery = deps.query || query;
+  const listLocal = deps.listLocalUploadFiles || listLocalUploadFiles;
+
+  const [r2Res, localRes, dbSettled] = await Promise.all([
+    Promise.resolve().then(() => listR2({ maxKeys: 800 })).catch((err) => {
+      console.warn('[Media Library] R2 listing fallback:', err.message);
+      return [];
+    }),
+    Promise.resolve().then(() => listLocal()).catch(() => []),
+    Promise.allSettled([
+      runQuery(`SELECT image_url AS url, created_at FROM product_images WHERE image_url IS NOT NULL AND image_url != '' ORDER BY id DESC LIMIT 600`),
+      runQuery(`SELECT DISTINCT image_url AS url FROM product_variants WHERE image_url IS NOT NULL AND image_url != '' LIMIT 400`),
+      runQuery(`SELECT image AS url, banner_image FROM categories WHERE (image IS NOT NULL AND image != '') OR (banner_image IS NOT NULL AND banner_image != '')`),
+      runQuery(`SELECT image AS url FROM banners WHERE image IS NOT NULL AND image != ''`),
+      runQuery(`SELECT cover_image AS url FROM blogs WHERE cover_image IS NOT NULL AND cover_image != ''`),
+      runQuery(`SELECT content FROM cms_sections WHERE content IS NOT NULL`)
+    ])
+  ]);
+
+  const byUrl = new Map();
+  const upsertItem = (item) => {
+    if (!item || !item.url) return;
+    const key = item.url.trim();
+    const existing = byUrl.get(key);
+    if (!existing) {
+      byUrl.set(key, item);
+      return;
+    }
+    byUrl.set(key, {
+      ...existing,
+      size: existing.size || item.size || 0,
+      lastModified: existing.lastModified || item.lastModified || null,
+      folder: (existing.folder && existing.folder !== 'general') ? existing.folder : item.folder
+    });
+  };
+
+  // Prefer actual storage objects first so file size / timestamp / folder are exact
+  (Array.isArray(r2Res) ? r2Res : []).forEach(upsertItem);
+  (Array.isArray(localRes) ? localRes : []).forEach(upsertItem);
+
+  const [prodImgsRes, varImgsRes, catImgsRes, bannerImgsRes, blogImgsRes, cmsRes] = dbSettled;
+
+  if (prodImgsRes?.status === 'fulfilled' && Array.isArray(prodImgsRes.value)) {
+    prodImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'products', r.created_at, 'db')));
+  }
+  if (varImgsRes?.status === 'fulfilled' && Array.isArray(varImgsRes.value)) {
+    varImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'products', null, 'db')));
+  }
+  if (catImgsRes?.status === 'fulfilled' && Array.isArray(catImgsRes.value)) {
+    catImgsRes.value.forEach((r) => {
+      if (r.url) upsertItem(extractMediaMeta(r.url, 'categories', null, 'db'));
+      if (r.banner_image) upsertItem(extractMediaMeta(r.banner_image, 'category-banners', null, 'db'));
+    });
+  }
+  if (bannerImgsRes?.status === 'fulfilled' && Array.isArray(bannerImgsRes.value)) {
+    bannerImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'banners', null, 'db')));
+  }
+  if (blogImgsRes?.status === 'fulfilled' && Array.isArray(blogImgsRes.value)) {
+    blogImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'blogs', null, 'db')));
+  }
+  if (cmsRes?.status === 'fulfilled' && Array.isArray(cmsRes.value)) {
+    const cmsUrls = [];
+    cmsRes.value.forEach((r) => {
+      let parsed = r.content;
+      if (typeof parsed === 'string') {
+        try { parsed = JSON.parse(parsed); } catch (e) {}
+      }
+      collectImageUrlsFromJson(parsed, cmsUrls);
+    });
+    cmsUrls.forEach((u) => upsertItem(extractMediaMeta(u, 'cms', null, 'db')));
+  }
+
+  let items = Array.from(byUrl.values());
+  items.sort((a, b) => {
+    const ta = a.lastModified ? Date.parse(a.lastModified) : 0;
+    const tb = b.lastModified ? Date.parse(b.lastModified) : 0;
+    if (tb !== ta) return tb - ta;
+    return String(a.filename).localeCompare(String(b.filename));
+  });
+
+  const folders = Array.from(new Set(items.map((i) => i.folder || 'general'))).sort();
+
+  const folderFilter = String(folder || 'all').trim().toLowerCase();
+  if (folderFilter && folderFilter !== 'all') {
+    items = items.filter((i) => String(i.folder || '').toLowerCase() === folderFilter);
+  }
+
+  const searchFilter = String(search || '').trim().toLowerCase();
+  if (searchFilter) {
+    items = items.filter((i) =>
+      String(i.filename || '').toLowerCase().includes(searchFilter) ||
+      String(i.folder || '').toLowerCase().includes(searchFilter) ||
+      String(i.url || '').toLowerCase().includes(searchFilter)
+    );
+  }
+
+  return { items, folders };
+}
 
 // Get all CMS sections for storefront
 async function getCMSSections(req, res, next) {
@@ -112,8 +308,22 @@ async function uploadCMSImage(req, res, next) {
     if (!req.file) {
       return sendError(res, 'No image file uploaded.', 400);
     }
-    const imageUrl = await processUploadedFile(req.file, 'cms');
+    const folder = (req.body && typeof req.body.folder === 'string' && req.body.folder.trim())
+      ? req.body.folder.trim().replace(/[^a-zA-Z0-9_-]/g, '') || 'cms'
+      : 'cms';
+    const imageUrl = await processUploadedFile(req.file, folder);
     return sendSuccess(res, { url: imageUrl }, 'Image uploaded successfully', 201);
+  } catch (error) {
+    next(error);
+  }
+}
+
+// List all uploaded images across R2 / local uploads / DB for admin image picker
+async function getUploadedMediaLibrary(req, res, next) {
+  try {
+    const { folder = 'all', search = '' } = req.query || {};
+    const { items, folders } = await collectMediaLibraryItems({ folder, search });
+    return sendSuccess(res, { items, folders, total: items.length }, 'Media library retrieved successfully');
   } catch (error) {
     next(error);
   }
@@ -182,6 +392,8 @@ module.exports = {
   updateCMSSection,
   reorderCMSSections,
   uploadCMSImage,
+  getUploadedMediaLibrary,
+  collectMediaLibraryItems,
   getDeliverySettings,
   updateDeliverySettings
 };

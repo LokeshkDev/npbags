@@ -808,7 +808,8 @@ async function createProduct(req, res, next) {
       await recordPurchaseRateHistory(id, null, purchased_rate, req.user?.id || null);
     }
 
-    // Save uploaded images if any (streaming to R2 if configured, storing public URL in DB)
+    // Save uploaded images or selected existing image URL if provided
+    let insertedImageCount = 0;
     if (req.files && req.files.length > 0) {
       for (let i = 0; i < req.files.length; i++) {
         const file = req.files[i];
@@ -818,7 +819,19 @@ async function createProduct(req, res, next) {
            VALUES (?, ?, ?, ?)`,
           [id, imageUrl, i === 0 ? 1 : 0, i]
         );
+        insertedImageCount++;
       }
+    }
+
+    const existingCoverUrl = req.body.existing_image_url && typeof req.body.existing_image_url === 'string'
+      ? req.body.existing_image_url.trim()
+      : '';
+    if (existingCoverUrl && insertedImageCount === 0) {
+      await query(
+        `INSERT INTO product_images (product_id, image_url, is_primary, display_order)
+         VALUES (?, ?, ?, ?)`,
+        [id, existingCoverUrl, 1, 0]
+      );
     }
 
     // Parse and save variants (with color, hex, stock_quantity, and image_url)
@@ -1199,7 +1212,7 @@ async function updateProduct(req, res, next) {
       await query(`UPDATE products SET gender = ? WHERE id = ?`, [gender || 'none', id]);
     }
 
-    // If new files uploaded
+    // If new files uploaded or existing cover image URL selected
     if (req.files && req.files.length > 0) {
       // Demote existing primary images so newly uploaded cover image takes priority
       await query(`UPDATE product_images SET is_primary = 0 WHERE product_id = ?`, [id]);
@@ -1212,6 +1225,24 @@ async function updateProduct(req, res, next) {
           `INSERT INTO product_images (product_id, image_url, is_primary, display_order)
            VALUES (?, ?, ?, ?)`,
           [id, imageUrl, i === 0 ? 1 : 0, i]
+        );
+      }
+    } else if (req.body.existing_image_url && typeof req.body.existing_image_url === 'string' && req.body.existing_image_url.trim()) {
+      const existingCoverUrl = req.body.existing_image_url.trim();
+      await query(`UPDATE product_images SET is_primary = 0 WHERE product_id = ?`, [id]);
+      const matched = await query(
+        `SELECT id FROM product_images WHERE product_id = ? AND image_url = ? LIMIT 1`,
+        [id, existingCoverUrl]
+      );
+      if (matched.length > 0) {
+        await query(`UPDATE product_images SET display_order = display_order + 1 WHERE product_id = ? AND id != ?`, [id, matched[0].id]);
+        await query(`UPDATE product_images SET is_primary = 1, display_order = 0 WHERE id = ?`, [matched[0].id]);
+      } else {
+        await query(`UPDATE product_images SET display_order = display_order + 1 WHERE product_id = ?`, [id]);
+        await query(
+          `INSERT INTO product_images (product_id, image_url, is_primary, display_order)
+           VALUES (?, ?, ?, ?)`,
+          [id, existingCoverUrl, 1, 0]
         );
       }
     }
@@ -1552,7 +1583,9 @@ async function replaceProductImage(req, res, next) {
     }
 
     const oldImg = imgs[0];
-    await deleteUploadedFile(oldImg.image_url);
+    if (req.file && oldImg.image_url !== newUrl) {
+      await deleteUploadedFile(oldImg.image_url);
+    }
 
     await query(`UPDATE product_images SET image_url = ? WHERE id = ?`, [newUrl, imageId]);
     return sendSuccess(res, { image_url: newUrl }, 'Image replaced successfully');
@@ -1580,15 +1613,20 @@ async function setPrimaryProductImage(req, res, next) {
   }
 }
 
-// Admin: Upload new image directly to product gallery
+// Admin: Upload new image directly to product gallery (file upload or existing URL)
 async function uploadProductGalleryImage(req, res, next) {
   try {
     const { id: productId } = req.params;
-    if (!req.file) {
-      return sendError(res, 'No image file provided', 400);
+    let imageUrl = (req.body.image_url && typeof req.body.image_url === 'string')
+      ? req.body.image_url.trim()
+      : '';
+    if (req.file) {
+      imageUrl = await processUploadedFile(req.file, 'products');
+    }
+    if (!imageUrl) {
+      return sendError(res, 'No image file or URL provided', 400);
     }
 
-    const imageUrl = await processUploadedFile(req.file, 'products');
     const existing = await query(`SELECT COUNT(*) AS count FROM product_images WHERE product_id = ?`, [productId]);
     const isPrimary = (existing[0]?.count || 0) === 0 ? 1 : 0;
 

@@ -80,6 +80,8 @@ router.get('/cms/sections', cmsController.getAdminCMSSections);
 router.put('/cms/sections-reorder', cmsController.reorderCMSSections);
 router.put('/cms/sections/:section_key', cmsController.updateCMSSection);
 router.post('/cms/upload', upload.single('image'), cmsController.uploadCMSImage);
+router.get('/media', cmsController.getUploadedMediaLibrary);
+router.get('/cms/media', cmsController.getUploadedMediaLibrary);
 
 // Delivery Settings
 router.get('/cms/delivery-settings', cmsController.getDeliverySettings);

@@ -90,13 +90,20 @@ async function loadBitmap(file) {
 }
 
 /**
- * Downscale/compress a picked image so phone photos stay under the server's
- * 10MB multipart limit. SVG/GIF are passed through untouched.
+ * Downscale/compress a picked image so photos and banners always fit cleanly
+ * under strict reverse-proxy upload limits (e.g. Nginx default 1MB limit) and
+ * the server's 10MB multipart limit. SVG/GIF are passed through untouched.
  */
-export async function compressImageFile(file, { maxDim = 1600, quality = 0.88 } = {}) {
+export async function compressImageFile(
+  file,
+  { maxDim = 1600, quality = 0.85, maxBytes = 850 * 1024 } = {}
+) {
   if (!file || typeof document === 'undefined') return file;
   const type = file.type || '';
   if (!type.startsWith('image/') || type === 'image/svg+xml' || type === 'image/gif') {
+    return file;
+  }
+  if (file.size && file.size <= maxBytes && (type === 'image/jpeg' || type === 'image/webp')) {
     return file;
   }
 
@@ -104,25 +111,61 @@ export async function compressImageFile(file, { maxDim = 1600, quality = 0.88 } 
     const bitmap = await loadBitmap(file);
     const sourceW = bitmap.width || bitmap.naturalWidth || 0;
     const sourceH = bitmap.height || bitmap.naturalHeight || 0;
-    const { width, height } = fitWithin(sourceW, sourceH, maxDim);
-    if (!width || !height) return file;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return file;
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    if (typeof bitmap.close === 'function') bitmap.close();
-
-    const blob = await canvasToBlob(canvas, 'image/jpeg', quality);
-    if (blob.size >= file.size && type === 'image/jpeg') {
+    if (!sourceW || !sourceH) {
+      if (typeof bitmap.close === 'function') bitmap.close();
       return file;
     }
-    return new File([blob], makeFileName(file.name, '.jpg'), {
-      type: 'image/jpeg',
-      lastModified: Date.now()
-    });
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      if (typeof bitmap.close === 'function') bitmap.close();
+      return file;
+    }
+
+    // Prefer WebP (preserves alpha & compresses smaller), fall back to JPEG
+    const dims = [maxDim, Math.min(maxDim, 1280), Math.min(maxDim, 1024), 800];
+    const qualities = [quality, 0.76, 0.65, 0.52];
+    let bestBlob = null;
+    let bestExt = '.webp';
+
+    for (const dim of dims) {
+      const { width, height } = fitWithin(sourceW, sourceH, dim);
+      if (!width || !height) continue;
+      canvas.width = width;
+      canvas.height = height;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(bitmap, 0, 0, width, height);
+
+      for (const q of qualities) {
+        let blob = await canvasToBlob(canvas, 'image/webp', q).catch(() => null);
+        let ext = '.webp';
+        if (!blob || blob.type !== 'image/webp') {
+          blob = await canvasToBlob(canvas, 'image/jpeg', q);
+          ext = '.jpg';
+        }
+        if (!bestBlob || blob.size < bestBlob.size) {
+          bestBlob = blob;
+          bestExt = ext;
+        }
+        if (blob.size <= maxBytes) {
+          if (typeof bitmap.close === 'function') bitmap.close();
+          return new File([blob], makeFileName(file.name, ext), {
+            type: blob.type || (ext === '.webp' ? 'image/webp' : 'image/jpeg'),
+            lastModified: Date.now()
+          });
+        }
+      }
+    }
+
+    if (typeof bitmap.close === 'function') bitmap.close();
+    if (bestBlob && bestBlob.size < file.size) {
+      return new File([bestBlob], makeFileName(file.name, bestExt), {
+        type: bestBlob.type || 'image/jpeg',
+        lastModified: Date.now()
+      });
+    }
+    return file;
   } catch {
     return file;
   }

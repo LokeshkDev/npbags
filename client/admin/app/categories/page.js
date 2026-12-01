@@ -1030,8 +1030,9 @@ export default function AdminCategoriesPage() {
 
               <ImageUploader
                 label="Category Cover Image (Saved to Cloudflare R2)"
-                currentImage={editingCategory?.image}
+                currentImage={typeof formData.image === 'string' ? formData.image : editingCategory?.image}
                 onFileSelect={(file) => setFormData({ ...formData, image: file })}
+                onUrlSelect={(url) => setFormData({ ...formData, image: url })}
               />
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px' }}>

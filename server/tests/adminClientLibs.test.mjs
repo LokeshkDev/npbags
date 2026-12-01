@@ -77,3 +77,25 @@ test('barcodeLabel.js supports 48/50/52/80mm jewellery layouts and normal/toy st
   assert.ok(normalHtml.includes('size: 110mm 25mm'));
   assert.ok(normalHtml.includes('00041234'));
 });
+
+test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidates /admin/media on upload', async () => {
+  fetchCount = 0;
+  await api.getAdminMediaLibrary({ folder: 'products', search: 'bag' });
+  assert.equal(fetchCount, 1);
+  assert.ok(lastUrl.includes('/admin/media'));
+  assert.ok(lastUrl.includes('folder=products'));
+  assert.ok(lastUrl.includes('search=bag'));
+
+  // Cached hit
+  await api.getAdminMediaLibrary({ folder: 'products', search: 'bag' });
+  assert.equal(fetchCount, 1);
+
+  // Upload invalidates media library cache
+  await api.uploadCMSMedia({});
+  assert.equal(fetchCount, 2);
+  await api.getAdminMediaLibrary({ folder: 'products', search: 'bag' });
+  assert.equal(fetchCount, 3);
+
+  assert.equal(api.resolveAdminImageUrl('https://cdn.example.com/a.webp'), 'https://cdn.example.com/a.webp');
+  assert.equal(api.resolveAdminImageUrl('/uploads/cms/test.png'), 'http://localhost:5000/uploads/cms/test.png');
+});

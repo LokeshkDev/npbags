@@ -1,4 +1,4 @@
-const { S3Client, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, DeleteObjectCommand, ListObjectsV2Command } = require('@aws-sdk/client-s3');
 const env = require('../config/env');
 
 // Cloudflare R2 is fully S3-compatible:
@@ -42,6 +42,14 @@ if (isR2Configured) {
  * @param {string} mimeType - e.g. image/jpeg, image/png
  * @returns {Promise<string>} Public URL of the uploaded asset
  */
+function buildPublicUrl(cleanKey) {
+  if (r2Config.publicDomain) {
+    const domain = r2Config.publicDomain.replace(/\/+$/, '');
+    return `${domain}/${cleanKey}`;
+  }
+  return `https://${r2Config.bucketName}.${r2Config.accountId}.r2.cloudflarestorage.com/${cleanKey}`;
+}
+
 async function uploadToR2(fileBuffer, fileName, mimeType) {
   if (!isR2Configured || !s3Client) {
     throw new Error('Cloudflare R2 is not configured in .env');
@@ -59,14 +67,58 @@ async function uploadToR2(fileBuffer, fileName, mimeType) {
 
   await s3Client.send(command);
 
-  // Return public URL via custom domain or R2 public dev bucket URL
-  if (r2Config.publicDomain) {
-    const domain = r2Config.publicDomain.replace(/\/+$/, '');
-    return `${domain}/${cleanKey}`;
-  }
+  return buildPublicUrl(cleanKey);
+}
 
-  // Fallback direct endpoint if no custom domain configured
-  return `https://${r2Config.bucketName}.${r2Config.accountId}.r2.cloudflarestorage.com/${cleanKey}`;
+/**
+ * List uploaded image objects stored in the R2 bucket.
+ * @param {object} options
+ * @param {string} [options.prefix] Optional key prefix (e.g. 'products/')
+ * @param {number} [options.maxKeys=500] Maximum keys to return across pages
+ * @returns {Promise<Array<{key:string,url:string,filename:string,folder:string,size:number,lastModified:string|null,source:string}>>}
+ */
+async function listObjectsInR2({ prefix = '', maxKeys = 500 } = {}) {
+  if (!isR2Configured || !s3Client) return [];
+  const results = [];
+  let continuationToken;
+  const imageExtRegex = /\.(jpe?g|png|webp|gif|avif|svg|bmp)$/i;
+
+  do {
+    const remaining = Math.max(1, maxKeys - results.length);
+    const command = new ListObjectsV2Command({
+      Bucket: r2Config.bucketName,
+      Prefix: prefix || undefined,
+      MaxKeys: Math.min(1000, remaining),
+      ContinuationToken: continuationToken
+    });
+    const response = await s3Client.send(command);
+    const contents = Array.isArray(response?.Contents) ? response.Contents : [];
+
+    for (const item of contents) {
+      const cleanKey = String(item.Key || '').replace(/^\/+/, '');
+      if (!cleanKey || cleanKey.endsWith('/')) continue;
+      if (!imageExtRegex.test(cleanKey)) continue;
+      const parts = cleanKey.split('/');
+      const folder = parts.length > 1 ? parts[0] : 'general';
+      const filename = parts[parts.length - 1] || cleanKey;
+      results.push({
+        key: cleanKey,
+        url: buildPublicUrl(cleanKey),
+        filename,
+        folder,
+        size: Number(item.Size) || 0,
+        lastModified: item.LastModified ? new Date(item.LastModified).toISOString() : null,
+        source: 'r2'
+      });
+      if (results.length >= maxKeys) break;
+    }
+
+    continuationToken = response?.IsTruncated && results.length < maxKeys
+      ? response.NextContinuationToken
+      : undefined;
+  } while (continuationToken);
+
+  return results;
 }
 
 /**
@@ -97,7 +149,9 @@ async function deleteFromR2(fileUrlOrKey) {
 module.exports = {
   isR2Configured,
   r2Config,
+  buildPublicUrl,
   uploadToR2,
+  listObjectsInR2,
   deleteFromR2
 };
 

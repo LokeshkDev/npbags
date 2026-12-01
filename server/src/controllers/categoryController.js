@@ -81,7 +81,9 @@ async function createCategory(req, res, next) {
       slug = `${slug}-${Math.floor(100 + Math.random() * 900)}`;
     }
 
-    let image = null;
+    let image = (req.body.image && typeof req.body.image === 'string' && req.body.image.trim())
+      ? req.body.image.trim()
+      : null;
     if (req.file) {
       image = await processUploadedFile(req.file, 'categories');
     }
@@ -115,6 +117,9 @@ async function updateCategory(req, res, next) {
       if (old.length > 0 && old[0].image) {
         deleteUploadedFile(old[0].image);
       }
+    } else if (req.body.image && typeof req.body.image === 'string' && req.body.image.trim()) {
+      image = req.body.image.trim();
+      hasNewImage = true;
     }
 
     let newSlug = null;

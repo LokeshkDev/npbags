@@ -220,7 +220,9 @@ export default function AdminBlogsPage() {
 
               <ImageUploader
                 label="Article Hero Cover Image"
+                currentImage={typeof formData.image === 'string' ? formData.image : ''}
                 onFileSelect={(file) => setFormData({ ...formData, image: file })}
+                onUrlSelect={(url) => setFormData({ ...formData, image: url })}
               />
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px' }}>

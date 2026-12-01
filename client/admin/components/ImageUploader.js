@@ -1,20 +1,30 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { ExistingImageButton } from './ExistingImageButton';
+import { resolveAdminImageUrl } from '../lib/api';
 import { compressImageFile } from '../lib/imageCapture';
 
 export function ImageUploader({
   label = 'Upload Image',
   currentImage = '',
   onFileSelect,
-  enableCamera = true
+  onUrlSelect,
+  enableCamera = true,
+  enableExisting = true
 }) {
-  const [preview, setPreview] = useState(currentImage);
+  const [preview, setPreview] = useState(resolveAdminImageUrl(currentImage));
+  const [selectedExistingUrl, setSelectedExistingUrl] = useState('');
   const [cameraOpen, setCameraOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    setPreview(resolveAdminImageUrl(currentImage || ''));
+    setSelectedExistingUrl('');
+  }, [currentImage]);
 
   const applyFile = async (file) => {
     if (!file) return;
@@ -22,10 +32,22 @@ export function ImageUploader({
     try {
       const prepared = await compressImageFile(file);
       const objectUrl = URL.createObjectURL(prepared);
+      setSelectedExistingUrl('');
       setPreview(objectUrl);
       if (onFileSelect) onFileSelect(prepared);
     } finally {
       setProcessing(false);
+    }
+  };
+
+  const handleExistingSelect = (url) => {
+    if (!url) return;
+    setSelectedExistingUrl(url);
+    setPreview(resolveAdminImageUrl(url));
+    if (onUrlSelect) {
+      onUrlSelect(url);
+    } else if (onFileSelect) {
+      onFileSelect(url);
     }
   };
 
@@ -88,6 +110,15 @@ export function ImageUploader({
                 <Icon name="camera" size={16} />
                 <span>Take Photo</span>
               </button>
+            )}
+
+            {enableExisting && (
+              <ExistingImageButton
+                label="Existing Image"
+                selectedUrl={selectedExistingUrl || currentImage || ''}
+                onUrlSelect={handleExistingSelect}
+                disabled={processing}
+              />
             )}
           </div>
 

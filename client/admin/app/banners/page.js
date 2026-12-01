@@ -7,6 +7,7 @@ import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
 import { CameraButton } from '../../components/CameraButton';
+import { ExistingImageButton } from '../../components/ExistingImageButton';
 import {
   getAdminBanners,
   createAdminBanner,
@@ -261,6 +262,36 @@ function CategoryBannerUploader({ category, onBannerUpdated }) {
                 padding: '7px 14px',
                 fontSize: '12.5px',
                 fontWeight: 700
+              }}
+            />
+
+            <ExistingImageButton
+              label="Existing Image"
+              selectedUrl={currentBanner || ''}
+              disabled={uploading}
+              onUrlSelect={async (selectedUrl) => {
+                setUploading(true);
+                setMsg('');
+                try {
+                  await updateCategoryBanner(category.id, selectedUrl, linkInput.trim());
+                  onBannerUpdated(category.id, selectedUrl, linkInput.trim());
+                  setUrlInput(selectedUrl);
+                  setMsg('✓ Banner updated successfully!');
+                  setTimeout(() => setMsg(''), 3500);
+                } catch (err) {
+                  alert(err.message || 'Error updating banner');
+                } finally {
+                  setUploading(false);
+                }
+              }}
+              style={{
+                background: '#ffffff',
+                color: '#0f172a',
+                border: '1px solid #cbd5e1',
+                borderRadius: '6px',
+                padding: '7px 14px',
+                fontSize: '12.5px',
+                fontWeight: 600
               }}
             />
 
@@ -538,6 +569,34 @@ function PageBannerItem({ pageKey, title, route, currentData, currentUrl, onSave
                 fontWeight: 700
               }}
             />
+            <ExistingImageButton
+              label="Existing Image"
+              selectedUrl={url || ''}
+              disabled={uploading}
+              onUrlSelect={async (selectedUrl) => {
+                setUploading(true);
+                setMsg('');
+                try {
+                  await onSave(pageKey, { image: selectedUrl, link: link.trim() });
+                  setUrl(selectedUrl);
+                  setMsg('✓ Banner saved!');
+                  setTimeout(() => setMsg(''), 3500);
+                } catch (err) {
+                  alert(err.message || 'Error saving banner');
+                } finally {
+                  setUploading(false);
+                }
+              }}
+              style={{
+                background: '#ffffff',
+                color: '#0f172a',
+                border: '1px solid #cbd5e1',
+                borderRadius: '6px',
+                padding: '8px 14px',
+                fontSize: '12.5px',
+                fontWeight: 600
+              }}
+            />
           </div>
           <span style={{ fontSize: '11.5px', color: '#94a3b8' }}>
             Recommended: 1800 × 450 px
@@ -778,8 +837,8 @@ export default function AdminBannersPage() {
 
     setSavingCat(true);
     try {
-      let bannerImageUrl = '';
-      if (newCatData.bannerFile) {
+      let bannerImageUrl = typeof newCatData.bannerFile === 'string' ? newCatData.bannerFile : '';
+      if (newCatData.bannerFile && typeof newCatData.bannerFile !== 'string') {
         const formData = new FormData();
         formData.append('image', newCatData.bannerFile);
         formData.append('folder', 'category-banners');
@@ -1103,12 +1162,25 @@ export default function AdminBannersPage() {
                         accept="image/*"
                         onChange={(e) => setNewCatData({ ...newCatData, imageFile: e.target.files[0] })}
                       />
-                      <CameraButton
-                        onFileSelect={(file) => setNewCatData((prev) => ({ ...prev, imageFile: file }))}
-                        label="Take Photo"
-                        maxDim={1800}
-                        style={{ marginTop: '6px', padding: '5px 10px', fontSize: '11.5px' }}
-                      />
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                        <CameraButton
+                          onFileSelect={(file) => setNewCatData((prev) => ({ ...prev, imageFile: file }))}
+                          label="Take Photo"
+                          maxDim={1800}
+                          style={{ padding: '5px 10px', fontSize: '11.5px' }}
+                        />
+                        <ExistingImageButton
+                          label="Existing Image"
+                          selectedUrl={typeof newCatData.imageFile === 'string' ? newCatData.imageFile : ''}
+                          onUrlSelect={(url) => setNewCatData((prev) => ({ ...prev, imageFile: url }))}
+                          style={{ padding: '5px 10px', fontSize: '11.5px' }}
+                        />
+                      </div>
+                      {typeof newCatData.imageFile === 'string' && newCatData.imageFile && (
+                        <span style={{ fontSize: '11px', color: '#065935', fontWeight: 600, display: 'block', marginTop: '4px', wordBreak: 'break-all' }}>
+                          ✓ Selected: {newCatData.imageFile.split('/').pop()}
+                        </span>
+                      )}
                       <span style={{ fontSize: '10.5px', color: '#94a3b8', display: 'block', marginTop: '3px' }}>Square or Portrait (e.g. 600x800)</span>
                     </div>
 
@@ -1119,12 +1191,25 @@ export default function AdminBannersPage() {
                         accept="image/*"
                         onChange={(e) => setNewCatData({ ...newCatData, bannerFile: e.target.files[0] })}
                       />
-                      <CameraButton
-                        onFileSelect={(file) => setNewCatData((prev) => ({ ...prev, bannerFile: file }))}
-                        label="Take Photo"
-                        maxDim={1800}
-                        style={{ marginTop: '6px', padding: '5px 10px', fontSize: '11.5px' }}
-                      />
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                        <CameraButton
+                          onFileSelect={(file) => setNewCatData((prev) => ({ ...prev, bannerFile: file }))}
+                          label="Take Photo"
+                          maxDim={1800}
+                          style={{ padding: '5px 10px', fontSize: '11.5px' }}
+                        />
+                        <ExistingImageButton
+                          label="Existing Image"
+                          selectedUrl={typeof newCatData.bannerFile === 'string' ? newCatData.bannerFile : ''}
+                          onUrlSelect={(url) => setNewCatData((prev) => ({ ...prev, bannerFile: url }))}
+                          style={{ padding: '5px 10px', fontSize: '11.5px' }}
+                        />
+                      </div>
+                      {typeof newCatData.bannerFile === 'string' && newCatData.bannerFile && (
+                        <span style={{ fontSize: '11px', color: '#065935', fontWeight: 600, display: 'block', marginTop: '4px', wordBreak: 'break-all' }}>
+                          ✓ Selected: {newCatData.bannerFile.split('/').pop()}
+                        </span>
+                      )}
                       <span style={{ fontSize: '10.5px', color: '#94a3b8', display: 'block', marginTop: '3px' }}>Panoramic (e.g. 1600x400)</span>
                     </div>
                   </div>
@@ -1339,14 +1424,27 @@ export default function AdminBannersPage() {
                       type="file"
                       accept="image/*"
                       onChange={(e) => setHeroFormData({ ...heroFormData, image: e.target.files[0] })}
-                      required={!editingHeroSlide}
+                      required={!editingHeroSlide && !heroFormData.image}
                     />
-                    <CameraButton
-                      onFileSelect={(file) => setHeroFormData((prev) => ({ ...prev, image: file }))}
-                      label="Take Photo"
-                      maxDim={1800}
-                      style={{ marginTop: '6px', padding: '5px 10px', fontSize: '11.5px' }}
-                    />
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                      <CameraButton
+                        onFileSelect={(file) => setHeroFormData((prev) => ({ ...prev, image: file }))}
+                        label="Take Photo"
+                        maxDim={1800}
+                        style={{ padding: '5px 10px', fontSize: '11.5px' }}
+                      />
+                      <ExistingImageButton
+                        label="Existing Image"
+                        selectedUrl={typeof heroFormData.image === 'string' ? heroFormData.image : (editingHeroSlide?.image || '')}
+                        onUrlSelect={(url) => setHeroFormData((prev) => ({ ...prev, image: url }))}
+                        style={{ padding: '5px 10px', fontSize: '11.5px' }}
+                      />
+                    </div>
+                    {typeof heroFormData.image === 'string' && heroFormData.image && (
+                      <span style={{ fontSize: '11.5px', color: '#065935', fontWeight: 600, display: 'block', marginTop: '6px', wordBreak: 'break-all' }}>
+                        ✓ Selected existing image: {heroFormData.image.split('/').pop()}
+                      </span>
+                    )}
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                     <button type="button" className="admin-btn admin-btn-outline" onClick={() => setIsHeroModalOpen(false)}>

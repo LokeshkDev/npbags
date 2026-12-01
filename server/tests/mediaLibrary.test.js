@@ -1,0 +1,248 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const db = require('../src/config/db');
+const uploadMw = require('../src/middleware/upload');
+
+let activeDb = null;
+const deletedUrls = [];
+
+db.query = (sql, params) => activeDb.query(sql, params);
+uploadMw.deleteUploadedFile = async (url) => {
+  deletedUrls.push(url);
+};
+
+const { collectMediaLibraryItems, getUploadedMediaLibrary } = require('../src/controllers/cmsController');
+const { createCategory, updateCategory } = require('../src/controllers/categoryController');
+const { uploadProductGalleryImage, createProduct, updateProduct } = require('../src/controllers/productController');
+
+function createMockRes() {
+  return {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    }
+  };
+}
+
+test('collectMediaLibraryItems aggregates R2, local uploads, and DB sources with dedupe & filters', async () => {
+  const mockDeps = {
+    listObjectsInR2: async () => [
+      {
+        key: 'products/hero-bag.webp',
+        url: 'https://cdn.example.com/products/hero-bag.webp',
+        filename: 'hero-bag.webp',
+        folder: 'products',
+        size: 52000,
+        lastModified: '2026-11-28T10:00:00.000Z',
+        source: 'r2'
+      },
+      {
+        key: 'banners/festive.webp',
+        url: 'https://cdn.example.com/banners/festive.webp',
+        filename: 'festive.webp',
+        folder: 'banners',
+        size: 91000,
+        lastModified: '2026-11-30T10:00:00.000Z',
+        source: 'r2'
+      }
+    ],
+    listLocalUploadFiles: async () => [
+      {
+        url: '/uploads/categories/local-cat.png',
+        filename: 'local-cat.png',
+        folder: 'categories',
+        size: 14000,
+        lastModified: '2026-11-29T08:00:00.000Z',
+        source: 'local'
+      }
+    ],
+    query: async (sql) => {
+      if (sql.includes('FROM product_images')) {
+        return [{ url: 'https://cdn.example.com/products/hero-bag.webp', created_at: '2026-11-20T00:00:00.000Z' }];
+      }
+      if (sql.includes('FROM product_variants')) {
+        return [{ url: 'https://cdn.example.com/products/variant-red.webp' }];
+      }
+      if (sql.includes('FROM categories')) {
+        return [{ url: '/uploads/categories/local-cat.png', banner_image: 'https://cdn.example.com/category-banners/totebag.webp' }];
+      }
+      if (sql.includes('FROM banners')) {
+        return [{ url: 'https://cdn.example.com/banners/festive.webp' }];
+      }
+      if (sql.includes('FROM blogs')) {
+        return [{ url: 'https://cdn.example.com/blogs/story-1.jpg' }];
+      }
+      if (sql.includes('FROM cms_sections')) {
+        return [
+          {
+            content: JSON.stringify({
+              hero: 'https://cdn.example.com/cms/lookbook.webp',
+              title: 'Not an image',
+              nested: [{ image: 'https://cdn.example.com/cms/section-card.png' }]
+            })
+          }
+        ];
+      }
+      return [];
+    }
+  };
+
+  const all = await collectMediaLibraryItems({}, mockDeps);
+  assert.equal(all.items.length, 8); // 2 R2 + 1 local + 5 unique DB URLs
+  // Sorted newest first among timestamped items
+  assert.equal(all.items[0].filename, 'festive.webp');
+  assert.equal(all.items[1].filename, 'local-cat.png');
+  assert.equal(all.items[2].filename, 'hero-bag.webp');
+  assert.equal(all.items[2].size, 52000); // Retains R2 metadata over DB row
+
+  assert.ok(all.folders.includes('products'));
+  assert.ok(all.folders.includes('cms'));
+  assert.ok(all.folders.includes('category-banners'));
+
+  const cmsOnly = await collectMediaLibraryItems({ folder: 'cms' }, mockDeps);
+  assert.equal(cmsOnly.items.length, 2);
+
+  const searched = await collectMediaLibraryItems({ search: 'variant-red' }, mockDeps);
+  assert.equal(searched.items.length, 1);
+  assert.equal(searched.items[0].folder, 'products');
+});
+
+test('categoryController supports existing image URL string without deleting reused file', async () => {
+  deletedUrls.length = 0;
+  const inserts = [];
+  const updates = [];
+
+  activeDb = {
+    async query(sql, params) {
+      if (sql.includes('SELECT id FROM categories WHERE slug = ?')) return [];
+      if (sql.includes('INSERT INTO categories')) {
+        inserts.push(params);
+        return { insertId: 42 };
+      }
+      if (sql.includes('UPDATE categories SET')) {
+        updates.push({ sql, params });
+        return { affectedRows: 1 };
+      }
+      return [];
+    }
+  };
+
+  const reqCreate = {
+    body: {
+      name: 'Travel Totes',
+      image: 'https://cdn.example.com/categories/reused.webp',
+      gender: 'women'
+    }
+  };
+  const resCreate = createMockRes();
+  await createCategory(reqCreate, resCreate, (e) => { throw e; });
+  assert.equal(resCreate.statusCode, 201);
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0][4], 'https://cdn.example.com/categories/reused.webp');
+
+  const reqUpdate = {
+    params: { id: '42' },
+    body: {
+      name: 'Travel Totes Updated',
+      image: 'https://cdn.example.com/products/hero-bag.webp'
+    }
+  };
+  const resUpdate = createMockRes();
+  await updateCategory(reqUpdate, resUpdate, (e) => { throw e; });
+  assert.equal(resUpdate.statusCode, 200);
+  assert.equal(updates.length, 1);
+  assert.ok(updates[0].sql.includes('image = ?'));
+  assert.ok(updates[0].params.includes('https://cdn.example.com/products/hero-bag.webp'));
+  assert.equal(deletedUrls.length, 0);
+});
+
+test('productController accepts existing image_url in gallery upload, createProduct, and updateProduct', async () => {
+  const imageInserts = [];
+  const queriesRun = [];
+
+  activeDb = {
+    async query(sql, params = []) {
+      const normalized = String(sql).replace(/\s+/g, ' ').trim();
+      queriesRun.push({ sql: normalized, params });
+      if (normalized.includes('SELECT COUNT(*) AS count FROM product_images')) return [{ count: 1 }];
+      if (normalized.includes('INSERT INTO product_images')) {
+        imageInserts.push(params);
+        return { insertId: 77 };
+      }
+      if (normalized.includes('SELECT id FROM products WHERE slug = ?')) return [];
+      if (normalized.includes('SELECT * FROM products WHERE id = ?')) return [{ id: 'p-1', purchase_price: 100, mrp: 200, price: 180, sale_price: 0, gst_type: 'exclusive', gst_rate: 18 }];
+      if (normalized.includes('SELECT id FROM product_images WHERE product_id = ? AND image_url = ?')) return [];
+      if (normalized.includes('SELECT id FROM product_images WHERE product_id = ? AND is_primary = 1')) return [{ id: 77 }];
+      return [];
+    }
+  };
+
+  // Gallery upload via existing image_url
+  const resGallery = createMockRes();
+  await uploadProductGalleryImage(
+    { params: { id: 'p-1' }, body: { image_url: 'https://cdn.example.com/products/reused.webp' } },
+    resGallery,
+    (e) => { throw e; }
+  );
+  assert.equal(resGallery.statusCode, 201);
+  assert.equal(resGallery.body.data.image_url, 'https://cdn.example.com/products/reused.webp');
+  assert.equal(imageInserts[0][1], 'https://cdn.example.com/products/reused.webp');
+
+  // Create product with existing_image_url
+  const resCreate = createMockRes();
+  await createProduct(
+    {
+      body: {
+        name: 'Clutch Mini',
+        price: 499,
+        existing_image_url: 'https://cdn.example.com/products/cover-reused.webp',
+        variants: '[]'
+      }
+    },
+    resCreate,
+    (e) => { throw e; }
+  );
+  assert.equal(resCreate.statusCode, 201);
+  assert.equal(imageInserts[1][1], 'https://cdn.example.com/products/cover-reused.webp');
+  assert.equal(imageInserts[1][2], 1);
+
+  // Update product with existing_image_url promotes/adds as primary
+  const resUpdate = createMockRes();
+  await updateProduct(
+    {
+      params: { id: 'p-1' },
+      body: {
+        name: 'Clutch Mini Updated',
+        price: 599,
+        existing_image_url: 'https://cdn.example.com/cms/updated-cover.webp'
+      }
+    },
+    resUpdate,
+    (e) => { throw e; }
+  );
+  assert.equal(resUpdate.statusCode, 200);
+  assert.equal(imageInserts[2][1], 'https://cdn.example.com/cms/updated-cover.webp');
+  assert.equal(imageInserts[2][2], 1);
+  assert.ok(queriesRun.some((q) => q.sql.includes('UPDATE product_images SET is_primary = 0')));
+});
+
+test('getUploadedMediaLibrary route controller responds cleanly', async () => {
+  activeDb = {
+    async query() {
+      return [];
+    }
+  };
+  const res = createMockRes();
+  await getUploadedMediaLibrary({ query: { folder: 'all', search: '' } }, res, (e) => { throw e; });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.ok(Array.isArray(res.body.data.items));
+  assert.ok(Array.isArray(res.body.data.folders));
+});

@@ -5,6 +5,7 @@ import { Sidebar } from '../../../components/Sidebar';
 import { Topbar } from '../../../components/Topbar';
 import { Icon } from '../../../components/Icons';
 import { CameraCaptureModal } from '../../../components/CameraCaptureModal';
+import { ExistingImageButton } from '../../../components/ExistingImageButton';
 import { compressImageFile } from '../../../lib/imageCapture';
 import { getAdminCMSSections, updateAdminCMSSection, uploadCMSMedia, reorderAdminCMSSections, getAdminCategories } from '../../../lib/api';
 
@@ -126,6 +127,13 @@ function CMSImageUploader({ label, value, onChange, recommendedDimension }) {
               <Icon name="camera" size={14} />
               <span>Take Photo</span>
             </button>
+            <ExistingImageButton
+              label="Existing Image"
+              selectedUrl={value || ''}
+              onUrlSelect={(url) => onChange(url)}
+              disabled={uploading}
+              style={{ fontSize: '12.5px', padding: '7px 14px' }}
+            />
             <input
               ref={fileInputRef}
               type="file"
