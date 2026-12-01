@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { Modal } from './Modal';
-import { getAdminMediaLibrary, resolveAdminImageUrl } from '../lib/api';
+import { getAdminMediaLibrary, deleteAdminMedia, resolveAdminImageUrl } from '../lib/api';
 
 function formatFileSize(bytes) {
   const num = Number(bytes) || 0;
@@ -28,6 +28,7 @@ export function ExistingImageModal({
   const [activeFolder, setActiveFolder] = useState('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
+  const [deletingUrl, setDeletingUrl] = useState('');
   const [error, setError] = useState('');
 
   const loadImages = async (forceRefresh = false) => {
@@ -70,6 +71,26 @@ export function ExistingImageModal({
     if (!url) return;
     onSelect?.(url);
     onClose?.();
+  };
+
+  const handleDeleteImage = async (e, item) => {
+    e.stopPropagation();
+    if (!item || deletingUrl) return;
+    const confirmed = confirm(
+      `Delete "${item.filename}" permanently?\nThis will remove it from Cloudflare R2 and stored references.`
+    );
+    if (!confirmed) return;
+
+    setDeletingUrl(item.url);
+    setError('');
+    try {
+      await deleteAdminMedia({ url: item.url, key: item.key || '' });
+      setItems((prev) => prev.filter((x) => x.url !== item.url));
+    } catch (err) {
+      setError(err?.message || 'Failed to delete image');
+    } finally {
+      setDeletingUrl('');
+    }
   };
 
   return (
@@ -176,12 +197,20 @@ export function ExistingImageModal({
           >
             {filteredItems.map((item) => {
               const isCurrent = Boolean(selectedUrl && selectedUrl === item.url);
+              const isDeleting = deletingUrl === item.url;
               const displaySrc = resolveAdminImageUrl(item.url);
               return (
-                <button
+                <div
                   key={item.url}
-                  type="button"
-                  onClick={() => handlePick(item.url)}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => !isDeleting && handlePick(item.url)}
+                  onKeyDown={(e) => {
+                    if (!isDeleting && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      handlePick(item.url);
+                    }
+                  }}
                   title={`${item.filename} (${item.folder})`}
                   style={{
                     display: 'flex',
@@ -190,8 +219,9 @@ export function ExistingImageModal({
                     borderRadius: '10px',
                     background: isCurrent ? '#ecfdf5' : '#ffffff',
                     border: isCurrent ? '2px solid #059669' : '1px solid #e2e8f0',
-                    cursor: 'pointer',
+                    cursor: isDeleting ? 'wait' : 'pointer',
                     textAlign: 'left',
+                    opacity: isDeleting ? 0.6 : 1,
                     transition: 'border-color 0.15s ease, transform 0.12s ease'
                   }}
                 >
@@ -245,7 +275,26 @@ export function ExistingImageModal({
                     <span>{item.folder}</span>
                     {item.size ? <span>{formatFileSize(item.size)}</span> : null}
                   </div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteImage(e, item)}
+                    disabled={Boolean(deletingUrl)}
+                    style={{
+                      marginTop: '6px',
+                      width: '100%',
+                      padding: '4px 6px',
+                      borderRadius: '6px',
+                      border: '1px solid #fecaca',
+                      background: '#fef2f2',
+                      color: '#dc2626',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: deletingUrl ? 'not-allowed' : 'pointer'
+                    }}
+                  >
+                    {isDeleting ? 'Deleting...' : 'Delete'}
+                  </button>
+                </div>
               );
             })}
           </div>

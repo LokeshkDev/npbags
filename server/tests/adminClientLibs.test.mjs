@@ -96,6 +96,12 @@ test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidat
   await api.getAdminMediaLibrary({ folder: 'products', search: 'bag' });
   assert.equal(fetchCount, 3);
 
+  // Delete media hits DELETE /admin/media and invalidates /admin/media cache
+  await api.deleteAdminMedia({ url: 'https://cdn.example.com/a.webp', key: 'a.webp' });
+  assert.equal(fetchCount, 4);
+  await api.getAdminMediaLibrary({ folder: 'products', search: 'bag' });
+  assert.equal(fetchCount, 5);
+
   assert.equal(api.resolveAdminImageUrl('https://cdn.example.com/a.webp'), 'https://cdn.example.com/a.webp');
   assert.equal(api.resolveAdminImageUrl('/uploads/cms/test.png'), 'http://localhost:5000/uploads/cms/test.png');
 });

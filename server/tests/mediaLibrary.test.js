@@ -12,7 +12,8 @@ uploadMw.deleteUploadedFile = async (url) => {
   deletedUrls.push(url);
 };
 
-const { collectMediaLibraryItems, getUploadedMediaLibrary } = require('../src/controllers/cmsController');
+const { collectMediaLibraryItems, getUploadedMediaLibrary, removeMediaLibraryItem, deleteUploadedMediaItem } = require('../src/controllers/cmsController');
+const { extractR2Key } = require('../src/services/r2Service');
 const { createCategory, updateCategory } = require('../src/controllers/categoryController');
 const { uploadProductGalleryImage, createProduct, updateProduct } = require('../src/controllers/productController');
 
@@ -245,4 +246,70 @@ test('getUploadedMediaLibrary route controller responds cleanly', async () => {
   assert.equal(res.body.success, true);
   assert.ok(Array.isArray(res.body.data.items));
   assert.ok(Array.isArray(res.body.data.folders));
+});
+
+test('extractR2Key parses full R2 URLs, bucket paths, and raw keys', () => {
+  assert.equal(extractR2Key('https://cdn.example.com/products/bag-1.webp'), 'products/bag-1.webp');
+  assert.equal(extractR2Key('cms/hero-banner.png'), 'cms/hero-banner.png');
+  assert.equal(extractR2Key('/banners/offer.webp'), 'banners/offer.webp');
+  assert.equal(extractR2Key(''), '');
+});
+
+test('removeMediaLibraryItem deletes object from Cloudflare R2 and cleans DB + CMS references', async () => {
+  const r2Calls = [];
+  const executedQueries = [];
+  const cmsUpdates = [];
+
+  const targetUrl = 'https://cdn.example.com/products/old-tote.webp';
+
+  const result = await removeMediaLibraryItem(
+    { url: targetUrl, key: 'products/old-tote.webp' },
+    {
+      isR2Configured: true,
+      deleteFromR2: async (target) => {
+        r2Calls.push(target);
+        return { deleted: true, key: 'products/old-tote.webp' };
+      },
+      query: async (sql, params = []) => {
+        const normalized = String(sql).replace(/\s+/g, ' ').trim();
+        executedQueries.push({ sql: normalized, params });
+        if (normalized.includes('SELECT section_key, content FROM cms_sections')) {
+          return [
+            {
+              section_key: 'hero_grid',
+              content: JSON.stringify({
+                banner: targetUrl,
+                keep: 'https://cdn.example.com/cms/keep.webp'
+              })
+            }
+          ];
+        }
+        if (normalized.includes('UPDATE cms_sections SET content = ?')) {
+          cmsUpdates.push({ params });
+        }
+        return { affectedRows: 1 };
+      }
+    }
+  );
+
+  assert.equal(r2Calls.length, 1);
+  assert.equal(r2Calls[0], 'products/old-tote.webp');
+  assert.equal(result.r2Deleted, true);
+  assert.equal(result.key, 'products/old-tote.webp');
+
+  assert.ok(executedQueries.some((q) => q.sql.includes('DELETE FROM product_images WHERE image_url = ?') && q.params[0] === targetUrl));
+  assert.ok(executedQueries.some((q) => q.sql.includes('UPDATE product_variants SET image_url = NULL WHERE image_url = ?') && q.params[0] === targetUrl));
+  assert.ok(executedQueries.some((q) => q.sql.includes('UPDATE categories SET image = NULL WHERE image = ?') && q.params[0] === targetUrl));
+  assert.ok(executedQueries.some((q) => q.sql.includes('UPDATE banners SET image = \'\' WHERE image = ?') && q.params[0] === targetUrl));
+  assert.equal(cmsUpdates.length, 1);
+  const cleanedContent = JSON.parse(cmsUpdates[0].params[0]);
+  assert.equal(cleanedContent.banner, '');
+  assert.equal(cleanedContent.keep, 'https://cdn.example.com/cms/keep.webp');
+});
+
+test('deleteUploadedMediaItem validates input and returns 400 when missing url and key', async () => {
+  const res = createMockRes();
+  await deleteUploadedMediaItem({ body: {}, query: {} }, res, (e) => { throw e; });
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.success, false);
 });

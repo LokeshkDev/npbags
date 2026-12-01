@@ -121,18 +121,42 @@ async function listObjectsInR2({ prefix = '', maxKeys = 500 } = {}) {
   return results;
 }
 
+function extractR2Key(fileUrlOrKey) {
+  if (!fileUrlOrKey || typeof fileUrlOrKey !== 'string') return '';
+  let key = fileUrlOrKey.trim();
+  if (!key) return '';
+
+  if (key.startsWith('http://') || key.startsWith('https://')) {
+    try {
+      const url = new URL(key);
+      key = url.pathname.replace(/^\/+/, '');
+      if (r2Config.bucketName && key.startsWith(`${r2Config.bucketName}/`)) {
+        key = key.slice(r2Config.bucketName.length + 1);
+      }
+    } catch (e) {
+      return '';
+    }
+  } else {
+    key = key.replace(/^\/+/, '');
+  }
+
+  return key;
+}
+
 /**
  * Delete a file from Cloudflare R2 by URL or key
  * @param {string} fileUrlOrKey
+ * @returns {Promise<{deleted:boolean,key:string|null,reason?:string}>}
  */
 async function deleteFromR2(fileUrlOrKey) {
-  if (!isR2Configured || !s3Client || !fileUrlOrKey) return;
+  if (!isR2Configured || !s3Client || !fileUrlOrKey) {
+    return { deleted: false, key: null, reason: !fileUrlOrKey ? 'missing_key' : 'r2_not_configured' };
+  }
 
   try {
-    let key = fileUrlOrKey;
-    if (fileUrlOrKey.startsWith('http://') || fileUrlOrKey.startsWith('https://')) {
-      const url = new URL(fileUrlOrKey);
-      key = url.pathname.replace(/^\/+/, '');
+    const key = extractR2Key(fileUrlOrKey);
+    if (!key) {
+      return { deleted: false, key: null, reason: 'invalid_key' };
     }
 
     const command = new DeleteObjectCommand({
@@ -141,8 +165,10 @@ async function deleteFromR2(fileUrlOrKey) {
     });
 
     await s3Client.send(command);
+    return { deleted: true, key };
   } catch (err) {
     console.error(`[Storage R2] Failed to delete file ${fileUrlOrKey}:`, err.message);
+    return { deleted: false, key: extractR2Key(fileUrlOrKey) || null, error: err.message };
   }
 }
 
@@ -150,6 +176,7 @@ module.exports = {
   isR2Configured,
   r2Config,
   buildPublicUrl,
+  extractR2Key,
   uploadToR2,
   listObjectsInR2,
   deleteFromR2

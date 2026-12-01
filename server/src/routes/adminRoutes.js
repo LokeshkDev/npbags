@@ -81,7 +81,9 @@ router.put('/cms/sections-reorder', cmsController.reorderCMSSections);
 router.put('/cms/sections/:section_key', cmsController.updateCMSSection);
 router.post('/cms/upload', upload.single('image'), cmsController.uploadCMSImage);
 router.get('/media', cmsController.getUploadedMediaLibrary);
+router.delete('/media', cmsController.deleteUploadedMediaItem);
 router.get('/cms/media', cmsController.getUploadedMediaLibrary);
+router.delete('/cms/media', cmsController.deleteUploadedMediaItem);
 
 // Delivery Settings
 router.get('/cms/delivery-settings', cmsController.getDeliverySettings);

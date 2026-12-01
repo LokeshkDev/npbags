@@ -3,7 +3,7 @@ const path = require('path');
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { processUploadedFile } = require('../middleware/upload');
-const { listObjectsInR2 } = require('../services/r2Service');
+const { listObjectsInR2, deleteFromR2, buildPublicUrl, isR2Configured } = require('../services/r2Service');
 
 const IMAGE_URL_EXT_REGEX = /\.(jpe?g|png|webp|gif|avif|svg|bmp)(\?.*)?$/i;
 const UPLOADS_ROOT = path.join(__dirname, '../../uploads');
@@ -318,6 +318,107 @@ async function uploadCMSImage(req, res, next) {
   }
 }
 
+function replaceUrlInJson(value, targetUrl) {
+  if (typeof value === 'string') {
+    return value.trim() === targetUrl ? '' : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => replaceUrlInJson(item, targetUrl));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = replaceUrlInJson(v, targetUrl);
+    }
+    return out;
+  }
+  return value;
+}
+
+async function removeMediaLibraryItem({ url = '', key = '' } = {}, deps = {}) {
+  const runQuery = deps.query || query;
+  const deleteR2 = deps.deleteFromR2 || deleteFromR2;
+  const r2Enabled = deps.isR2Configured !== undefined ? deps.isR2Configured : isR2Configured;
+  const buildUrl = deps.buildPublicUrl || buildPublicUrl;
+  const uploadsRoot = path.resolve(deps.uploadsRoot || UPLOADS_ROOT);
+
+  const cleanKey = typeof key === 'string' ? key.trim().replace(/^\/+/, '') : '';
+  let cleanUrl = typeof url === 'string' ? url.trim() : '';
+  if (!cleanUrl && cleanKey) {
+    cleanUrl = buildUrl(cleanKey);
+  }
+
+  if (!cleanUrl && !cleanKey) {
+    const err = new Error('Image url or key is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let r2Result = { deleted: false, key: null };
+  let localDeleted = false;
+
+  // 1. Delete from Cloudflare R2 when key is specified or URL is remote and R2 is configured
+  const isRemoteUrl = cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://');
+  if (r2Enabled && (cleanKey || isRemoteUrl)) {
+    r2Result = await deleteR2(cleanKey || cleanUrl);
+    if (r2Result && r2Result.error) {
+      const err = new Error(`Cloudflare R2 delete failed: ${r2Result.error}`);
+      err.statusCode = 502;
+      throw err;
+    }
+  }
+
+  // 2. Delete local disk file if under /uploads/
+  if (cleanUrl.startsWith('/uploads/')) {
+    const relPath = cleanUrl.replace(/^\/uploads\/+/, '');
+    const resolvedTarget = path.resolve(uploadsRoot, relPath);
+    const relativeToRoot = path.relative(uploadsRoot, resolvedTarget);
+    if (relativeToRoot && !relativeToRoot.startsWith('..') && !path.isAbsolute(relativeToRoot)) {
+      if (fs.existsSync(resolvedTarget)) {
+        await fs.promises.unlink(resolvedTarget);
+        localDeleted = true;
+      }
+    }
+  }
+
+  // 3. Remove orphaned references in DB tables so the image won't reappear as stale URL
+  if (cleanUrl) {
+    await Promise.allSettled([
+      runQuery(`DELETE FROM product_images WHERE image_url = ?`, [cleanUrl]),
+      runQuery(`UPDATE product_variants SET image_url = NULL WHERE image_url = ?`, [cleanUrl]),
+      runQuery(`UPDATE categories SET image = NULL WHERE image = ?`, [cleanUrl]),
+      runQuery(`UPDATE categories SET banner_image = NULL WHERE banner_image = ?`, [cleanUrl]),
+      runQuery(`UPDATE banners SET image = '' WHERE image = ?`, [cleanUrl]),
+      runQuery(`UPDATE blogs SET cover_image = NULL WHERE cover_image = ?`, [cleanUrl])
+    ]);
+
+    try {
+      const cmsRows = await runQuery(`SELECT section_key, content FROM cms_sections WHERE content IS NOT NULL`);
+      if (Array.isArray(cmsRows)) {
+        for (const row of cmsRows) {
+          const rawStr = typeof row.content === 'string' ? row.content : JSON.stringify(row.content || {});
+          if (!rawStr.includes(cleanUrl)) continue;
+          let parsed = row.content;
+          if (typeof parsed === 'string') {
+            try { parsed = JSON.parse(parsed); } catch (e) { continue; }
+          }
+          const updated = replaceUrlInJson(parsed, cleanUrl);
+          await runQuery(`UPDATE cms_sections SET content = ? WHERE section_key = ?`, [JSON.stringify(updated), row.section_key]);
+        }
+      }
+    } catch (cmsErr) {
+      console.warn('[Media Library] CMS cleanup skipped:', cmsErr.message);
+    }
+  }
+
+  return {
+    url: cleanUrl,
+    key: r2Result?.key || cleanKey || null,
+    r2Deleted: Boolean(r2Result?.deleted),
+    localDeleted
+  };
+}
+
 // List all uploaded images across R2 / local uploads / DB for admin image picker
 async function getUploadedMediaLibrary(req, res, next) {
   try {
@@ -325,6 +426,24 @@ async function getUploadedMediaLibrary(req, res, next) {
     const { items, folders } = await collectMediaLibraryItems({ folder, search });
     return sendSuccess(res, { items, folders, total: items.length }, 'Media library retrieved successfully');
   } catch (error) {
+    next(error);
+  }
+}
+
+// Delete an existing uploaded image from Cloudflare R2 / local uploads / DB references
+async function deleteUploadedMediaItem(req, res, next) {
+  try {
+    const url = req.body?.url || req.query?.url || '';
+    const key = req.body?.key || req.query?.key || '';
+    if (!url && !key) {
+      return sendError(res, 'Image url or key is required.', 400);
+    }
+    const result = await removeMediaLibraryItem({ url, key });
+    return sendSuccess(res, result, 'Image deleted successfully');
+  } catch (error) {
+    if (error && error.statusCode) {
+      return sendError(res, error.message, error.statusCode);
+    }
     next(error);
   }
 }
@@ -393,7 +512,9 @@ module.exports = {
   reorderCMSSections,
   uploadCMSImage,
   getUploadedMediaLibrary,
+  deleteUploadedMediaItem,
   collectMediaLibraryItems,
+  removeMediaLibraryItem,
   getDeliverySettings,
   updateDeliverySettings
 };

@@ -79,7 +79,7 @@ async function adminFetch(endpoint, options = {}) {
     } else if (endpoint.includes('/brand')) invalidateAdminApiCache('/brands');
     else if (endpoint.includes('/branch')) invalidateAdminApiCache('/branches');
     else if (endpoint.includes('/settings')) invalidateAdminApiCache('/settings');
-    else if (endpoint.includes('/cms/upload') || endpoint.includes('/banner') || endpoint.includes('/blog')) {
+    else if (endpoint.includes('/media') || endpoint.includes('/cms/upload') || endpoint.includes('/banner') || endpoint.includes('/blog')) {
       invalidateAdminApiCache('/admin/media');
     } else if (endpoint.includes('/product')) {
       invalidateAdminApiCache('/categories');
@@ -902,6 +902,13 @@ export async function getAdminMediaLibrary(params = {}, fetchOptions = {}) {
   if (params.search) query.set('search', params.search);
   const qs = query.toString();
   return adminFetch(`/admin/media${qs ? `?${qs}` : ''}`, fetchOptions);
+}
+
+export async function deleteAdminMedia({ url = '', key = '' } = {}) {
+  return adminFetch('/admin/media', {
+    method: 'DELETE',
+    body: JSON.stringify({ url, key })
+  });
 }
 
 export function resolveAdminImageUrl(url) {
