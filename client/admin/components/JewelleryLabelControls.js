@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { useLabelSettings, hasExplicitPrintMethodPreference } from '../lib/labelSettings';
+import {
+  useLabelSettings,
+  hasExplicitPrintMethodPreference,
+  getLabelSettings
+} from '../lib/labelSettings';
 import {
   printJewelleryCalibration,
   printBarcodeLabels,
@@ -107,26 +111,28 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
     }
   }, []);
 
-  const checkAgentHealth = useCallback(async (autoEnableIfUnset = false) => {
-    setAgentStatus('checking');
+  const checkAgentHealth = useCallback(async (autoEnableIfUnset = false, { skipLocalProbe = false } = {}) => {
     let localOnline = false;
-    try {
-      const res = await fetch(agentHealthUrl, {
-        method: 'GET',
-        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(1800) : undefined
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.ok) {
-        localOnline = true;
-        setAgentStatus('online');
-        setAgentDetail(data.printerShare || '\\\\localhost\\TSC_TE244');
-      } else {
+    if (!skipLocalProbe) {
+      setAgentStatus('checking');
+      try {
+        const res = await fetch(agentHealthUrl, {
+          method: 'GET',
+          signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(1800) : undefined
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.ok) {
+          localOnline = true;
+          setAgentStatus('online');
+          setAgentDetail(data.printerShare || '\\\\localhost\\TSC_TE244');
+        } else {
+          setAgentStatus('offline');
+          setAgentDetail('');
+        }
+      } catch {
         setAgentStatus('offline');
         setAgentDetail('');
       }
-    } catch {
-      setAgentStatus('offline');
-      setAgentDetail('');
     }
 
     const cloud = await checkCloudHealth();
@@ -140,7 +146,11 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
   }, [agentHealthUrl, checkCloudHealth, updateSettings]);
 
   useEffect(() => {
-    checkAgentHealth(true);
+    const currentMethod = getLabelSettings().printMethod;
+    const hasExplicit = hasExplicitPrintMethodPreference();
+    // Avoid spurious ERR_CONNECTION_REFUSED on 127.0.0.1:9876 when another device uses Cloud Shop PC or Browser Print
+    const skipLocal = hasExplicit && currentMethod !== 'te244_usb';
+    checkAgentHealth(true, { skipLocalProbe: skipLocal });
   }, [checkAgentHealth]);
 
   useEffect(() => {
@@ -229,13 +239,19 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
         </StepButton>
         <StepButton
           active={printMethod === 'te244_usb'}
-          onClick={() => updateSettings({ printMethod: 'te244_usb' })}
+          onClick={() => {
+            updateSettings({ printMethod: 'te244_usb' });
+            checkAgentHealth(false, { skipLocalProbe: false });
+          }}
         >
           This PC USB (127.0.0.1)
         </StepButton>
         <StepButton
           active={printMethod === 'cloud_queue'}
-          onClick={() => updateSettings({ printMethod: 'cloud_queue' })}
+          onClick={() => {
+            updateSettings({ printMethod: 'cloud_queue' });
+            checkCloudHealth();
+          }}
         >
           Cloud Shop PC (Any Device)
         </StepButton>

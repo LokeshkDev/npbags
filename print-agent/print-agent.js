@@ -175,8 +175,13 @@ function sendJson(req, res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function sanitizePrinterShare(share) {
+  return String(share || PRINTER_SHARE).replace(/["&|><^%;]/g, '').trim() || PRINTER_SHARE;
+}
+
 function sendRawBytesToWindowsPrinter(buffer, printerShare = PRINTER_SHARE) {
   return new Promise((resolve, reject) => {
+    const safeShare = sanitizePrinterShare(printerShare);
     const tmpFile = path.join(
       os.tmpdir(),
       `npgrand-tspl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.prn`
@@ -189,15 +194,17 @@ function sendRawBytesToWindowsPrinter(buffer, printerShare = PRINTER_SHARE) {
 
       execFile(
         'cmd.exe',
-        ['/d', '/s', '/c', `copy /b "${tmpFile}" "${printerShare}"`],
-        { windowsHide: true, timeout: 15000 },
+        ['/d', '/s', '/c', `copy /b "${tmpFile}" "${safeShare}"`],
+        { windowsHide: true, windowsVerbatimArguments: true, timeout: 15000 },
         (execErr, stdout, stderr) => {
           fs.unlink(tmpFile, () => {});
-          if (execErr) {
-            const msg = String(stderr || stdout || execErr.message || 'Printer spool failed').trim();
+          const outText = String(stdout || '').trim();
+          const errText = String(stderr || '').trim();
+          if (execErr || /0 file\(s\) copied/i.test(outText)) {
+            const msg = errText || outText || execErr?.message || `Printer spool failed (${safeShare})`;
             return reject(new Error(msg));
           }
-          resolve({ stdout: String(stdout || '').trim() });
+          resolve({ stdout: outText });
         }
       );
     });

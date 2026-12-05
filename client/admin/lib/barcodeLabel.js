@@ -964,11 +964,13 @@ export async function sendTsplToCloudQueue(payload, options = {}) {
         return { jobId, status: 'printed', agentOnline: true };
       }
       if (job?.status === 'failed') {
-        throw new Error(job.error_message || 'Shop PC failed to spool print job to TSC_TE244.');
+        const failErr = new Error(job.error_message || 'Shop PC failed to spool print job to TSC_TE244.');
+        failErr.isJobFailure = true;
+        throw failErr;
       }
       if (job?.status) lastStatus = job.status;
     } catch (pollErr) {
-      if (pollErr?.message && pollErr.message.includes('TSC_TE244')) throw pollErr;
+      if (pollErr?.isJobFailure) throw pollErr;
     }
   }
 

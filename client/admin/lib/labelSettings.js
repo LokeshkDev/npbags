@@ -142,6 +142,9 @@ export function saveLabelSettings(partial = {}) {
     if (partial.normalHeaderPreset !== undefined) {
       window.localStorage.setItem(LABEL_SETTINGS_KEYS.normalHeaderPreset, String(partial.normalHeaderPreset));
     }
+    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('npgrand:label-settings-changed'));
+    }
   } catch {}
 }
 
@@ -150,6 +153,14 @@ export function useLabelSettings() {
 
   useEffect(() => {
     setSettings(getLabelSettings());
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const onSync = () => setSettings(getLabelSettings());
+    window.addEventListener('npgrand:label-settings-changed', onSync);
+    window.addEventListener('storage', onSync);
+    return () => {
+      window.removeEventListener('npgrand:label-settings-changed', onSync);
+      window.removeEventListener('storage', onSync);
+    };
   }, []);
 
   const updateSettings = useCallback((partial) => {
