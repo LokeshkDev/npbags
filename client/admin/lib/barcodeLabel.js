@@ -937,6 +937,48 @@ export async function sendTsplToLocalAgent(payload, agentUrl = 'http://127.0.0.1
   return data;
 }
 
+export async function sendTsplToCloudQueue(payload, options = {}) {
+  const { enqueueCloudPrintJob, getCloudPrintJob } = await import('./api.js');
+  const queuedRes = await enqueueCloudPrintJob({
+    bytesBase64: payload.bytesBase64,
+    totalLabels: payload.totalLabels || 1,
+    sourcePage: options.sourcePage || 'admin',
+    agentCode: options.agentCode || 'shop-te244'
+  });
+
+  const queued = queuedRes?.job ? queuedRes : (queuedRes?.data || {});
+  const jobId = queued?.job?.id;
+  if (!jobId) {
+    throw new Error(queuedRes?.message || 'Could not queue print job on backend.');
+  }
+
+  // Poll briefly so if the shop PC print-agent is running, the user sees live print confirmation
+  const deadline = Date.now() + 6500;
+  let lastStatus = 'pending';
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 750));
+    try {
+      const jobRes = await getCloudPrintJob(jobId);
+      const job = jobRes?.status ? jobRes : jobRes?.data;
+      if (job?.status === 'printed') {
+        return { jobId, status: 'printed', agentOnline: true };
+      }
+      if (job?.status === 'failed') {
+        throw new Error(job.error_message || 'Shop PC failed to spool print job to TSC_TE244.');
+      }
+      if (job?.status) lastStatus = job.status;
+    } catch (pollErr) {
+      if (pollErr?.message && pollErr.message.includes('TSC_TE244')) throw pollErr;
+    }
+  }
+
+  return {
+    jobId,
+    status: lastStatus,
+    agentOnline: Boolean(queued?.agent?.online)
+  };
+}
+
 export async function printBarcodeLabels(items, copiesPerItem = 1, options = {}) {
   const list = Array.isArray(items) ? items.filter(Boolean) : (items ? [items] : []);
   if (list.length === 0) {
@@ -949,7 +991,7 @@ export async function printBarcodeLabels(items, copiesPerItem = 1, options = {})
   const settings = getLabelSettings();
   const printMethod = options.printMethod || settings.printMethod || 'browser';
 
-  if (isJewellery && printMethod === 'te244_usb') {
+  if (isJewellery && (printMethod === 'te244_usb' || printMethod === 'cloud_queue')) {
     const offsetX = options.jewelOffsetX !== undefined ? Number(options.jewelOffsetX) : settings.offsetX;
     const offsetY = options.jewelOffsetY !== undefined ? Number(options.jewelOffsetY) : settings.offsetY;
     const payload = buildTE244JewelleryTSPL(list, copiesPerItem, {
@@ -963,24 +1005,53 @@ export async function printBarcodeLabels(items, copiesPerItem = 1, options = {})
       return false;
     }
 
-    try {
-      const targetUrl = options.tscAgentUrl || settings.tscAgentUrl || 'http://127.0.0.1:9876/print-tag';
-      await sendTsplToLocalAgent(payload, targetUrl);
-      window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
-        detail: { totalLabels: payload.totalLabels, ok: true }
-      }));
-      return true;
-    } catch (err) {
-      const msg = err?.message || 'Unable to reach TSC TE244 Print Agent on 127.0.0.1:9876.';
-      window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
-        detail: { ok: false, error: msg }
-      }));
-      const useBrowser = window.confirm(
-        `TSC TE244 Direct Print failed (${msg}).\n\nClick OK to open the Browser Print dialog instead, or Cancel to download the raw .prn TSPL file.`
-      );
-      if (!useBrowser) {
-        downloadTsplPrnFile(payload.bytes);
-        return false;
+    if (printMethod === 'cloud_queue') {
+      try {
+        const result = await sendTsplToCloudQueue(payload, options);
+        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+          detail: {
+            totalLabels: payload.totalLabels,
+            ok: true,
+            mode: 'cloud_queue',
+            jobId: result.jobId,
+            status: result.status,
+            agentOnline: result.agentOnline
+          }
+        }));
+        return true;
+      } catch (err) {
+        const msg = err?.message || 'Unable to queue print job on cloud server.';
+        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+          detail: { ok: false, error: msg, mode: 'cloud_queue' }
+        }));
+        const useBrowser = window.confirm(
+          `Cloud Shop Print failed (${msg}).\n\nClick OK to open the Browser Print dialog instead, or Cancel to download the raw .prn TSPL file.`
+        );
+        if (!useBrowser) {
+          downloadTsplPrnFile(payload.bytes);
+          return false;
+        }
+      }
+    } else {
+      try {
+        const targetUrl = options.tscAgentUrl || settings.tscAgentUrl || 'http://127.0.0.1:9876/print-tag';
+        await sendTsplToLocalAgent(payload, targetUrl);
+        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+          detail: { totalLabels: payload.totalLabels, ok: true, mode: 'te244_usb' }
+        }));
+        return true;
+      } catch (err) {
+        const msg = err?.message || 'Unable to reach TSC TE244 Print Agent on 127.0.0.1:9876.';
+        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+          detail: { ok: false, error: msg, mode: 'te244_usb' }
+        }));
+        const useBrowser = window.confirm(
+          `Local USB Print failed (${msg}).\nTip: If you are on another computer, switch Print mode to "Cloud Shop PC"!\n\nClick OK to open the Browser Print dialog instead, or Cancel to download the raw .prn TSPL file.`
+        );
+        if (!useBrowser) {
+          downloadTsplPrnFile(payload.bytes);
+          return false;
+        }
       }
     }
   }

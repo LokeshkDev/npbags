@@ -8,6 +8,11 @@ import {
   downloadTsplPrnFile
 } from '../lib/barcodeLabel';
 import { buildTE244JewelleryTSPL } from '../lib/tsplLabel';
+import {
+  getAdminApiBase,
+  getCloudPrintStatus,
+  rotateCloudPrintAgentKey
+} from '../lib/api';
 
 const OFFSET_Y_STEPS = [-5, -3, -1, 0, 0.5, 1, 2, 3, 5];
 const OFFSET_X_STEPS = [-5, -3, -1.5, 0, 1.5, 3, 5];
@@ -53,26 +58,68 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
   const [settings, updateSettings] = useLabelSettings();
   const [agentStatus, setAgentStatus] = useState('idle'); // 'idle' | 'checking' | 'online' | 'offline'
   const [agentDetail, setAgentDetail] = useState('');
+  const [cloudStatus, setCloudStatus] = useState({
+    loading: false,
+    online: false,
+    machineName: '',
+    printerShare: '',
+    agentKey: '',
+    pendingCount: 0,
+    secondsSinceSeen: null
+  });
+  const [showCloudSetup, setShowCloudSetup] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [printToast, setPrintToast] = useState(null);
 
   const printMethod = settings.printMethod || 'browser';
   const agentPrintUrl = settings.tscAgentUrl || 'http://127.0.0.1:9876/print-tag';
   const agentHealthUrl = agentPrintUrl.replace(/\/print-tag\/?$/, '/health');
 
+  const checkCloudHealth = useCallback(async () => {
+    setCloudStatus((prev) => ({ ...prev, loading: true }));
+    try {
+      const res = await getCloudPrintStatus('shop-te244');
+      const data = res?.agent ? res : (res?.data || {});
+      const ag = data.agent || {};
+      const next = {
+        loading: false,
+        online: Boolean(ag.online),
+        machineName: ag.machineName || '',
+        printerShare: ag.printerShare || '\\\\localhost\\TSC_TE244',
+        agentKey: data.agentKey || '',
+        pendingCount: Number(data.pendingCount || 0),
+        secondsSinceSeen: ag.secondsSinceSeen ?? null
+      };
+      setCloudStatus(next);
+      return next;
+    } catch {
+      const next = {
+        loading: false,
+        online: false,
+        machineName: '',
+        printerShare: '',
+        agentKey: '',
+        pendingCount: 0,
+        secondsSinceSeen: null
+      };
+      setCloudStatus(next);
+      return next;
+    }
+  }, []);
+
   const checkAgentHealth = useCallback(async (autoEnableIfUnset = false) => {
     setAgentStatus('checking');
+    let localOnline = false;
     try {
       const res = await fetch(agentHealthUrl, {
         method: 'GET',
-        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(2000) : undefined
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(1800) : undefined
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.ok) {
+        localOnline = true;
         setAgentStatus('online');
         setAgentDetail(data.printerShare || '\\\\localhost\\TSC_TE244');
-        if (autoEnableIfUnset && !hasExplicitPrintMethodPreference()) {
-          updateSettings({ printMethod: 'te244_usb' });
-        }
       } else {
         setAgentStatus('offline');
         setAgentDetail('');
@@ -81,7 +128,16 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
       setAgentStatus('offline');
       setAgentDetail('');
     }
-  }, [agentHealthUrl, updateSettings]);
+
+    const cloud = await checkCloudHealth();
+    if (autoEnableIfUnset && !hasExplicitPrintMethodPreference()) {
+      if (localOnline) {
+        updateSettings({ printMethod: 'te244_usb' });
+      } else if (cloud?.online) {
+        updateSettings({ printMethod: 'cloud_queue' });
+      }
+    }
+  }, [agentHealthUrl, checkCloudHealth, updateSettings]);
 
   useEffect(() => {
     checkAgentHealth(true);
@@ -92,15 +148,23 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
     const onPrinted = (e) => {
       const detail = e?.detail || {};
       if (detail.ok) {
-        setPrintToast({ ok: true, text: `✓ Sent ${detail.totalLabels || 1} label(s) to TSC TE244 USB` });
+        if (detail.mode === 'cloud_queue') {
+          const text = detail.status === 'printed'
+            ? `✓ Shop PC printed ${detail.totalLabels || 1} label(s) (Job #${detail.jobId})`
+            : `✓ Queued ${detail.totalLabels || 1} label(s) for Shop PC (Job #${detail.jobId})`;
+          setPrintToast({ ok: true, text });
+          checkCloudHealth();
+        } else {
+          setPrintToast({ ok: true, text: `✓ Sent ${detail.totalLabels || 1} label(s) to TSC TE244 USB` });
+        }
       } else {
         setPrintToast({ ok: false, text: detail.error || 'Could not reach TSC TE244 Print Agent' });
       }
-      setTimeout(() => setPrintToast(null), 4500);
+      setTimeout(() => setPrintToast(null), 5000);
     };
     window.addEventListener('npgrand:tspl-printed', onPrinted);
     return () => window.removeEventListener('npgrand:tspl-printed', onPrinted);
-  }, []);
+  }, [checkCloudHealth]);
 
   const handleDownloadSamplePrn = () => {
     const payload = buildTE244JewelleryTSPL(
@@ -109,6 +173,29 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
       { offsetX: settings.offsetX, offsetY: settings.offsetY }
     );
     downloadTsplPrnFile(payload.bytes, 'te244-sample-tag.prn');
+  };
+
+  const cloudSetupCommand = `node print-agent.js --cloud=${getAdminApiBase()} --key=${cloudStatus.agentKey || '<AGENT_KEY>'} --save`;
+
+  const handleCopySetupCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(cloudSetupCommand);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 2500);
+    } catch {}
+  };
+
+  const handleRotateKey = async () => {
+    if (!window.confirm('Rotate Shop Agent Key? The shop billing PC will need the updated setup command to reconnect.')) {
+      return;
+    }
+    try {
+      const res = await rotateCloudPrintAgentKey('shop-te244');
+      const data = res?.agentKey ? res : (res?.data || {});
+      if (data?.agentKey) {
+        setCloudStatus((prev) => ({ ...prev, agentKey: data.agentKey, online: false }));
+      }
+    } catch {}
   };
 
   return (
@@ -144,25 +231,70 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
           active={printMethod === 'te244_usb'}
           onClick={() => updateSettings({ printMethod: 'te244_usb' })}
         >
-          TSC TE244 USB (Direct 80×12mm TSPL)
+          This PC USB (127.0.0.1)
+        </StepButton>
+        <StepButton
+          active={printMethod === 'cloud_queue'}
+          onClick={() => updateSettings({ printMethod: 'cloud_queue' })}
+        >
+          Cloud Shop PC (Any Device)
         </StepButton>
         {printMethod === 'te244_usb' && (
+          <>
+            <span
+              style={{
+                fontSize: '10.5px',
+                fontWeight: 800,
+                padding: '2px 8px',
+                borderRadius: '999px',
+                background: agentStatus === 'online' ? '#dcfce7' : agentStatus === 'offline' ? '#fee2e2' : '#fef3c7',
+                color: agentStatus === 'online' ? '#166534' : agentStatus === 'offline' ? '#b91c1c' : '#92400e',
+                border: `1px solid ${agentStatus === 'online' ? '#86efac' : agentStatus === 'offline' ? '#fca5a5' : '#fde68a'}`
+              }}
+            >
+              {agentStatus === 'online'
+                ? `● Agent Connected (${agentDetail})`
+                : agentStatus === 'offline'
+                  ? '● Local Agent Offline (127.0.0.1:9876)'
+                  : '● Checking Agent...'}
+            </span>
+            {agentStatus === 'offline' && cloudStatus.online && (
+              <button
+                type="button"
+                onClick={() => updateSettings({ printMethod: 'cloud_queue' })}
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  border: '1px solid #16a34a',
+                  background: '#f0fdf4',
+                  color: '#15803d',
+                  fontWeight: 800,
+                  fontSize: '10.5px',
+                  cursor: 'pointer'
+                }}
+              >
+                Use Online Shop PC →
+              </button>
+            )}
+          </>
+        )}
+        {printMethod === 'cloud_queue' && (
           <span
             style={{
               fontSize: '10.5px',
               fontWeight: 800,
               padding: '2px 8px',
               borderRadius: '999px',
-              background: agentStatus === 'online' ? '#dcfce7' : agentStatus === 'offline' ? '#fee2e2' : '#fef3c7',
-              color: agentStatus === 'online' ? '#166534' : agentStatus === 'offline' ? '#b91c1c' : '#92400e',
-              border: `1px solid ${agentStatus === 'online' ? '#86efac' : agentStatus === 'offline' ? '#fca5a5' : '#fde68a'}`
+              background: cloudStatus.online ? '#dcfce7' : cloudStatus.loading ? '#fef3c7' : '#fee2e2',
+              color: cloudStatus.online ? '#166534' : cloudStatus.loading ? '#92400e' : '#b91c1c',
+              border: `1px solid ${cloudStatus.online ? '#86efac' : cloudStatus.loading ? '#fde68a' : '#fca5a5'}`
             }}
           >
-            {agentStatus === 'online'
-              ? `● Agent Connected (${agentDetail})`
-              : agentStatus === 'offline'
-                ? '● Agent Offline (start print-agent on 127.0.0.1:9876)'
-                : '● Checking Agent...'}
+            {cloudStatus.online
+              ? `● Shop PC Online (${cloudStatus.machineName || 'Billing PC'} · ${cloudStatus.printerShare})`
+              : cloudStatus.loading
+                ? '● Checking Shop PC...'
+                : '● Shop PC Offline (pair print-agent with --cloud)'}
           </span>
         )}
       </div>
@@ -320,11 +452,11 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
-        {printMethod === 'te244_usb' ? (
+        {printMethod === 'te244_usb' || printMethod === 'cloud_queue' ? (
           <>
             <button
               type="button"
-              onClick={() => checkAgentHealth(false)}
+              onClick={() => (printMethod === 'cloud_queue' ? checkCloudHealth() : checkAgentHealth(false))}
               style={{
                 padding: '4px 10px',
                 borderRadius: '5px',
@@ -336,7 +468,7 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
                 cursor: 'pointer'
               }}
             >
-              Check TE244 Agent
+              {printMethod === 'cloud_queue' ? 'Check Shop PC Status' : 'Check Local Agent'}
             </button>
             <button
               type="button"
@@ -344,7 +476,7 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
                 printBarcodeLabels(
                   { barcode: '00041234', product_name: 'NP TEST TAG', purchase_rate_alias: 'HB2281102', mrp: 349 },
                   1,
-                  { stickerType: 'jewellery_80x12', printMethod: 'te244_usb' }
+                  { stickerType: 'jewellery_80x12', printMethod, sourcePage: 'test' }
                 )
               }
               style={{
@@ -358,7 +490,7 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
                 cursor: 'pointer'
               }}
             >
-              Test 1 TE244 Tag
+              {printMethod === 'cloud_queue' ? 'Test 1 Shop Tag' : 'Test 1 TE244 Tag'}
             </button>
             <button
               type="button"
@@ -376,6 +508,24 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
             >
               Download .PRN
             </button>
+            {printMethod === 'cloud_queue' && (
+              <button
+                type="button"
+                onClick={() => setShowCloudSetup((s) => !s)}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: '5px',
+                  border: '1px solid #1d4ed8',
+                  background: showCloudSetup ? '#1d4ed8' : '#eff6ff',
+                  color: showCloudSetup ? '#fff' : '#1d4ed8',
+                  fontWeight: 800,
+                  fontSize: '11px',
+                  cursor: 'pointer'
+                }}
+              >
+                {showCloudSetup ? 'Hide Shop PC Setup' : 'Shop PC Setup Command'}
+              </button>
+            )}
           </>
         ) : (
           showCalibration && (
@@ -399,10 +549,83 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
         )}
       </div>
 
+      {printMethod === 'cloud_queue' && showCloudSetup && (
+        <div
+          style={{
+            marginTop: '8px',
+            padding: '8px 10px',
+            borderRadius: '6px',
+            background: '#fff',
+            border: '1px solid #bfdbfe',
+            color: '#1e3a8a',
+            fontSize: '11px'
+          }}
+        >
+          <div style={{ fontWeight: 800, marginBottom: '4px' }}>
+            Run once inside the <code style={{ background: '#eff6ff', padding: '1px 4px', borderRadius: '3px' }}>print-agent</code> folder on the Windows PC connected to TSC TE244:
+          </div>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <code
+              style={{
+                flex: 1,
+                minWidth: '220px',
+                background: '#0f172a',
+                color: '#f8fafc',
+                padding: '6px 8px',
+                borderRadius: '5px',
+                fontSize: '10.5px',
+                overflowX: 'auto',
+                wordBreak: 'break-all'
+              }}
+            >
+              {cloudSetupCommand}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopySetupCommand}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '5px',
+                border: '1px solid #1d4ed8',
+                background: '#1d4ed8',
+                color: '#fff',
+                fontWeight: 800,
+                fontSize: '11px',
+                cursor: 'pointer'
+              }}
+            >
+              {copiedCmd ? '✓ Copied' : 'Copy Command'}
+            </button>
+            <button
+              type="button"
+              onClick={handleRotateKey}
+              style={{
+                padding: '5px 8px',
+                borderRadius: '5px',
+                border: '1px solid #cbd5e1',
+                background: '#fff',
+                color: '#475569',
+                fontWeight: 700,
+                fontSize: '10.5px',
+                cursor: 'pointer'
+              }}
+              title="Generate a fresh secret key for print-agent"
+            >
+              Rotate Key
+            </button>
+          </div>
+          <div style={{ marginTop: '4px', fontSize: '10px', color: '#475569' }}>
+            After saving once, just open <strong>start-print-agent.bat</strong> (or <code style={{ background: '#f1f5f9', padding: '0 3px' }}>npm start</code>) on the billing PC. Any laptop or device in production can now click Print directly.
+          </div>
+        </div>
+      )}
+
       <div style={{ fontSize: '10.5px', color: '#78350f', marginTop: '7px' }}>
-        {printMethod === 'te244_usb'
-          ? 'Direct TSPL sends raw 203 DPI coordinates (Flap 1 Barcode | Center Divider | Flap 2 MRP with ₹ BITMAP & Details | Blank Tail) straight to TSC_TE244 via print-agent (http://127.0.0.1:9876).'
-          : <>In Chrome Print dialog choose <strong>Margins: None</strong> and <strong>Scale: 100%</strong>. If printing shifts ~13–15mm right, pick <strong>80×12mm (Full Roll)</strong> or switch to <strong>TSC TE244 USB</strong> above.</>}
+        {printMethod === 'cloud_queue'
+          ? 'Cloud Shop PC mode queues raw TSPL (with ₹ BITMAP) to your production backend; the billing PC print-agent picks it up within ~2 seconds and prints directly on USB TSC_TE244.'
+          : printMethod === 'te244_usb'
+            ? 'This PC USB sends raw 203 DPI TSPL directly to TSC_TE244 via local print-agent (http://127.0.0.1:9876). Printing from another computer? Switch to Cloud Shop PC above.'
+            : <>In Chrome Print dialog choose <strong>Margins: None</strong> and <strong>Scale: 100%</strong>. If printing shifts ~13–15mm right, pick <strong>80×12mm (Full Roll)</strong> or switch to <strong>Cloud Shop PC</strong> above.</>}
       </div>
     </div>
   );

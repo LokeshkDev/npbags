@@ -20,14 +20,14 @@ export const LABEL_SETTINGS_KEYS = {
 };
 
 export const ALLOWED_JEWEL_WIDTHS = [48, 50, 52, 80];
-export const ALLOWED_PRINT_METHODS = ['browser', 'te244_usb'];
+export const ALLOWED_PRINT_METHODS = ['browser', 'te244_usb', 'cloud_queue'];
 
 export const LABEL_SETTINGS_DEFAULTS = {
   pitchMm: 12.4, // @page height of one tag
   tagWidthMm: 50, // 48 / 50 / 52 (flaps only) or 80 (50mm flaps + 30mm tail full roll)
   offsetX: 0,
   offsetY: 0,
-  printMethod: 'browser', // 'browser' | 'te244_usb'
+  printMethod: 'browser', // 'browser' | 'te244_usb' | 'cloud_queue'
   tscAgentUrl: (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_TSC_AGENT_URL) || 'http://127.0.0.1:9876/print-tag',
   normalOffsetY: 7.0, // 7.0mm top offset to print below pre-printed 'NP SIGNATURE' header
   normalOffsetX: 0,

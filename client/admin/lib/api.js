@@ -954,6 +954,34 @@ export async function fetchAdminMediaBlobUrl(url) {
   return URL.createObjectURL(blob);
 }
 
+export function getAdminApiBase() {
+  return API_BASE;
+}
+
+// Cloud TSC TE244 Print Queue (Admin -> Shop PC USB Agent)
+export async function getCloudPrintStatus(agentCode = 'shop-te244') {
+  const qs = agentCode ? `?agentCode=${encodeURIComponent(agentCode)}` : '';
+  return adminFetch(`/admin/print-jobs/status${qs}`, { bypassCache: true });
+}
+
+export async function enqueueCloudPrintJob(payload) {
+  return adminFetch('/admin/print-jobs', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function getCloudPrintJob(jobId) {
+  return adminFetch(`/admin/print-jobs/${jobId}`, { bypassCache: true });
+}
+
+export async function rotateCloudPrintAgentKey(agentCode = 'shop-te244') {
+  return adminFetch('/admin/print-jobs/rotate-key', {
+    method: 'POST',
+    body: JSON.stringify({ agentCode })
+  });
+}
+
 
 
 

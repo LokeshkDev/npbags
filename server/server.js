@@ -109,7 +109,8 @@ const corsOptions = {
     'Pragma',
     'pragma',
     'Expires',
-    'X-File-Name'
+    'X-File-Name',
+    'X-Print-Agent-Key'
   ],
   exposedHeaders: ['Content-Range', 'X-Content-Range', 'Authorization'],
   maxAge: 86400,
@@ -182,6 +183,8 @@ async function startServer() {
     await migrateBrands();
     const { migrateVariantPrices } = require('./src/scripts/migrate-variant-prices');
     await migrateVariantPrices();
+    const { ensurePrintQueueTables } = require('./src/scripts/migrate-print-queue');
+    await ensurePrintQueueTables();
   } catch (migErr) {
     console.warn('[DB Auto-Migration] Warning during startup table check:', migErr.message);
   }

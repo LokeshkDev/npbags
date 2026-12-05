@@ -23,6 +23,7 @@ const purchaseBillController = require('../controllers/purchaseBillController');
 const purchaseScanController = require('../controllers/purchaseScanController');
 const heldBillController = require('../controllers/heldBillController');
 const brandController = require('../controllers/brandController');
+const printQueueController = require('../controllers/printQueueController');
 
 // All admin routes require authentication and admin role
 router.use(authenticate, requireAdmin);
@@ -69,6 +70,12 @@ router.post('/products/:id/barcodes/generate', barcodeController.generateBarcode
 router.get('/barcodes/lookup', barcodeController.lookupBarcode);
 router.put('/barcodes/:id/deactivate', barcodeController.deactivateBarcode);
 router.delete('/barcodes/:id', barcodeController.deleteBarcode);
+
+// Cloud TSC TE244 Print Queue (Admin -> Shop PC USB Agent)
+router.get('/print-jobs/status', printQueueController.getCloudPrintStatus);
+router.post('/print-jobs/rotate-key', printQueueController.rotatePrintAgentKey);
+router.get('/print-jobs/:id', printQueueController.getCloudPrintJobById);
+router.post('/print-jobs', printQueueController.enqueueCloudPrintJob);
 
 // Inventory
 router.get('/inventory/transactions', inventoryController.getInventoryTransactions);

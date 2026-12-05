@@ -231,3 +231,44 @@ test('tsplLabel builds TE244 80x12mm commands with Rupee BITMAP, 2-flap coordina
   assert.ok(postedBody.body.bytesBase64);
   globalThis.fetch = prevFetch;
 });
+
+test('printBarcodeLabels routes cloud_queue jewellery print jobs through backend API and polls job completion', async () => {
+  assert.ok(labelSettings.ALLOWED_PRINT_METHODS.includes('cloud_queue'));
+
+  const events = [];
+  globalThis.window.dispatchEvent = (ev) => events.push(ev);
+  globalThis.window.alert = () => {};
+  const calls = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push({ url: String(url), method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null });
+    if (String(url).endsWith('/admin/print-jobs')) {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ success: true, data: { job: { id: 42, status: 'pending' }, agent: { online: true } } })
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { id: 42, status: 'printed' } })
+    };
+  };
+
+  const ok = await label.printBarcodeLabels(
+    { barcode: '00041234', product_name: 'NP CLOUD TAG', mrp: 499 },
+    3,
+    { stickerType: 'jewellery_80x12', printMethod: 'cloud_queue', sourcePage: 'vendors' }
+  );
+  assert.equal(ok, true);
+  assert.equal(calls[0].method, 'POST');
+  assert.ok(calls[0].url.endsWith('/admin/print-jobs'));
+  assert.equal(calls[0].body.totalLabels, 3);
+  assert.equal(calls[0].body.sourcePage, 'vendors');
+  assert.ok(calls[0].body.bytesBase64.length > 20);
+  assert.ok(calls.some((c) => c.url.endsWith('/admin/print-jobs/42')));
+  assert.equal(events[0]?.detail?.mode, 'cloud_queue');
+  assert.equal(events[0]?.detail?.status, 'printed');
+  globalThis.fetch = prevFetch;
+});
