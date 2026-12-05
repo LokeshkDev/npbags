@@ -15,7 +15,7 @@ uploadMw.deleteUploadedFile = async (url) => {
 const { collectMediaLibraryItems, getUploadedMediaLibrary, removeMediaLibraryItem, deleteUploadedMediaItem, proxyAdminMediaImage, isDisallowedProxyHost } = require('../src/controllers/cmsController');
 const { extractR2Key, isR2Url } = require('../src/services/r2Service');
 const { createCategory, updateCategory } = require('../src/controllers/categoryController');
-const { uploadProductGalleryImage, createProduct, updateProduct } = require('../src/controllers/productController');
+const { uploadProductGalleryImage, deleteProductImage, createProduct, updateProduct } = require('../src/controllers/productController');
 
 function createMockRes() {
   return {
@@ -330,4 +330,33 @@ test('proxyAdminMediaImage blocks SSRF private hosts and invalid URLs', async ()
   const resPrivate = createMockRes();
   await proxyAdminMediaImage({ query: { url: 'http://127.0.0.1:8080/secret.png' } }, resPrivate, (e) => { throw e; });
   assert.equal(resPrivate.statusCode, 400);
+});
+
+test('deleteProductImage removes gallery image from product and clears variants without deleting R2 file', async () => {
+  deletedUrls.length = 0;
+  const queriesRun = [];
+
+  activeDb = {
+    async query(sql, params = []) {
+      const normalized = String(sql).replace(/\s+/g, ' ').trim();
+      queriesRun.push({ sql: normalized, params });
+      if (normalized.includes('SELECT * FROM product_images WHERE id = ? AND product_id = ?')) {
+        return [{ id: 10, product_id: 'p-1', image_url: 'https://cdn.example.com/products/bag-1.webp', is_primary: 1 }];
+      }
+      if (normalized.includes('SELECT id FROM product_images WHERE product_id = ? ORDER BY display_order ASC LIMIT 1')) {
+        return [{ id: 11 }];
+      }
+      return { affectedRows: 1 };
+    }
+  };
+
+  const res = createMockRes();
+  await deleteProductImage({ params: { id: 'p-1', imageId: '10' } }, res, (e) => { throw e; });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.data.removed, true);
+  assert.equal(deletedUrls.length, 0); // Does NOT delete R2/storage file
+  assert.ok(queriesRun.some((q) => q.sql.includes('DELETE FROM product_images WHERE id = ?') && q.params[0] === '10'));
+  assert.ok(queriesRun.some((q) => q.sql.includes('UPDATE product_variants SET image_url = NULL WHERE product_id = ? AND image_url = ?') && q.params[0] === 'p-1'));
+  assert.ok(queriesRun.some((q) => q.sql.includes('UPDATE product_images SET is_primary = 1 WHERE id = ?') && q.params[0] === 11));
 });

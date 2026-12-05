@@ -1149,7 +1149,7 @@ export default function AdminProductsPage() {
       return;
     }
 
-    if (confirm('Delete this image from product gallery?')) {
+    if (confirm('Remove this image from this product?')) {
       try {
         await deleteProductImage(editingProduct.id, imageId);
         const remainingImgs = productImages.filter(img => img.id !== imageId);
@@ -1176,7 +1176,7 @@ export default function AdminProductsPage() {
 
         loadData();
       } catch (err) {
-        alert(err.message || 'Error deleting image');
+        alert(err.message || 'Error removing image from product');
       }
     }
   };
@@ -3572,17 +3572,17 @@ export default function AdminProductsPage() {
             </div>
           </div>
 
-          {/* Product Gallery Management (Delete & Replace Option) */}
-          {editingProduct && productImages.length > 0 && (
+          {/* Product Gallery Management (Add, Replace, Make Primary, Remove from Product) */}
+          {editingProduct && (
             <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '8px', marginBottom: '18px', border: '1px solid #e2e8f0' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
                 <div>
                   <strong style={{ fontSize: '14px', color: 'var(--ink)' }}>Product Gallery Images</strong>
                   <p style={{ fontSize: '12px', color: 'var(--muted)', margin: 0 }}>
-                    Delete individual images, replace existing photos, or set primary cover image.
+                    Remove images from this product, replace photos, or set primary cover image.
                   </p>
                 </div>
-                <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                   <input
                     type="file"
                     ref={galleryFileInputRef}
@@ -3605,18 +3605,23 @@ export default function AdminProductsPage() {
                     disabled={isUploadingGallery}
                     label="Take Photo"
                     maxDim={1600}
-                    style={{ padding: '4px 10px', fontSize: '12px', marginLeft: '6px' }}
+                    style={{ padding: '4px 10px', fontSize: '12px' }}
                   />
                   <ExistingImageButton
                     label="Existing Image"
                     onUrlSelect={addExistingGalleryUrl}
                     disabled={isUploadingGallery}
-                    style={{ padding: '4px 10px', fontSize: '12px', marginLeft: '6px' }}
+                    style={{ padding: '4px 10px', fontSize: '12px' }}
                   />
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: '12px' }}>
+              {productImages.length === 0 ? (
+                <div style={{ padding: '16px', textAlign: 'center', fontSize: '12.5px', color: '#64748b', background: '#ffffff', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
+                  No images in this product&apos;s gallery yet. Use <strong>Add Image</strong>, <strong>Take Photo</strong>, or <strong>Existing Image</strong> above.
+                </div>
+              ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(156px, 1fr))', gap: '12px' }}>
                 {productImages.map((img) => (
                   <div
                     key={img.id}
@@ -3716,35 +3721,43 @@ export default function AdminProductsPage() {
                         selectedUrl={img.image_url || ''}
                         onUrlSelect={(url) => replaceImageWithUrl(url, img.id)}
                         style={{
-                          padding: '6px 6px',
+                          padding: '6px 8px',
                           fontSize: '11px',
                           border: 'none',
                           borderRadius: 0,
                           background: '#f8fafc',
                           color: '#065935',
-                          cursor: 'pointer',
-                          borderRight: '1px solid #e2e8f0'
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteImage(img.id)}
-                        style={{
-                          padding: '6px 8px',
-                          fontSize: '11px',
-                          border: 'none',
-                          background: '#f8fafc',
-                          color: '#ef4444',
                           cursor: 'pointer'
                         }}
-                        title="Delete image"
-                      >
-                        <Icon name="trash" size={12} />
-                      </button>
+                      />
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteImage(img.id)}
+                      style={{
+                        width: '100%',
+                        padding: '6px 8px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        border: 'none',
+                        borderTop: '1px solid #fecaca',
+                        background: '#fef2f2',
+                        color: '#dc2626',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '5px'
+                      }}
+                      title="Remove this image from the product"
+                    >
+                      <Icon name="trash" size={12} />
+                      <span>Remove</span>
+                    </button>
                   </div>
                 ))}
               </div>
+              )}
             </div>
           )}
 

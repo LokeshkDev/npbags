@@ -1532,7 +1532,7 @@ async function duplicateProduct(req, res, next) {
   }
 }
 
-// Admin: Delete single product image
+// Admin: Remove single image from product gallery (keeps R2/Existing Image intact; use Media Library Delete to remove from R2)
 async function deleteProductImage(req, res, next) {
   try {
     const { id: productId, imageId } = req.params;
@@ -1542,10 +1542,9 @@ async function deleteProductImage(req, res, next) {
     }
 
     const img = imgs[0];
-    await deleteUploadedFile(img.image_url);
     await query(`DELETE FROM product_images WHERE id = ?`, [imageId]);
 
-    // Also clear this image URL from any variants that were using it
+    // Also clear this image URL from any variants of this product that were using it
     if (img.image_url) {
       await query(`UPDATE product_variants SET image_url = NULL WHERE product_id = ? AND image_url = ?`, [productId, img.image_url]);
     }
@@ -1558,7 +1557,7 @@ async function deleteProductImage(req, res, next) {
       }
     }
 
-    return sendSuccess(res, null, 'Image deleted successfully');
+    return sendSuccess(res, { removed: true, image_url: img.image_url || null }, 'Image removed from product successfully');
   } catch (error) {
     next(error);
   }
