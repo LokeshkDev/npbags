@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { Modal } from './Modal';
+import { Icon } from './Icons';
 import { getAdminMediaLibrary, deleteAdminMedia, resolveAdminImageUrl } from '../lib/api';
 
 function formatFileSize(bytes) {
@@ -29,6 +30,7 @@ export function ExistingImageModal({
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [deletingUrl, setDeletingUrl] = useState('');
+  const [previewItem, setPreviewItem] = useState(null);
   const [error, setError] = useState('');
 
   const loadImages = async (forceRefresh = false) => {
@@ -94,15 +96,20 @@ export function ExistingImageModal({
   };
 
   return (
+    <>
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={() => {
+        setPreviewItem(null);
+        onClose?.();
+      }}
       title={title}
       fullScreen={false}
-      maxWidth="920px"
-      maxHeight="88vh"
+      maxWidth="80vw"
+      maxHeight="80vh"
+      height="80vh"
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', height: '100%', minHeight: 0 }}>
         {/* Search + Refresh Bar */}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <input
@@ -188,11 +195,13 @@ export function ExistingImageModal({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(136px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(144px, 1fr))',
               gap: '10px',
-              maxHeight: '55vh',
+              flex: 1,
+              minHeight: 0,
               overflowY: 'auto',
-              paddingRight: '4px'
+              paddingRight: '4px',
+              alignContent: 'start'
             }}
           >
             {filteredItems.map((item) => {
@@ -227,6 +236,7 @@ export function ExistingImageModal({
                 >
                   <div
                     style={{
+                      position: 'relative',
                       width: '100%',
                       aspectRatio: '1 / 1',
                       borderRadius: '6px',
@@ -247,6 +257,33 @@ export function ExistingImageModal({
                         e.currentTarget.style.opacity = '0.25';
                       }}
                     />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPreviewItem(item);
+                      }}
+                      title="Preview image"
+                      aria-label={`Preview ${item.filename}`}
+                      style={{
+                        position: 'absolute',
+                        top: '6px',
+                        right: '6px',
+                        width: '28px',
+                        height: '28px',
+                        borderRadius: '999px',
+                        border: '1px solid rgba(255,255,255,0.45)',
+                        background: 'rgba(15, 23, 42, 0.72)',
+                        color: '#ffffff',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                    >
+                      <Icon name="eye" size={14} />
+                    </button>
                   </div>
                   <div
                     style={{
@@ -301,6 +338,66 @@ export function ExistingImageModal({
         )}
       </div>
     </Modal>
+
+    {/* Nested Eye-Icon Image Preview Popup */}
+    <Modal
+      isOpen={Boolean(previewItem)}
+      onClose={() => setPreviewItem(null)}
+      title={previewItem?.filename || 'Image Preview'}
+      fullScreen={false}
+      maxWidth="580px"
+    >
+      {previewItem && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div
+            style={{
+              width: '100%',
+              maxHeight: '64vh',
+              borderRadius: '10px',
+              overflow: 'hidden',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            <img
+              src={resolveAdminImageUrl(previewItem.url)}
+              alt={previewItem.filename}
+              style={{ width: '100%', maxHeight: '64vh', objectFit: 'contain', display: 'block' }}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>
+              Folder: <span style={{ textTransform: 'capitalize', color: '#1e293b' }}>{previewItem.folder}</span>
+              {previewItem.size ? ` · ${formatFileSize(previewItem.size)}` : ''}
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                className="admin-btn admin-btn-outline"
+                onClick={() => setPreviewItem(null)}
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                className="admin-btn admin-btn-primary"
+                onClick={() => {
+                  const chosen = previewItem.url;
+                  setPreviewItem(null);
+                  handlePick(chosen);
+                }}
+              >
+                Select This Image
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </Modal>
+    </>
   );
 }
 

@@ -2308,15 +2308,12 @@ export default function AdminProductsPage() {
         onChange={handleReplaceImageFileChange}
       />
 
-      {/* Add / Edit Product Modal (80% screen) */}
+      {/* Add / Edit Product Modal (Full Screen) */}
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editingProduct ? `Edit Product: ${editingProduct.name}` : 'Add New Product'}
-        fullScreen={false}
-        maxWidth="80vw"
-        maxHeight="80vh"
-        height="80vh"
+        fullScreen={true}
       >
         <form onSubmit={handleSubmit} style={{ paddingRight: '8px' }}>
           {vendorBillContext && (
