@@ -975,8 +975,8 @@ export default function AdminProductsPage() {
       .finally(() => setLoadingPopupBarcodes(false));
   };
 
-  // Print thermal barcode sticker using standardized 35x25mm (or 80x12mm jewellery) engine
-  const printProductThermalSticker = (barcodeItem, copies = 3, format = barcodeStickerFormat) => {
+  // Normalize a product barcode item for thermal printing (Normal 35x25mm or TE244 Jewellery 80x12mm)
+  const buildProductThermalItem = (barcodeItem) => {
     const parentProd = barcodePopupProduct || editingProduct || {};
     const priceVal = barcodeItem.mrp || barcodeItem.price || barcodeItem.sale_price || parentProd.mrp || parentProd.price || parentProd.sale_price || 999;
     const prodName = barcodeItem.product_name || parentProd.name || barcodeItem.name || '';
@@ -984,7 +984,7 @@ export default function AdminProductsPage() {
     const aliasVal = barcodeItem.purchase_rate_alias || barcodeItem.rate_alias || parentProd.purchase_rate_alias || parentProd.rate_alias || '';
     const catName = categories.find(c => String(c.id) === String(parentProd.category_id))?.name || parentProd.category_name || '';
 
-    const itemToPrint = {
+    return {
       ...barcodeItem,
       barcode: barcodeItem.barcode || barcodeItem.code,
       product_name: prodName,
@@ -994,8 +994,21 @@ export default function AdminProductsPage() {
       purchased_rate: rateVal,
       purchase_rate_alias: aliasVal
     };
+  };
 
+  // Print thermal barcode sticker using standardized 35x25mm (or 80x12mm jewellery) engine
+  const printProductThermalSticker = (barcodeItem, copies = 3, format = barcodeStickerFormat) => {
+    const itemToPrint = buildProductThermalItem(barcodeItem);
     printBarcodeLabels(itemToPrint, copies, {
+      stickerType: format,
+      topLogoOffsetMm: 4.8
+    });
+  };
+
+  const printAllProductThermalStickers = (barcodeList, copiesPerItem = 3, format = barcodeStickerFormat) => {
+    const prepared = (barcodeList || []).map(buildProductThermalItem).filter(i => i.barcode);
+    if (prepared.length === 0) return;
+    printBarcodeLabels(prepared, copiesPerItem, {
       stickerType: format,
       topLogoOffsetMm: 4.8
     });
@@ -4177,7 +4190,11 @@ export default function AdminProductsPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    popupBarcodes.forEach(b => printProductThermalSticker(b, barcodeStickerFormat === 'jewellery_80x12' ? 1 : 3, barcodeStickerFormat));
+                    printAllProductThermalStickers(
+                      popupBarcodes,
+                      barcodeStickerFormat === 'jewellery_80x12' ? 1 : 3,
+                      barcodeStickerFormat
+                    );
                   }}
                   style={{
                     background: '#065935',

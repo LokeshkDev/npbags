@@ -30,6 +30,7 @@ globalThis.fetch = async (url, opts = {}) => {
 const api = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/api.js');
 const label = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/barcodeLabel.js');
 const labelSettings = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/labelSettings.js');
+const tsplLabel = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/tsplLabel.js');
 const colorFromImage = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/colorFromImage.js');
 
 test('api.js deduplicates in-flight GETs, caches reference data, invalidates on mutation, and passes view=summary & signal', async () => {
@@ -175,4 +176,58 @@ test('fetchAdminMediaBlobUrl passes inline blobs through and stops retrying if p
   // 2nd call skips hitting the network once 404 was observed
   assert.equal(calls, 1);
   globalThis.fetch = origFetch;
+});
+
+test('tsplLabel builds TE244 80x12mm commands with Rupee BITMAP, 2-flap coordinates, and PRINT N,1', async () => {
+  const rupee = tsplLabel.getRupeeBitmapBytes();
+  assert.equal(rupee.length, 36); // 2 bytes/row * 18 rows
+  // Row 0 all white in active-low TSPL (0xFF), Row 1 bar contains black 0 bits (< 0xFF)
+  assert.equal(rupee[0], 0xFF);
+  assert.equal(rupee[1], 0xFF);
+  assert.ok(rupee[2] < 0xFF);
+
+  const out = tsplLabel.buildTE244JewelleryTSPL(
+    { barcode: '00041234', product_name: 'TANDAM CLIP', purchase_rate_alias: 'HB2281102', mrp: 349 },
+    5,
+    { offsetX: 0.5, offsetY: -0.5 }
+  );
+
+  assert.equal(out.totalLabels, 5);
+  assert.ok(out.bytes instanceof Uint8Array);
+  assert.ok(out.bytesBase64.length > 20);
+  assert.ok(out.tsplPreview.includes('SIZE 80 mm, 12 mm'));
+  assert.ok(out.tsplPreview.includes('GAP 3 mm, 0 mm'));
+  assert.ok(out.tsplPreview.includes('SPEED 2'));
+  assert.ok(out.tsplPreview.includes('DENSITY 11'));
+  // OffsetX +0.5mm = +4 dots, OffsetY -0.5mm = -4 dots
+  assert.ok(out.tsplPreview.includes('BARCODE 16,10,"128",52,0,0,1,2,"00041234"'));
+  assert.ok(out.tsplPreview.includes('BAR 204,2,2,84'));
+  assert.ok(out.tsplPreview.includes('TEXT 212,14,"2",0,1,1,"MRP:"'));
+  assert.ok(out.tsplPreview.includes('BITMAP 262,14,2,18,0,'));
+  assert.ok(out.tsplPreview.includes('TEXT 278,14,"2",0,1,1,"349"'));
+  assert.ok(out.tsplPreview.includes('PRINT 5,1'));
+
+  // Raw bytes round-trip exact length matches decoded Base64
+  assert.equal(Buffer.from(out.bytesBase64, 'base64').length, out.bytes.length);
+
+  // printBarcodeLabels routes jewellery_80x12 directly to USB agent when printMethod is te244_usb
+  const events = [];
+  globalThis.window.dispatchEvent = (ev) => events.push(ev);
+  globalThis.window.alert = () => {};
+  let postedBody = null;
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    postedBody = { url, body: JSON.parse(opts.body) };
+    return { ok: true, status: 200, json: async () => ({ success: true }) };
+  };
+
+  const ok = await label.printBarcodeLabels(
+    { barcode: '00041234', product_name: 'NP CLIP', mrp: 349 },
+    2,
+    { stickerType: 'jewellery_80x12', printMethod: 'te244_usb' }
+  );
+  assert.equal(ok, true);
+  assert.equal(postedBody.url, 'http://127.0.0.1:9876/print-tag');
+  assert.ok(postedBody.body.bytesBase64);
+  globalThis.fetch = prevFetch;
 });

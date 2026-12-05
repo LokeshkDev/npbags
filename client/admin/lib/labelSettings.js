@@ -12,22 +12,36 @@ export const LABEL_SETTINGS_KEYS = {
   tagWidthMm: 'npgrand_jewel_width_mm',
   offsetX: 'npgrand_jewel_offset_x',
   offsetY: 'npgrand_jewel_offset_y',
+  printMethod: 'npgrand_jewel_print_method',
+  tscAgentUrl: 'npgrand_tsc_agent_url',
   normalOffsetY: 'npgrand_normal_offset_y',
   normalOffsetX: 'npgrand_normal_offset_x',
   normalHeaderPreset: 'npgrand_normal_header_preset'
 };
 
 export const ALLOWED_JEWEL_WIDTHS = [48, 50, 52, 80];
+export const ALLOWED_PRINT_METHODS = ['browser', 'te244_usb'];
 
 export const LABEL_SETTINGS_DEFAULTS = {
   pitchMm: 12.4, // @page height of one tag
   tagWidthMm: 50, // 48 / 50 / 52 (flaps only) or 80 (50mm flaps + 30mm tail full roll)
   offsetX: 0,
   offsetY: 0,
+  printMethod: 'browser', // 'browser' | 'te244_usb'
+  tscAgentUrl: (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_TSC_AGENT_URL) || 'http://127.0.0.1:9876/print-tag',
   normalOffsetY: 7.0, // 7.0mm top offset to print below pre-printed 'NP SIGNATURE' header
   normalOffsetX: 0,
   normalHeaderPreset: 'preprinted'
 };
+
+export function hasExplicitPrintMethodPreference() {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(LABEL_SETTINGS_KEYS.printMethod) !== null;
+  } catch {
+    return false;
+  }
+}
 
 function clampNumber(value, min, max, fallback) {
   const n = Number(value);
@@ -40,6 +54,10 @@ function normalizeJewelWidth(value) {
   return ALLOWED_JEWEL_WIDTHS.includes(n) ? n : LABEL_SETTINGS_DEFAULTS.tagWidthMm;
 }
 
+function normalizePrintMethod(value) {
+  return ALLOWED_PRINT_METHODS.includes(value) ? value : LABEL_SETTINGS_DEFAULTS.printMethod;
+}
+
 export function getLabelSettings() {
   if (typeof window === 'undefined') return { ...LABEL_SETTINGS_DEFAULTS };
   try {
@@ -47,6 +65,8 @@ export function getLabelSettings() {
     const storedWidth = window.localStorage.getItem(LABEL_SETTINGS_KEYS.tagWidthMm);
     const storedX = window.localStorage.getItem(LABEL_SETTINGS_KEYS.offsetX);
     const storedY = window.localStorage.getItem(LABEL_SETTINGS_KEYS.offsetY);
+    const storedMethod = window.localStorage.getItem(LABEL_SETTINGS_KEYS.printMethod);
+    const storedAgentUrl = window.localStorage.getItem(LABEL_SETTINGS_KEYS.tscAgentUrl);
     const storedNormalY = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalOffsetY);
     const storedNormalX = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalOffsetX);
     const storedNormalPreset = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalHeaderPreset);
@@ -57,6 +77,8 @@ export function getLabelSettings() {
       tagWidthMm: normalizeJewelWidth(storedWidth),
       offsetX: clampNumber(storedX, -20, 20, 0),
       offsetY: clampNumber(storedY, -6, 6, 0),
+      printMethod: normalizePrintMethod(storedMethod),
+      tscAgentUrl: storedAgentUrl || LABEL_SETTINGS_DEFAULTS.tscAgentUrl,
       normalOffsetY: storedNormalY === null ? LABEL_SETTINGS_DEFAULTS.normalOffsetY : clampNumber(storedNormalY, 0, 15, LABEL_SETTINGS_DEFAULTS.normalOffsetY),
       normalOffsetX: clampNumber(storedNormalX, -5, 5, 0),
       normalHeaderPreset: storedNormalPreset || LABEL_SETTINGS_DEFAULTS.normalHeaderPreset
@@ -91,6 +113,18 @@ export function saveLabelSettings(partial = {}) {
       window.localStorage.setItem(
         LABEL_SETTINGS_KEYS.offsetY,
         String(clampNumber(partial.offsetY, -6, 6, 0))
+      );
+    }
+    if (partial.printMethod !== undefined) {
+      window.localStorage.setItem(
+        LABEL_SETTINGS_KEYS.printMethod,
+        normalizePrintMethod(partial.printMethod)
+      );
+    }
+    if (partial.tscAgentUrl !== undefined && String(partial.tscAgentUrl).trim()) {
+      window.localStorage.setItem(
+        LABEL_SETTINGS_KEYS.tscAgentUrl,
+        String(partial.tscAgentUrl).trim()
       );
     }
     if (partial.normalOffsetY !== undefined) {

@@ -1,5 +1,6 @@
 // Canonical ISO/IEC 15417 Code 128 Symbol Widths (Indices 0 to 106)
 import { getLabelSettings } from './labelSettings.js';
+import { buildTE244JewelleryTSPL } from './tsplLabel.js';
 
 const CODE128_WIDTHS = [
   '212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213',
@@ -908,6 +909,34 @@ export function printJewelleryCalibration(options = {}) {
   return openAndPrintHtml(buildJewelleryCalibrationHtml(options), { width: 700, height: 500 });
 }
 
+export function downloadTsplPrnFile(bytes, filename = 'npgrand-jewellery-tags.prn') {
+  if (typeof window === 'undefined' || !bytes) return false;
+  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
+
+export async function sendTsplToLocalAgent(payload, agentUrl = 'http://127.0.0.1:9876/print-tag') {
+  const res = await fetch(agentUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bytesBase64: payload.bytesBase64 }),
+    signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.success === false) {
+    throw new Error(data?.error || `TSC Print Agent responded with HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function printBarcodeLabels(items, copiesPerItem = 1, options = {}) {
   const list = Array.isArray(items) ? items.filter(Boolean) : (items ? [items] : []);
   if (list.length === 0) {
@@ -917,6 +946,45 @@ export async function printBarcodeLabels(items, copiesPerItem = 1, options = {})
   if (typeof window === 'undefined') return false;
 
   const isJewellery = options.stickerType === 'jewellery_80x12' || options.stickerType === 'jewellery_50x12' || options.stickerType === 'jewellery';
+  const settings = getLabelSettings();
+  const printMethod = options.printMethod || settings.printMethod || 'browser';
+
+  if (isJewellery && printMethod === 'te244_usb') {
+    const offsetX = options.jewelOffsetX !== undefined ? Number(options.jewelOffsetX) : settings.offsetX;
+    const offsetY = options.jewelOffsetY !== undefined ? Number(options.jewelOffsetY) : settings.offsetY;
+    const payload = buildTE244JewelleryTSPL(list, copiesPerItem, {
+      ...options,
+      offsetX,
+      offsetY
+    });
+
+    if (payload.totalLabels === 0) {
+      window.alert('No valid barcode values found to send to TSC TE244.');
+      return false;
+    }
+
+    try {
+      const targetUrl = options.tscAgentUrl || settings.tscAgentUrl || 'http://127.0.0.1:9876/print-tag';
+      await sendTsplToLocalAgent(payload, targetUrl);
+      window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+        detail: { totalLabels: payload.totalLabels, ok: true }
+      }));
+      return true;
+    } catch (err) {
+      const msg = err?.message || 'Unable to reach TSC TE244 Print Agent on 127.0.0.1:9876.';
+      window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+        detail: { ok: false, error: msg }
+      }));
+      const useBrowser = window.confirm(
+        `TSC TE244 Direct Print failed (${msg}).\n\nClick OK to open the Browser Print dialog instead, or Cancel to download the raw .prn TSPL file.`
+      );
+      if (!useBrowser) {
+        downloadTsplPrnFile(payload.bytes);
+        return false;
+      }
+    }
+  }
+
   const html = await buildStickerPrintHtml(list, copiesPerItem, options);
   return openAndPrintHtml(html, {
     width: isJewellery ? 700 : 750,

@@ -1057,6 +1057,10 @@ export default function AdminBarcodesPage() {
               )}
             </div>
 
+            {customPrintFormat === 'jewellery_80x12' && (
+              <JewelleryLabelControls style={{ marginBottom: '12px' }} showCalibration={false} />
+            )}
+
             <div style={{ marginBottom: '18px' }}>
               <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
                 NUMBER OF LABELS TO PRINT:
@@ -1241,6 +1245,10 @@ export default function AdminBarcodesPage() {
                 Total labels generated: <strong>{selectedBarcodeIds.size * batchCopiesInput} {batchModalFormat === 'jewellery_80x12' ? 'jewellery tags' : 'stickers'}</strong>
               </div>
             </div>
+
+            {batchModalFormat === 'jewellery_80x12' && (
+              <JewelleryLabelControls style={{ marginBottom: '14px' }} showCalibration={false} />
+            )}
 
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
               <button

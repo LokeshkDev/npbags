@@ -1,0 +1,12 @@
+{
+  "name": "npgrand-tsc-te244-print-agent",
+  "version": "1.0.0",
+  "description": "Local Windows USB TSPL bridge for NPGrand TSC TE244 80x12mm jewellery tag printing",
+  "main": "print-agent.js",
+  "scripts": {
+    "start": "node print-agent.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
