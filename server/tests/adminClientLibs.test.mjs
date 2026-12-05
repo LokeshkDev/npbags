@@ -80,6 +80,7 @@ test('barcodeLabel.js supports 48/50/52/80mm jewellery layouts and normal/toy st
   assert.ok(normalHtml.includes('00041234'));
   assert.ok(normalHtml.includes('font-size: 5.6pt;'));
   assert.ok(normalHtml.includes('font-weight: 800;'));
+  assert.ok(normalHtml.includes('top: -2px;'));
 });
 
 test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidates /admin/media on upload', async () => {

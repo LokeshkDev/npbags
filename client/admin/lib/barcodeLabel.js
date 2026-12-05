@@ -696,6 +696,8 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     justify-content: center;
     gap: 1.5mm;
     margin-top: 0.2mm;
+    position: relative;
+    top: -2px;
   }
   .mrp-text .mrp-label {
     font-size: 6.8pt;
