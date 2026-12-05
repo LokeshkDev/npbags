@@ -97,7 +97,7 @@ async function listLocalUploadFiles(uploadsRoot = UPLOADS_ROOT) {
   return results;
 }
 
-async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, deps = {}) {
+async function collectMediaLibraryItems({ folder = 'all', category = 'all', search = '' } = {}, deps = {}) {
   const listR2 = deps.listObjectsInR2 || listObjectsInR2;
   const runQuery = deps.query || query;
   const listLocal = deps.listLocalUploadFiles || listLocalUploadFiles;
@@ -109,11 +109,33 @@ async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, de
     }),
     Promise.resolve().then(() => listLocal()).catch(() => []),
     Promise.allSettled([
-      runQuery(`SELECT image_url AS url, created_at FROM product_images WHERE image_url IS NOT NULL AND image_url != '' ORDER BY id DESC LIMIT 600`),
-      runQuery(`SELECT DISTINCT image_url AS url FROM product_variants WHERE image_url IS NOT NULL AND image_url != '' LIMIT 400`),
-      runQuery(`SELECT image AS url, banner_image FROM categories WHERE (image IS NOT NULL AND image != '') OR (banner_image IS NOT NULL AND banner_image != '')`),
-      runQuery(`SELECT image AS url FROM banners WHERE image IS NOT NULL AND image != ''`),
-      runQuery(`SELECT cover_image AS url FROM blogs WHERE cover_image IS NOT NULL AND cover_image != ''`),
+      runQuery(
+        `SELECT pi.image_url AS url, pi.created_at,
+                p.id AS product_id, p.name AS product_name,
+                c.id AS category_id, c.name AS category_name,
+                parent.name AS parent_category_name
+         FROM product_images pi
+         LEFT JOIN products p ON pi.product_id = p.id
+         LEFT JOIN categories c ON p.category_id = c.id
+         LEFT JOIN categories parent ON c.parent_id = parent.id
+         WHERE pi.image_url IS NOT NULL AND pi.image_url != ''
+         ORDER BY pi.id DESC LIMIT 600`
+      ),
+      runQuery(
+        `SELECT pv.image_url AS url,
+                p.id AS product_id, p.name AS product_name,
+                c.id AS category_id, c.name AS category_name,
+                parent.name AS parent_category_name
+         FROM product_variants pv
+         LEFT JOIN products p ON pv.product_id = p.id
+         LEFT JOIN categories c ON p.category_id = c.id
+         LEFT JOIN categories parent ON c.parent_id = parent.id
+         WHERE pv.image_url IS NOT NULL AND pv.image_url != ''
+         LIMIT 400`
+      ),
+      runQuery(`SELECT id, name, parent_id, display_order, image AS url, banner_image FROM categories ORDER BY display_order ASC, name ASC`),
+      runQuery(`SELECT image AS url, title FROM banners WHERE image IS NOT NULL AND image != ''`),
+      runQuery(`SELECT cover_image AS url, title FROM blogs WHERE cover_image IS NOT NULL AND cover_image != ''`),
       runQuery(`SELECT content FROM cms_sections WHERE content IS NOT NULL`)
     ])
   ]);
@@ -123,15 +145,23 @@ async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, de
     if (!item || !item.url) return;
     const key = item.url.trim();
     const existing = byUrl.get(key);
+    const incomingCategories = Array.isArray(item.category_names) ? item.category_names.filter(Boolean) : [];
+    const incomingProducts = Array.isArray(item.product_names) ? item.product_names.filter(Boolean) : [];
     if (!existing) {
-      byUrl.set(key, item);
+      byUrl.set(key, {
+        ...item,
+        category_names: Array.from(new Set(incomingCategories)),
+        product_names: Array.from(new Set(incomingProducts))
+      });
       return;
     }
     byUrl.set(key, {
       ...existing,
       size: existing.size || item.size || 0,
       lastModified: existing.lastModified || item.lastModified || null,
-      folder: (existing.folder && existing.folder !== 'general') ? existing.folder : item.folder
+      folder: (existing.folder && existing.folder !== 'general') ? existing.folder : item.folder,
+      category_names: Array.from(new Set([...(existing.category_names || []), ...incomingCategories])),
+      product_names: Array.from(new Set([...(existing.product_names || []), ...incomingProducts]))
     });
   };
 
@@ -141,23 +171,64 @@ async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, de
 
   const [prodImgsRes, varImgsRes, catImgsRes, bannerImgsRes, blogImgsRes, cmsRes] = dbSettled;
 
-  if (prodImgsRes?.status === 'fulfilled' && Array.isArray(prodImgsRes.value)) {
-    prodImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'products', r.created_at, 'db')));
-  }
-  if (varImgsRes?.status === 'fulfilled' && Array.isArray(varImgsRes.value)) {
-    varImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'products', null, 'db')));
-  }
+  const dbCategoryOrder = [];
   if (catImgsRes?.status === 'fulfilled' && Array.isArray(catImgsRes.value)) {
+    const catById = new Map();
+    catImgsRes.value.forEach((c) => {
+      if (c && c.id !== undefined) catById.set(c.id, c);
+      if (c && c.name) dbCategoryOrder.push(String(c.name).trim());
+    });
     catImgsRes.value.forEach((r) => {
-      if (r.url) upsertItem(extractMediaMeta(r.url, 'categories', null, 'db'));
-      if (r.banner_image) upsertItem(extractMediaMeta(r.banner_image, 'category-banners', null, 'db'));
+      const catNames = [];
+      if (r.name) catNames.push(String(r.name).trim());
+      if (r.parent_id && catById.has(r.parent_id) && catById.get(r.parent_id).name) {
+        catNames.push(String(catById.get(r.parent_id).name).trim());
+      }
+      if (r.url) {
+        upsertItem({
+          ...extractMediaMeta(r.url, 'categories', null, 'db'),
+          category_names: catNames
+        });
+      }
+      if (r.banner_image) {
+        upsertItem({
+          ...extractMediaMeta(r.banner_image, 'category-banners', null, 'db'),
+          category_names: catNames
+        });
+      }
     });
   }
+
+  const addProductRow = (r) => {
+    const meta = extractMediaMeta(r.url, 'products', r.created_at || null, 'db');
+    if (!meta) return;
+    const cats = [];
+    if (r.category_name) cats.push(String(r.category_name).trim());
+    if (r.parent_category_name) cats.push(String(r.parent_category_name).trim());
+    upsertItem({
+      ...meta,
+      category_names: cats,
+      product_names: r.product_name ? [String(r.product_name).trim()] : []
+    });
+  };
+
+  if (prodImgsRes?.status === 'fulfilled' && Array.isArray(prodImgsRes.value)) {
+    prodImgsRes.value.forEach(addProductRow);
+  }
+  if (varImgsRes?.status === 'fulfilled' && Array.isArray(varImgsRes.value)) {
+    varImgsRes.value.forEach(addProductRow);
+  }
   if (bannerImgsRes?.status === 'fulfilled' && Array.isArray(bannerImgsRes.value)) {
-    bannerImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'banners', null, 'db')));
+    bannerImgsRes.value.forEach((r) => {
+      const meta = extractMediaMeta(r.url, 'banners', null, 'db');
+      if (meta) upsertItem({ ...meta, category_names: ['Banners'] });
+    });
   }
   if (blogImgsRes?.status === 'fulfilled' && Array.isArray(blogImgsRes.value)) {
-    blogImgsRes.value.forEach((r) => upsertItem(extractMediaMeta(r.url, 'blogs', null, 'db')));
+    blogImgsRes.value.forEach((r) => {
+      const meta = extractMediaMeta(r.url, 'blogs', null, 'db');
+      if (meta) upsertItem({ ...meta, category_names: ['Blogs'] });
+    });
   }
   if (cmsRes?.status === 'fulfilled' && Array.isArray(cmsRes.value)) {
     const cmsUrls = [];
@@ -168,7 +239,10 @@ async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, de
       }
       collectImageUrlsFromJson(parsed, cmsUrls);
     });
-    cmsUrls.forEach((u) => upsertItem(extractMediaMeta(u, 'cms', null, 'db')));
+    cmsUrls.forEach((u) => {
+      const meta = extractMediaMeta(u, 'cms', null, 'db');
+      if (meta) upsertItem({ ...meta, category_names: ['CMS & Banners'] });
+    });
   }
 
   let items = Array.from(byUrl.values());
@@ -181,9 +255,44 @@ async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, de
 
   const folders = Array.from(new Set(items.map((i) => i.folder || 'general'))).sort();
 
+  // Build ordered category summary (DB product categories with counts + extra storage groups)
+  const categoryCountMap = new Map();
+  items.forEach((item) => {
+    const names = Array.isArray(item.category_names) && item.category_names.length > 0
+      ? item.category_names
+      : [item.folder === 'banners' ? 'Banners' : item.folder === 'blogs' ? 'Blogs' : item.folder === 'cms' ? 'CMS & Banners' : 'Other Uploads'];
+    item.category_names = names;
+    names.forEach((cname) => {
+      categoryCountMap.set(cname, (categoryCountMap.get(cname) || 0) + 1);
+    });
+  });
+
+  const orderedCategories = [];
+  const seenCatNames = new Set();
+  dbCategoryOrder.forEach((cname) => {
+    if (!seenCatNames.has(cname) && categoryCountMap.get(cname) > 0) {
+      seenCatNames.add(cname);
+      orderedCategories.push({ name: cname, count: categoryCountMap.get(cname), isProductCategory: true });
+    }
+  });
+  Array.from(categoryCountMap.entries()).forEach(([cname, count]) => {
+    if (!seenCatNames.has(cname) && count > 0) {
+      seenCatNames.add(cname);
+      orderedCategories.push({ name: cname, count, isProductCategory: !['Banners', 'Blogs', 'CMS & Banners', 'Other Uploads'].includes(cname) });
+    }
+  });
+
   const folderFilter = String(folder || 'all').trim().toLowerCase();
   if (folderFilter && folderFilter !== 'all') {
     items = items.filter((i) => String(i.folder || '').toLowerCase() === folderFilter);
+  }
+
+  const categoryFilter = String(category || 'all').trim().toLowerCase();
+  if (categoryFilter && categoryFilter !== 'all') {
+    items = items.filter((i) =>
+      Array.isArray(i.category_names) &&
+      i.category_names.some((c) => String(c).toLowerCase() === categoryFilter)
+    );
   }
 
   const searchFilter = String(search || '').trim().toLowerCase();
@@ -191,11 +300,13 @@ async function collectMediaLibraryItems({ folder = 'all', search = '' } = {}, de
     items = items.filter((i) =>
       String(i.filename || '').toLowerCase().includes(searchFilter) ||
       String(i.folder || '').toLowerCase().includes(searchFilter) ||
-      String(i.url || '').toLowerCase().includes(searchFilter)
+      String(i.url || '').toLowerCase().includes(searchFilter) ||
+      (i.product_names || []).some((p) => String(p).toLowerCase().includes(searchFilter)) ||
+      (i.category_names || []).some((c) => String(c).toLowerCase().includes(searchFilter))
     );
   }
 
-  return { items, folders };
+  return { items, folders, categories: orderedCategories };
 }
 
 // Get all CMS sections for storefront
@@ -422,9 +533,9 @@ async function removeMediaLibraryItem({ url = '', key = '' } = {}, deps = {}) {
 // List all uploaded images across R2 / local uploads / DB for admin image picker
 async function getUploadedMediaLibrary(req, res, next) {
   try {
-    const { folder = 'all', search = '' } = req.query || {};
-    const { items, folders } = await collectMediaLibraryItems({ folder, search });
-    return sendSuccess(res, { items, folders, total: items.length }, 'Media library retrieved successfully');
+    const { folder = 'all', category = 'all', search = '' } = req.query || {};
+    const { items, folders, categories } = await collectMediaLibraryItems({ folder, category, search });
+    return sendSuccess(res, { items, folders, categories, total: items.length }, 'Media library retrieved successfully');
   } catch (error) {
     next(error);
   }

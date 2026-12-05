@@ -66,13 +66,13 @@ test('collectMediaLibraryItems aggregates R2, local uploads, and DB sources with
     ],
     query: async (sql) => {
       if (sql.includes('FROM product_images')) {
-        return [{ url: 'https://cdn.example.com/products/hero-bag.webp', created_at: '2026-11-20T00:00:00.000Z' }];
+        return [{ url: 'https://cdn.example.com/products/hero-bag.webp', created_at: '2026-11-20T00:00:00.000Z', product_name: 'Hero Leather Tote', category_name: 'Handbags' }];
       }
       if (sql.includes('FROM product_variants')) {
-        return [{ url: 'https://cdn.example.com/products/variant-red.webp' }];
+        return [{ url: 'https://cdn.example.com/products/variant-red.webp', product_name: 'Hero Leather Tote', category_name: 'Handbags' }];
       }
       if (sql.includes('FROM categories')) {
-        return [{ url: '/uploads/categories/local-cat.png', banner_image: 'https://cdn.example.com/category-banners/totebag.webp' }];
+        return [{ id: 5, name: 'Handbags', parent_id: null, display_order: 1, url: '/uploads/categories/local-cat.png', banner_image: 'https://cdn.example.com/category-banners/totebag.webp' }];
       }
       if (sql.includes('FROM banners')) {
         return [{ url: 'https://cdn.example.com/banners/festive.webp' }];
@@ -102,10 +102,17 @@ test('collectMediaLibraryItems aggregates R2, local uploads, and DB sources with
   assert.equal(all.items[1].filename, 'local-cat.png');
   assert.equal(all.items[2].filename, 'hero-bag.webp');
   assert.equal(all.items[2].size, 52000); // Retains R2 metadata over DB row
+  assert.deepEqual(all.items[2].product_names, ['Hero Leather Tote']);
+  assert.deepEqual(all.items[2].category_names, ['Handbags']);
+  assert.ok(Array.isArray(all.categories));
+  assert.ok(all.categories.some((c) => c.name === 'Handbags' && c.count === 4 && c.isProductCategory === true));
 
   assert.ok(all.folders.includes('products'));
   assert.ok(all.folders.includes('cms'));
   assert.ok(all.folders.includes('category-banners'));
+
+  const handbagsOnly = await collectMediaLibraryItems({ category: 'Handbags' }, mockDeps);
+  assert.equal(handbagsOnly.items.length, 4);
 
   const cmsOnly = await collectMediaLibraryItems({ folder: 'cms' }, mockDeps);
   assert.equal(cmsOnly.items.length, 2);
