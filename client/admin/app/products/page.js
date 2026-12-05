@@ -80,6 +80,7 @@ export default function AdminProductsPage() {
   const [selectedExistingCoverUrl, setSelectedExistingCoverUrl] = useState('');
   const [selectedFilePreviewUrl, setSelectedFilePreviewUrl] = useState('');
   const [colorPickerVariantIdx, setColorPickerVariantIdx] = useState(null);
+  const [previewImageModal, setPreviewImageModal] = useState(null);
   const [productImages, setProductImages] = useState([]);
 
   useEffect(() => {
@@ -2116,7 +2117,13 @@ export default function AdminProductsPage() {
                                 alt=""
                                 loading="lazy"
                                 decoding="async"
-                                style={{ width: '48px', height: '48px', borderRadius: '8px', objectFit: 'cover', background: '#f3f4f6' }}
+                                onClick={() => setPreviewImageModal({
+                                  url: img,
+                                  title: p.name || 'Product Image',
+                                  subtitle: p.category_name || p.cat || ''
+                                })}
+                                title="Click to view enlarged image"
+                                style={{ width: '48px', height: '48px', borderRadius: '8px', objectFit: 'cover', background: '#f3f4f6', cursor: 'zoom-in', border: '1px solid #e2e8f0' }}
                                 onError={(e) => {
                                   e.currentTarget.onerror = null;
                                   e.currentTarget.src = '/assets/brand-logo.png';
@@ -2301,14 +2308,15 @@ export default function AdminProductsPage() {
         onChange={handleReplaceImageFileChange}
       />
 
-      {/* Add / Edit Product Modal */}
+      {/* Add / Edit Product Modal (80% screen) */}
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editingProduct ? `Edit Product: ${editingProduct.name}` : 'Add New Product'}
-        maxWidth="95vw"
-        maxHeight="95vh"
-        height="95vh"
+        fullScreen={false}
+        maxWidth="80vw"
+        maxHeight="80vh"
+        height="80vh"
       >
         <form onSubmit={handleSubmit} style={{ paddingRight: '8px' }}>
           {vendorBillContext && (
@@ -3530,8 +3538,13 @@ export default function AdminProductsPage() {
                             <img
                               src={v.image_url}
                               alt="Variant"
-                              style={{ width: '32px', height: '32px', borderRadius: '4px', objectFit: 'cover', border: '1px solid #cbd5e1' }}
-                              title={v.image_url}
+                              onClick={() => setPreviewImageModal({
+                                url: v.image_url,
+                                title: `${editingProduct?.name || formData.name || 'Variant'} — ${v.color_name || 'Variant Image'}`,
+                                subtitle: v.model_name ? `Model: ${v.model_name}` : ''
+                              })}
+                              style={{ width: '32px', height: '32px', borderRadius: '4px', objectFit: 'cover', border: '1px solid #cbd5e1', cursor: 'zoom-in' }}
+                              title="Click to view enlarged image"
                               onError={(e) => {
                                 e.currentTarget.onerror = null;
                                 e.currentTarget.src = '/assets/brand-logo.png';
@@ -3639,7 +3652,13 @@ export default function AdminProductsPage() {
                       <img
                         src={img.image_url}
                         alt=""
-                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        onClick={() => setPreviewImageModal({
+                          url: img.image_url,
+                          title: editingProduct?.name || formData.name || 'Gallery Image',
+                          subtitle: img.is_primary ? 'Primary Cover Image' : 'Gallery Image'
+                        })}
+                        title="Click to view enlarged image"
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', cursor: 'zoom-in' }}
                         onError={(e) => {
                           e.currentTarget.onerror = null;
                           e.currentTarget.src = '/assets/brand-logo.png';
@@ -3656,7 +3675,8 @@ export default function AdminProductsPage() {
                             fontSize: '10px',
                             padding: '2px 6px',
                             borderRadius: '4px',
-                            fontWeight: 600
+                            fontWeight: 600,
+                            pointerEvents: 'none'
                           }}
                         >
                           Primary
@@ -3664,7 +3684,10 @@ export default function AdminProductsPage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => handleSetPrimaryImage(img.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSetPrimaryImage(img.id);
+                          }}
                           style={{
                             position: 'absolute',
                             top: '4px',
@@ -4738,6 +4761,55 @@ export default function AdminProductsPage() {
           }));
         }}
       />
+
+      {/* Click-to-View Product Image Popup */}
+      <Modal
+        isOpen={Boolean(previewImageModal)}
+        onClose={() => setPreviewImageModal(null)}
+        title={previewImageModal?.title || 'Product Image'}
+        fullScreen={false}
+        maxWidth="580px"
+      >
+        {previewImageModal && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div
+              style={{
+                width: '100%',
+                maxHeight: '64vh',
+                borderRadius: '10px',
+                overflow: 'hidden',
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              <img
+                src={previewImageModal.url}
+                alt={previewImageModal.title || 'Product Image'}
+                style={{ width: '100%', maxHeight: '64vh', objectFit: 'contain', display: 'block' }}
+                onError={(e) => {
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = '/assets/brand-logo.png';
+                }}
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+              <span style={{ fontSize: '12.5px', color: '#64748b', fontWeight: 600 }}>
+                {previewImageModal.subtitle || ''}
+              </span>
+              <button
+                type="button"
+                className="admin-btn admin-btn-outline"
+                onClick={() => setPreviewImageModal(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { ExistingImageButton } from './ExistingImageButton';
+import { Modal } from './Modal';
 import { resolveAdminImageUrl } from '../lib/api';
 import { compressImageFile } from '../lib/imageCapture';
 
@@ -18,6 +19,7 @@ export function ImageUploader({
   const [preview, setPreview] = useState(resolveAdminImageUrl(currentImage));
   const [selectedExistingUrl, setSelectedExistingUrl] = useState('');
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
   const fileInputRef = useRef(null);
 
@@ -66,6 +68,8 @@ export function ImageUploader({
       <label className="form-label">{label}</label>
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
         <div
+          onClick={() => preview && setPreviewModalOpen(true)}
+          title={preview ? 'Click to view enlarged image' : undefined}
           style={{
             width: '80px',
             height: '80px',
@@ -76,7 +80,8 @@ export function ImageUploader({
             alignItems: 'center',
             justifyContent: 'center',
             overflow: 'hidden',
-            flexShrink: 0
+            flexShrink: 0,
+            cursor: preview ? 'zoom-in' : 'default'
           }}
         >
           {preview ? (
@@ -142,6 +147,25 @@ export function ImageUploader({
           onCapture={handleCaptured}
         />
       )}
+
+      <Modal
+        isOpen={previewModalOpen && Boolean(preview)}
+        onClose={() => setPreviewModalOpen(false)}
+        title={label || 'Image Preview'}
+        fullScreen={false}
+        maxWidth="540px"
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ background: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', maxHeight: '62vh' }}>
+            <img src={preview} alt="Enlarged preview" style={{ width: '100%', maxHeight: '62vh', objectFit: 'contain', display: 'block' }} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="button" className="admin-btn admin-btn-outline" onClick={() => setPreviewModalOpen(false)}>
+              Close
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
