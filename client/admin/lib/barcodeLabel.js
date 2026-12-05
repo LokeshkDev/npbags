@@ -485,8 +485,8 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     overflow:hidden; text-overflow:ellipsis; max-width:100%; margin-top:0.5mm;
     display:flex; align-items:center; gap:0.7mm;
   }
-  .jewel-name   { font-size:5pt; font-weight:800; }
-  .jewel-arrival{ font-size:4.8pt; font-weight:800; }
+  .jewel-name   { font-size:5pt; font-weight:900; }
+  .jewel-arrival{ font-size:5.1pt; font-weight:900; }
   .jewel-tail-zone { ${tagWidthMm === 80 ? 'flex:1 1 auto; height:100%; background:#ffffff;' : 'display:none;'} }
 </style>
 </head>
@@ -669,8 +669,8 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     line-height: 1;
   }
   .variant-text {
-    font-size: 4.8pt;
-    font-weight: 400;
+    font-size: 5.6pt;
+    font-weight: 800;
     font-family: Arial, Helvetica, sans-serif;
     letter-spacing: 0;
     line-height: 1;

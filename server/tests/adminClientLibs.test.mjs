@@ -78,6 +78,8 @@ test('barcodeLabel.js supports 48/50/52/80mm jewellery layouts and normal/toy st
   const normalHtml = await label.buildStickerPrintHtml([sample], 3, { stickerType: 'normal_35x25' });
   assert.ok(normalHtml.includes('size: 110mm 25mm'));
   assert.ok(normalHtml.includes('00041234'));
+  assert.ok(normalHtml.includes('font-size: 5.6pt;'));
+  assert.ok(normalHtml.includes('font-weight: 800;'));
 });
 
 test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidates /admin/media on upload', async () => {
