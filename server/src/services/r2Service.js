@@ -1,4 +1,11 @@
-const { S3Client, PutObjectCommand, DeleteObjectCommand, ListObjectsV2Command } = require('@aws-sdk/client-s3');
+const {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+  PutBucketCorsCommand
+} = require('@aws-sdk/client-s3');
 const env = require('../config/env');
 
 // Cloudflare R2 is fully S3-compatible:
@@ -172,13 +179,92 @@ async function deleteFromR2(fileUrlOrKey) {
   }
 }
 
+function isR2Url(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) return false;
+  if (r2Config.publicDomain) {
+    const cleanDomain = r2Config.publicDomain.replace(/\/+$/, '').toLowerCase();
+    if (trimmed.toLowerCase().startsWith(cleanDomain + '/') || trimmed.toLowerCase() === cleanDomain) {
+      return true;
+    }
+  }
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    return host.endsWith('.r2.dev') || host.endsWith('.r2.cloudflarestorage.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetch an object buffer directly from Cloudflare R2 using authenticated S3 credentials.
+ * @param {string} fileUrlOrKey
+ * @returns {Promise<{buffer:Buffer,contentType:string}|null>}
+ */
+async function getObjectFromR2(fileUrlOrKey) {
+  if (!isR2Configured || !s3Client || !fileUrlOrKey) return null;
+  const key = extractR2Key(fileUrlOrKey);
+  if (!key) return null;
+
+  const command = new GetObjectCommand({
+    Bucket: r2Config.bucketName,
+    Key: key
+  });
+  const response = await s3Client.send(command);
+  if (!response?.Body) return null;
+
+  const bytes = typeof response.Body.transformToByteArray === 'function'
+    ? Buffer.from(await response.Body.transformToByteArray())
+    : await new Promise((resolve, reject) => {
+        const chunks = [];
+        response.Body.on('data', (c) => chunks.push(c));
+        response.Body.on('end', () => resolve(Buffer.concat(chunks)));
+        response.Body.on('error', reject);
+      });
+
+  return {
+    buffer: bytes,
+    contentType: response.ContentType || 'application/octet-stream'
+  };
+}
+
+/**
+ * Best-effort setup of public read CORS headers on the R2 bucket so browser canvas tools can also read images directly.
+ */
+async function ensureR2BucketCors() {
+  if (!isR2Configured || !s3Client) return false;
+  try {
+    await s3Client.send(new PutBucketCorsCommand({
+      Bucket: r2Config.bucketName,
+      CORSConfiguration: {
+        CORSRules: [
+          {
+            AllowedOrigins: ['*'],
+            AllowedMethods: ['GET', 'HEAD'],
+            AllowedHeaders: ['*'],
+            MaxAgeSeconds: 86400
+          }
+        ]
+      }
+    }));
+    return true;
+  } catch (err) {
+    console.warn('[Storage R2] Bucket CORS update skipped:', err.message);
+    return false;
+  }
+}
+
 module.exports = {
   isR2Configured,
   r2Config,
   buildPublicUrl,
   extractR2Key,
+  isR2Url,
   uploadToR2,
+  getObjectFromR2,
   listObjectsInR2,
-  deleteFromR2
+  deleteFromR2,
+  ensureR2BucketCors
 };
 

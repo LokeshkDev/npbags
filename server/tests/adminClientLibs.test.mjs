@@ -147,3 +147,19 @@ test('colorFromImage converts RGB, suggests color names, and extracts separated 
   assert.ok(extracted.includes('#127C82'));
   assert.ok(!extracted.includes('#FFFFFF'));
 });
+
+test('fetchAdminMediaBlobUrl passes inline blobs through and stops retrying if proxy returns 404', async () => {
+  assert.equal(await api.fetchAdminMediaBlobUrl('blob:http://localhost/abc'), 'blob:http://localhost/abc');
+
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return { ok: false, status: 404, blob: async () => null };
+  };
+  await assert.rejects(() => api.fetchAdminMediaBlobUrl('https://pub-test.r2.dev/a.webp'), (err) => err?.isProxyUnavailable === true);
+  await assert.rejects(() => api.fetchAdminMediaBlobUrl('https://pub-test.r2.dev/b.webp'), (err) => err?.isProxyUnavailable === true);
+  // 2nd call skips hitting the network once 404 was observed
+  assert.equal(calls, 1);
+  globalThis.fetch = origFetch;
+});

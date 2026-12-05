@@ -13,7 +13,7 @@ uploadMw.deleteUploadedFile = async (url) => {
 };
 
 const { collectMediaLibraryItems, getUploadedMediaLibrary, removeMediaLibraryItem, deleteUploadedMediaItem, proxyAdminMediaImage, isDisallowedProxyHost } = require('../src/controllers/cmsController');
-const { extractR2Key } = require('../src/services/r2Service');
+const { extractR2Key, isR2Url } = require('../src/services/r2Service');
 const { createCategory, updateCategory } = require('../src/controllers/categoryController');
 const { uploadProductGalleryImage, createProduct, updateProduct } = require('../src/controllers/productController');
 
@@ -253,6 +253,8 @@ test('extractR2Key parses full R2 URLs, bucket paths, and raw keys', () => {
   assert.equal(extractR2Key('cms/hero-banner.png'), 'cms/hero-banner.png');
   assert.equal(extractR2Key('/banners/offer.webp'), 'banners/offer.webp');
   assert.equal(extractR2Key(''), '');
+  assert.equal(isR2Url('https://pub-0ab0409617d644dc89e6a794ae514f56.r2.dev/cms/1796299471656-717573886.webp'), true);
+  assert.equal(isR2Url('https://example.com/external.webp'), false);
 });
 
 test('removeMediaLibraryItem deletes object from Cloudflare R2 and cleans DB + CMS references', async () => {

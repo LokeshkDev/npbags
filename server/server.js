@@ -185,6 +185,12 @@ async function startServer() {
   } catch (migErr) {
     console.warn('[DB Auto-Migration] Warning during startup table check:', migErr.message);
   }
+  try {
+    const { ensureR2BucketCors } = require('./src/services/r2Service');
+    ensureR2BucketCors();
+  } catch (corsErr) {
+    // Non-fatal
+  }
   app.listen(env.port, () => {
     console.log(`🚀 [NPGrand API] Server running on http://localhost:${env.port}`);
     console.log(`📁 Static uploads served at http://localhost:${env.port}/uploads`);

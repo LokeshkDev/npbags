@@ -32,10 +32,16 @@ export function VariantImageColorPickerModal({
   });
   const [customColorName, setCustomColorName] = useState(initialColorName || '');
   const [loadingImage, setLoadingImage] = useState(false);
+  const [canvasReady, setCanvasReady] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [eyeDropperSupported, setEyeDropperSupported] = useState(false);
 
   const canvasRef = useRef(null);
   const objectUrlToRevokeRef = useRef('');
+
+  useEffect(() => {
+    setEyeDropperSupported(typeof window !== 'undefined' && typeof window.EyeDropper === 'function');
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -101,6 +107,7 @@ export function VariantImageColorPickerModal({
     (async () => {
       setLoadingImage(true);
       setLoadError('');
+      setCanvasReady(false);
       setPalette([]);
       cleanupPrevBlob();
 
@@ -109,6 +116,7 @@ export function VariantImageColorPickerModal({
         const isLocalInline = rawUrl.startsWith('blob:') || rawUrl.startsWith('data:');
         if (isLocalInline) {
           await drawSourceOnCanvas(rawUrl, true);
+          if (!cancelled) setCanvasReady(true);
         } else {
           try {
             const proxiedBlobUrl = await fetchAdminMediaBlobUrl(rawUrl);
@@ -120,14 +128,16 @@ export function VariantImageColorPickerModal({
               objectUrlToRevokeRef.current = proxiedBlobUrl;
             }
             await drawSourceOnCanvas(proxiedBlobUrl, true);
-          } catch (proxyErr) {
-            // Fallback to direct crossOrigin canvas load if server proxy is unavailable
-            await drawSourceOnCanvas(resolveAdminImageUrl(rawUrl), false);
+            if (!cancelled) setCanvasReady(true);
+          } catch {
+            // Do NOT set crossOrigin="anonymous" on remote R2 images without CORS headers;
+            // fall back cleanly to plain <img> preview + native window.EyeDropper.
+            if (!cancelled) setCanvasReady(false);
           }
         }
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err?.message || 'Unable to sample colors from this image');
+          setLoadError(err?.message || 'Unable to load this image');
         }
       } finally {
         if (!cancelled) setLoadingImage(false);
@@ -158,9 +168,23 @@ export function VariantImageColorPickerModal({
 
   const selectHex = (hex) => {
     if (!hex) return;
-    setPickedHex(hex);
+    const upper = String(hex).toUpperCase();
+    setPickedHex(upper);
     if (updateNameToo) {
-      setCustomColorName(suggestColorNameFromHex(hex));
+      setCustomColorName(suggestColorNameFromHex(upper));
+    }
+  };
+
+  const handleNativeEyeDropper = async () => {
+    if (typeof window === 'undefined' || typeof window.EyeDropper !== 'function') return;
+    try {
+      const dropper = new window.EyeDropper();
+      const result = await dropper.open();
+      if (result?.sRGBHex) {
+        selectHex(result.sRGBHex);
+      }
+    } catch {
+      // User cancelled Escape in EyeDropper
     }
   };
 
@@ -226,11 +250,27 @@ export function VariantImageColorPickerModal({
             </div>
           )}
 
-          <div style={{ fontSize: '12px', color: '#475569' }}>
-            Click anywhere on the image below to pick an exact pixel color, or click one of the auto-detected swatches.
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '12px', color: '#475569' }}>
+              {canvasReady
+                ? 'Click anywhere on the image below or pick a detected swatch.'
+                : eyeDropperSupported
+                  ? 'Click "Eyedropper" and tap any pixel on the photo below to pick its exact color.'
+                  : 'Use the color selector below to match the color shown in the photo.'}
+            </span>
+            {eyeDropperSupported && (
+              <button
+                type="button"
+                className="admin-btn admin-btn-outline"
+                onClick={handleNativeEyeDropper}
+                style={{ fontSize: '12px', padding: '5px 12px', fontWeight: 700 }}
+              >
+                Pick Pixel (Eyedropper)
+              </button>
+            )}
           </div>
 
-          {/* Interactive Pixel Sampler Canvas */}
+          {/* Interactive Pixel Sampler Canvas (or safe non-CORS Image + EyeDropper fallback) */}
           <div
             style={{
               position: 'relative',
@@ -257,26 +297,44 @@ export function VariantImageColorPickerModal({
                 {loadError}
               </div>
             ) : (
-              <canvas
-                ref={canvasRef}
-                onMouseMove={(e) => {
-                  const hex = sampleCanvasPixel(e.clientX, e.clientY);
-                  if (hex) setHoverHex(hex);
-                }}
-                onMouseLeave={() => setHoverHex('')}
-                onClick={(e) => {
-                  const hex = sampleCanvasPixel(e.clientX, e.clientY);
-                  if (hex) selectHex(hex);
-                }}
-                style={{
-                  maxWidth: '100%',
-                  maxHeight: '370px',
-                  cursor: 'crosshair',
-                  borderRadius: '6px',
-                  display: 'block'
-                }}
-                title="Click anywhere on image to pick color"
-              />
+              <>
+                <canvas
+                  ref={canvasRef}
+                  onMouseMove={(e) => {
+                    const hex = sampleCanvasPixel(e.clientX, e.clientY);
+                    if (hex) setHoverHex(hex);
+                  }}
+                  onMouseLeave={() => setHoverHex('')}
+                  onClick={(e) => {
+                    const hex = sampleCanvasPixel(e.clientX, e.clientY);
+                    if (hex) selectHex(hex);
+                  }}
+                  style={{
+                    maxWidth: '100%',
+                    maxHeight: '370px',
+                    cursor: 'crosshair',
+                    borderRadius: '6px',
+                    display: canvasReady ? 'block' : 'none'
+                  }}
+                  title="Click anywhere on image to pick color"
+                />
+                {!canvasReady && activeImage?.url && (
+                  <img
+                    src={resolveAdminImageUrl(activeImage.url)}
+                    alt={activeImage.label || 'Product preview'}
+                    onClick={() => eyeDropperSupported && handleNativeEyeDropper()}
+                    style={{
+                      maxWidth: '100%',
+                      maxHeight: '370px',
+                      objectFit: 'contain',
+                      borderRadius: '6px',
+                      display: 'block',
+                      cursor: eyeDropperSupported ? 'crosshair' : 'default'
+                    }}
+                    title={eyeDropperSupported ? 'Click to launch Eyedropper on this photo' : activeImage.label}
+                  />
+                )}
+              </>
             )}
           </div>
 
@@ -341,14 +399,19 @@ export function VariantImageColorPickerModal({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <div
+              <input
+                type="color"
+                value={pickedHex}
+                onChange={(e) => selectHex(e.target.value)}
+                title="Fine-tune color"
                 style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: '8px',
-                  background: pickedHex,
+                  width: '36px',
+                  height: '36px',
+                  padding: 0,
                   border: '2px solid #cbd5e1',
-                  boxShadow: '0 1px 2px rgba(0,0,0,0.1)'
+                  borderRadius: '8px',
+                  background: 'none',
+                  cursor: 'pointer'
                 }}
               />
               <div>

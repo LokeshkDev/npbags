@@ -3,7 +3,7 @@ const path = require('path');
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { processUploadedFile } = require('../middleware/upload');
-const { listObjectsInR2, deleteFromR2, buildPublicUrl, isR2Configured } = require('../services/r2Service');
+const { listObjectsInR2, deleteFromR2, buildPublicUrl, isR2Configured, isR2Url, getObjectFromR2 } = require('../services/r2Service');
 
 const IMAGE_URL_EXT_REGEX = /\.(jpe?g|png|webp|gif|avif|svg|bmp)(\?.*)?$/i;
 const UPLOADS_ROOT = path.join(__dirname, '../../uploads');
@@ -498,6 +498,20 @@ async function proxyAdminMediaImage(req, res, next) {
 
     if (!['http:', 'https:'].includes(parsed.protocol) || isDisallowedProxyHost(parsed.hostname)) {
       return sendError(res, 'Unsupported image URL host.', 400);
+    }
+
+    // Read directly from R2 S3 client when URL belongs to our configured R2 bucket
+    if (isR2Configured && isR2Url(rawUrl)) {
+      try {
+        const obj = await getObjectFromR2(rawUrl);
+        if (obj && obj.buffer && String(obj.contentType || '').toLowerCase().startsWith('image/')) {
+          res.setHeader('Content-Type', String(obj.contentType).split(';')[0]);
+          res.setHeader('Cache-Control', 'private, max-age=300');
+          return res.send(obj.buffer);
+        }
+      } catch (r2Err) {
+        console.warn('[Media Proxy] R2 direct read fallback to HTTP fetch:', r2Err.message);
+      }
     }
 
     const upstream = await fetch(parsed.toString(), {
