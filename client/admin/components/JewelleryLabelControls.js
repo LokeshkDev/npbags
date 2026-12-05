@@ -169,6 +169,22 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
         </button>
         <button
           type="button"
+          onClick={() => updateSettings({ pitchMm: 15.0 })}
+          style={{
+            padding: '2px 8px',
+            borderRadius: '5px',
+            border: settings.pitchMm === 15.0 ? '1.5px solid #b45309' : '1px solid #cbd5e1',
+            background: settings.pitchMm === 15.0 ? '#b45309' : '#fff',
+            color: settings.pitchMm === 15.0 ? '#fff' : '#334155',
+            fontSize: '11px',
+            fontWeight: 800,
+            cursor: 'pointer'
+          }}
+        >
+          15.0mm (3mm Gap)
+        </button>
+        <button
+          type="button"
           onClick={() => updateSettings({ pitchMm: 12.0 })}
           style={{
             padding: '2px 8px',
@@ -193,7 +209,7 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
             onChange={(e) => updateSettings({ continuous: e.target.checked })}
             style={{ width: '14px', height: '14px' }}
           />
-          Continuous strip (one long page)
+          Continuous strip mode (leave OFF for gap-sensor rolls so multiple copies align cleanly)
         </label>
         {showCalibration && (
           <button

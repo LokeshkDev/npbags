@@ -82,6 +82,7 @@ router.put('/cms/sections/:section_key', cmsController.updateCMSSection);
 router.post('/cms/upload', upload.single('image'), cmsController.uploadCMSImage);
 router.get('/media', cmsController.getUploadedMediaLibrary);
 router.delete('/media', cmsController.deleteUploadedMediaItem);
+router.get('/media/proxy', cmsController.proxyAdminMediaImage);
 router.get('/cms/media', cmsController.getUploadedMediaLibrary);
 router.delete('/cms/media', cmsController.deleteUploadedMediaItem);
 

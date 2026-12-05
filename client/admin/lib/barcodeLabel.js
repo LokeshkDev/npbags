@@ -411,7 +411,13 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   if (isJewellery) {
     const stickers = stickerCards.join('');
     const totalContinuousHeightMm = (totalStickers * jewelleryPageHeightMm).toFixed(2);
-    const jewelleryPageSize = continuous ? `${tagWidthMm}mm ${totalContinuousHeightMm}mm` : `${tagWidthMm}mm ${jewelleryPageHeightMm}mm`;
+    const singlePageHeightMm = jewelleryPageHeightMm.toFixed(2);
+    // Keep per-page wrapper slightly shorter than @page height so Chromium sub-pixel rounding never creates blank pages between tags.
+    const wrapperHeightMm = continuous
+      ? singlePageHeightMm
+      : Math.max(11.6, Number((jewelleryPageHeightMm - 0.4).toFixed(2))).toFixed(2);
+    const stickerInnerHeightMm = continuous ? '12.00' : wrapperHeightMm;
+    const jewelleryPageSize = continuous ? `${tagWidthMm}mm ${totalContinuousHeightMm}mm` : `${tagWidthMm}mm ${singlePageHeightMm}mm`;
     const listHeight = continuous ? `height:${totalContinuousHeightMm}mm; position:relative;` : '';
 
     return `
@@ -443,32 +449,33 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   .jewel-sticker-wrapper {
     display:block;
     width:${tagWidthMm}mm;
-    height:${jewelleryPageHeightMm}mm;
-    max-height:${jewelleryPageHeightMm}mm;
+    height:${wrapperHeightMm}mm;
+    max-height:${wrapperHeightMm}mm;
     overflow:hidden;
     background:#ffffff;
     margin:0; padding:0;
-    ${continuous ? '' : 'page-break-before:auto; page-break-inside:avoid; break-inside:avoid; page-break-after:always; break-after:page;'}
+    ${continuous ? '' : 'page-break-before:auto; page-break-inside:avoid; break-inside:avoid;'}
   }
+  ${continuous ? '' : `.jewel-sticker-wrapper:not(:last-child) { page-break-after:always; break-after:page; }`}
   .jewel-sticker-wrapper:last-child {
-    page-break-after:avoid;
-    break-after:avoid;
+    page-break-after:auto;
+    break-after:auto;
   }
   .jewel-sticker {
     display:flex; flex-direction:row; align-items:stretch;
-    width:${tagWidthMm}mm; height:12mm; overflow:hidden; margin:0; padding:0;
+    width:${tagWidthMm}mm; height:${stickerInnerHeightMm}mm; overflow:hidden; margin:0; padding:0;
   }
   .jewel-flap-1 {
-    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:12mm;
+    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:100%;
     display:flex; align-items:center; justify-content:flex-start;
-    padding:0.8mm 1.2mm 0.8mm 1mm;
+    padding:0.7mm 1.2mm 0.7mm 1mm;
     overflow:hidden; background:#ffffff; border-right:0.35mm solid #000000;
   }
-  .jewel-barcode-box { width:100%; height:9.2mm; display:flex; align-items:center; justify-content:flex-start; }
+  .jewel-barcode-box { width:100%; height:9mm; display:flex; align-items:center; justify-content:flex-start; }
   .jewel-barcode-box svg { width:100% !important; height:100% !important; display:block; }
   .jewel-barcode-box svg rect { stroke:none !important; shape-rendering:crispEdges !important; }
   .jewel-flap-2 {
-    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:12mm;
+    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:100%;
     display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
     padding:0.4mm 1.4mm 0.4mm 1.6mm; overflow:hidden; background:#ffffff;
   }
@@ -480,11 +487,11 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   }
   .jewel-name   { font-size:5pt; font-weight:800; }
   .jewel-arrival{ font-size:4.8pt; font-weight:800; }
-  .jewel-tail-zone { ${tagWidthMm === 80 ? 'flex:1 1 auto; height:12mm; background:#ffffff;' : 'display:none;'} }
+  .jewel-tail-zone { ${tagWidthMm === 80 ? 'flex:1 1 auto; height:100%; background:#ffffff;' : 'display:none;'} }
 </style>
 </head>
 <body>
-<div class="${continuous ? 'jewel-sticker-list' : '' }">${stickers}</div>
+<div class="${continuous ? 'jewel-sticker-list' : 'jewel-sticker-list jewel-paged-list' }">${stickers}</div>
 </body>
 </html>
 `;
@@ -770,9 +777,13 @@ export function buildJewelleryCalibrationHtml(options = {}) {
     .map((_, index) => renderCalibrationSticker(index, { continuous, pitchMm: pitch, tagWidthMm }))
     .join('');
 
-  const pageSize = continuous ? `${tagWidthMm}mm ${count * pitch}mm` : `${tagWidthMm}mm ${pitch}mm`;
+  const singlePitchHeight = pitch.toFixed(2);
+  const calibWrapperHeight = continuous
+    ? singlePitchHeight
+    : Math.max(11.6, Number((pitch - 0.4).toFixed(2))).toFixed(2);
+  const pageSize = continuous ? `${tagWidthMm}mm ${(count * pitch).toFixed(2)}mm` : `${tagWidthMm}mm ${singlePitchHeight}mm`;
   const listClass = `jewel-sticker-list${continuous ? ' jewel-continuous-list' : ''}`;
-  const listHeight = continuous ? `height:${count * pitch}mm;` : '';
+  const listHeight = continuous ? `height:${(count * pitch).toFixed(2)}mm;` : '';
 
   return `
 <!DOCTYPE html>
@@ -802,14 +813,15 @@ export function buildJewelleryCalibrationHtml(options = {}) {
   .jewel-sticker-wrapper {
     display: block;
     width: ${tagWidthMm}mm;
-    height: ${pitch}mm;
+    height: ${calibWrapperHeight}mm;
+    max-height: ${calibWrapperHeight}mm;
     page-break-inside: avoid;
     break-inside: avoid;
     overflow: hidden;
     background: #ffffff;
   }
   /* Hard break per tag so browser rounding can never accumulate into drift. */
-  .jewel-sticker-wrapper:not(.jewel-continuous) {
+  .jewel-sticker-wrapper:not(.jewel-continuous):not(:last-child) {
     page-break-after: always;
     break-after: page;
   }

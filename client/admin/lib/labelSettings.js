@@ -21,11 +21,11 @@ export const LABEL_SETTINGS_KEYS = {
 export const ALLOWED_JEWEL_WIDTHS = [48, 50, 52, 80];
 
 export const LABEL_SETTINGS_DEFAULTS = {
-  pitchMm: 12.4, // 12mm label height + physical gap between stickers (14.4-14.5mm for 2.5mm gap rolls)
+  pitchMm: 12.4, // 12mm label height + gap calibration when continuous strip mode is enabled
   tagWidthMm: 50, // 48 / 50 / 52 (flaps only) or 80 (50mm flaps + 30mm tail full roll)
   offsetX: 0,
   offsetY: 0,
-  continuous: true,
+  continuous: false, // One @page per sticker by default so thermal gap sensor aligns every copy without shrinking/drift
   normalOffsetY: 7.0, // 7.0mm top offset to print below pre-printed 'NP SIGNATURE' header
   normalOffsetX: 0,
   normalHeaderPreset: 'preprinted'

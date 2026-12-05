@@ -448,6 +448,84 @@ async function deleteUploadedMediaItem(req, res, next) {
   }
 }
 
+function isDisallowedProxyHost(hostname) {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  const ipv4Match = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [, a, b] = ipv4Match.map(Number);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
+  return false;
+}
+
+// Authenticated image proxy for admin canvas color-picker so remote R2 images avoid CORS tainted-canvas errors
+async function proxyAdminMediaImage(req, res, next) {
+  try {
+    const rawUrl = typeof req.query?.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      return sendError(res, 'Image url query parameter is required.', 400);
+    }
+
+    if (rawUrl.startsWith('/uploads/')) {
+      const uploadsRoot = path.resolve(UPLOADS_ROOT);
+      const relPath = rawUrl.replace(/^\/uploads\/+/, '');
+      const resolvedTarget = path.resolve(uploadsRoot, relPath);
+      const relativeToRoot = path.relative(uploadsRoot, resolvedTarget);
+      if (!relativeToRoot || relativeToRoot.startsWith('..') || path.isAbsolute(relativeToRoot)) {
+        return sendError(res, 'Invalid upload path.', 400);
+      }
+      if (!fs.existsSync(resolvedTarget)) {
+        return sendError(res, 'Image not found.', 404);
+      }
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.sendFile(resolvedTarget);
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch (e) {
+      return sendError(res, 'Invalid image URL.', 400);
+    }
+
+    if (!['http:', 'https:'].includes(parsed.protocol) || isDisallowedProxyHost(parsed.hostname)) {
+      return sendError(res, 'Unsupported image URL host.', 400);
+    }
+
+    const upstream = await fetch(parsed.toString(), {
+      signal: AbortSignal.timeout(12000),
+      headers: { Accept: 'image/*' }
+    });
+    if (!upstream.ok) {
+      return sendError(res, `Could not fetch image (HTTP ${upstream.status}).`, 502);
+    }
+
+    const contentType = String(upstream.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.startsWith('image/')) {
+      return sendError(res, 'Target resource is not an image.', 400);
+    }
+
+    const arrayBuf = await upstream.arrayBuffer();
+    if (arrayBuf.byteLength > 10 * 1024 * 1024) {
+      return sendError(res, 'Image exceeds 10MB proxy limit.', 413);
+    }
+
+    res.setHeader('Content-Type', contentType.split(';')[0]);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.send(Buffer.from(arrayBuf));
+  } catch (error) {
+    next(error);
+  }
+}
+
 // Get delivery settings
 async function getDeliverySettings(req, res, next) {
   try {
@@ -513,6 +591,8 @@ module.exports = {
   uploadCMSImage,
   getUploadedMediaLibrary,
   deleteUploadedMediaItem,
+  proxyAdminMediaImage,
+  isDisallowedProxyHost,
   collectMediaLibraryItems,
   removeMediaLibraryItem,
   getDeliverySettings,

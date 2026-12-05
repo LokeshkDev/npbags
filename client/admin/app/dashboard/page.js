@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
+import { Modal } from '../../components/Modal';
 import { usePOSModal } from '../../lib/pos-modal-context';
 import { useAdminAuth } from '../../lib/auth';
 import {
@@ -12,7 +13,8 @@ import {
   getAdminProductAgingAlerts,
   getAdminBranches,
   updateAdminBranchProductStock,
-  pushAdminStockToMainBranch
+  pushAdminStockToMainBranch,
+  resolveAdminImageUrl
 } from '../../lib/api';
 
 export default function AdminDashboardPage() {
@@ -33,6 +35,7 @@ export default function AdminDashboardPage() {
   const [hoveredPoint, setHoveredPoint] = useState(null);
   const [soldProductsSearch, setSoldProductsSearch] = useState('');
   const [soldProductsSort, setSoldProductsSort] = useState('qty_desc'); // 'qty_desc' | 'revenue_desc' | 'name_asc'
+  const [previewProductImage, setPreviewProductImage] = useState(null);
 
   // Aging alerts state (Products in stock > 60 days)
   const [agingData, setAgingData] = useState({
@@ -1454,13 +1457,34 @@ export default function AdminDashboardPage() {
                           <td style={{ padding: '12px 16px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                               {item.image ? (
-                                <img
-                                  src={item.image}
-                                  alt={item.product_name}
-                                  loading="lazy"
-                                  decoding="async"
-                                  style={{ width: '38px', height: '38px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #e2e8f0', flexShrink: 0 }}
-                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewProductImage({
+                                    url: resolveAdminImageUrl(item.image),
+                                    name: item.product_name || `Product #${item.product_id}`,
+                                    variant: item.variant_info || '',
+                                    category: item.category_name || '',
+                                    brand: item.brand || ''
+                                  })}
+                                  title="Click to preview image"
+                                  style={{
+                                    padding: 0,
+                                    border: 'none',
+                                    background: 'transparent',
+                                    cursor: 'zoom-in',
+                                    borderRadius: '6px',
+                                    display: 'inline-flex',
+                                    flexShrink: 0
+                                  }}
+                                >
+                                  <img
+                                    src={resolveAdminImageUrl(item.image)}
+                                    alt={item.product_name}
+                                    loading="lazy"
+                                    decoding="async"
+                                    style={{ width: '38px', height: '38px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1', display: 'block' }}
+                                  />
+                                </button>
                               ) : (
                                 <div style={{ width: '38px', height: '38px', borderRadius: '6px', background: '#f1f5f9', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px', color: '#64748b', fontWeight: 800, flexShrink: 0 }}>
                                   {(item.product_name || 'P')[0]?.toUpperCase()}
@@ -1666,6 +1690,62 @@ export default function AdminDashboardPage() {
 
         </div>
       </div>
+
+      {/* Product Sales Image Preview Popup */}
+      <Modal
+        isOpen={Boolean(previewProductImage)}
+        onClose={() => setPreviewProductImage(null)}
+        title={previewProductImage?.name || 'Product Image Preview'}
+        fullScreen={false}
+        maxWidth="540px"
+      >
+        {previewProductImage && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div
+              style={{
+                width: '100%',
+                maxHeight: '62vh',
+                borderRadius: '10px',
+                overflow: 'hidden',
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              <img
+                src={previewProductImage.url}
+                alt={previewProductImage.name}
+                style={{ width: '100%', maxHeight: '62vh', objectFit: 'contain', display: 'block' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                {previewProductImage.variant && (
+                  <span style={{ fontSize: '12px', background: '#f1f5f9', color: '#334155', padding: '3px 9px', borderRadius: '6px', fontWeight: 700, border: '1px solid #cbd5e1' }}>
+                    {previewProductImage.variant}
+                  </span>
+                )}
+                {previewProductImage.category && (
+                  <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>
+                    📁 {previewProductImage.category}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="admin-btn admin-btn-outline"
+                onClick={() => setPreviewProductImage(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

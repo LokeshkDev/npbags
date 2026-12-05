@@ -9,6 +9,7 @@ import { Modal } from '../../components/Modal';
 import { ImageUploader } from '../../components/ImageUploader';
 import { CameraButton } from '../../components/CameraButton';
 import { ExistingImageButton } from '../../components/ExistingImageButton';
+import { VariantImageColorPickerModal } from '../../components/VariantImageColorPickerModal';
 import { Icon } from '../../components/Icons';
 import {
   getAdminProducts,
@@ -77,7 +78,23 @@ export default function AdminProductsPage() {
   const [editingProduct, setEditingProduct] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
   const [selectedExistingCoverUrl, setSelectedExistingCoverUrl] = useState('');
+  const [selectedFilePreviewUrl, setSelectedFilePreviewUrl] = useState('');
+  const [colorPickerVariantIdx, setColorPickerVariantIdx] = useState(null);
   const [productImages, setProductImages] = useState([]);
+
+  useEffect(() => {
+    if (!selectedFile || typeof selectedFile === 'string') {
+      setSelectedFilePreviewUrl('');
+      return undefined;
+    }
+    const objUrl = URL.createObjectURL(selectedFile);
+    setSelectedFilePreviewUrl(objUrl);
+    return () => {
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch {}
+    };
+  }, [selectedFile]);
   const [variants, setVariants] = useState([]);
   const [isUploadingVariantIndex, setIsUploadingVariantIndex] = useState(null);
   const [detectingVariantIdx, setDetectingVariantIdx] = useState(null);
@@ -3200,7 +3217,7 @@ export default function AdminProductsPage() {
                   <div
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: isSuperAdmin ? '1.1fr 1fr 75px 0.85fr 75px 85px 1.4fr auto' : '1.1fr 1fr 85px 0.9fr 85px 1.5fr auto',
+                      gridTemplateColumns: isSuperAdmin ? '1.1fr 1fr 125px 0.85fr 75px 85px 1.4fr auto' : '1.1fr 1fr 130px 0.9fr 85px 1.5fr auto',
                       gap: '10px',
                       alignItems: 'center'
                     }}
@@ -3236,14 +3253,32 @@ export default function AdminProductsPage() {
                       <label style={{ fontSize: '11px', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '3px' }}>
                         Color
                       </label>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                         <input
                           type="color"
-                          style={{ width: '32px', height: '36px', padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
+                          style={{ width: '28px', height: '32px', padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
                           value={v.color_hex || '#000000'}
                           onChange={(e) => handleVariantChange(idx, 'color_hex', e.target.value)}
                         />
                         <span style={{ fontSize: '10px', color: '#64748b', fontFamily: 'monospace' }}>{v.color_hex}</span>
+                        <button
+                          type="button"
+                          onClick={() => setColorPickerVariantIdx(idx)}
+                          title="Pick color from uploaded product/variant image"
+                          style={{
+                            padding: '3px 7px',
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            borderRadius: '5px',
+                            border: '1px solid #cbd5e1',
+                            background: '#f8fafc',
+                            color: '#0f172a',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          Pick Color
+                        </button>
                       </div>
                     </div>
 
@@ -4650,6 +4685,46 @@ export default function AdminProductsPage() {
           </div>
         </div>
       </Modal>
+      {/* Pick Variant Color from Uploaded Product Images Modal */}
+      <VariantImageColorPickerModal
+        isOpen={colorPickerVariantIdx !== null}
+        onClose={() => setColorPickerVariantIdx(null)}
+        images={(() => {
+          if (colorPickerVariantIdx === null) return [];
+          const list = [];
+          const seen = new Set();
+          const add = (url, label) => {
+            if (!url || typeof url !== 'string' || seen.has(url)) return;
+            seen.add(url);
+            list.push({ url, label });
+          };
+          const targetVar = variants[colorPickerVariantIdx];
+          if (targetVar?.image_url) add(targetVar.image_url, 'This Variant');
+          if (selectedFilePreviewUrl) add(selectedFilePreviewUrl, 'Selected Cover');
+          if (selectedExistingCoverUrl) add(selectedExistingCoverUrl, 'Selected Cover');
+          if (editingProduct?.primary_image) add(editingProduct.primary_image, 'Product Cover');
+          (productImages || []).forEach((img, gIdx) => {
+            add(img.image_url, img.is_primary ? 'Primary Image' : `Gallery #${gIdx + 1}`);
+          });
+          variants.forEach((vr, vIdx) => {
+            if (vr?.image_url) add(vr.image_url, vr.color_name ? `Variant: ${vr.color_name}` : `Variant #${vIdx + 1}`);
+          });
+          return list;
+        })()}
+        initialColor={colorPickerVariantIdx !== null ? (variants[colorPickerVariantIdx]?.color_hex || '#000000') : '#000000'}
+        initialColorName={colorPickerVariantIdx !== null ? (variants[colorPickerVariantIdx]?.color_name || '') : ''}
+        onApply={({ color_hex, color_name }) => {
+          if (colorPickerVariantIdx === null) return;
+          setVariants((prev) => prev.map((vr, i) => {
+            if (i !== colorPickerVariantIdx) return vr;
+            return {
+              ...vr,
+              color_hex: color_hex || vr.color_hex,
+              ...(color_name ? { color_name } : {})
+            };
+          }));
+        }}
+      />
     </div>
   );
 }

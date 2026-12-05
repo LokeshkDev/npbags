@@ -12,7 +12,7 @@ uploadMw.deleteUploadedFile = async (url) => {
   deletedUrls.push(url);
 };
 
-const { collectMediaLibraryItems, getUploadedMediaLibrary, removeMediaLibraryItem, deleteUploadedMediaItem } = require('../src/controllers/cmsController');
+const { collectMediaLibraryItems, getUploadedMediaLibrary, removeMediaLibraryItem, deleteUploadedMediaItem, proxyAdminMediaImage, isDisallowedProxyHost } = require('../src/controllers/cmsController');
 const { extractR2Key } = require('../src/services/r2Service');
 const { createCategory, updateCategory } = require('../src/controllers/categoryController');
 const { uploadProductGalleryImage, createProduct, updateProduct } = require('../src/controllers/productController');
@@ -312,4 +312,20 @@ test('deleteUploadedMediaItem validates input and returns 400 when missing url a
   await deleteUploadedMediaItem({ body: {}, query: {} }, res, (e) => { throw e; });
   assert.equal(res.statusCode, 400);
   assert.equal(res.body.success, false);
+});
+
+test('proxyAdminMediaImage blocks SSRF private hosts and invalid URLs', async () => {
+  assert.equal(isDisallowedProxyHost('localhost'), true);
+  assert.equal(isDisallowedProxyHost('127.0.0.1'), true);
+  assert.equal(isDisallowedProxyHost('169.254.169.254'), true);
+  assert.equal(isDisallowedProxyHost('192.168.1.10'), true);
+  assert.equal(isDisallowedProxyHost('media.npgrandshopping.com'), false);
+
+  const resMissing = createMockRes();
+  await proxyAdminMediaImage({ query: {} }, resMissing, (e) => { throw e; });
+  assert.equal(resMissing.statusCode, 400);
+
+  const resPrivate = createMockRes();
+  await proxyAdminMediaImage({ query: { url: 'http://127.0.0.1:8080/secret.png' } }, resPrivate, (e) => { throw e; });
+  assert.equal(resPrivate.statusCode, 400);
 });

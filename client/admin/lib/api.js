@@ -920,6 +920,27 @@ export function resolveAdminImageUrl(url) {
   return url;
 }
 
+/**
+ * Fetches an image URL as a same-origin blob ObjectURL via the authenticated backend proxy
+ * so HTML5 <canvas> getImageData() can sample pixels cleanly even on remote R2 buckets.
+ */
+export async function fetchAdminMediaBlobUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+
+  const token = getAdminToken();
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  const res = await fetch(`${API_BASE}/admin/media/proxy?url=${encodeURIComponent(url)}`, {
+    method: 'GET',
+    headers
+  });
+  if (!res.ok) {
+    throw new Error(`Image proxy error (${res.status})`);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
 
 
 

@@ -29,6 +29,8 @@ globalThis.fetch = async (url, opts = {}) => {
 
 const api = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/api.js');
 const label = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/barcodeLabel.js');
+const labelSettings = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/labelSettings.js');
+const colorFromImage = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/colorFromImage.js');
 
 test('api.js deduplicates in-flight GETs, caches reference data, invalidates on mutation, and passes view=summary & signal', async () => {
   store.set('npgrand_admin_token', 'tok-123');
@@ -104,4 +106,44 @@ test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidat
 
   assert.equal(api.resolveAdminImageUrl('https://cdn.example.com/a.webp'), 'https://cdn.example.com/a.webp');
   assert.equal(api.resolveAdminImageUrl('/uploads/cms/test.png'), 'http://localhost:5000/uploads/cms/test.png');
+});
+
+test('multi-copy jewellery tags default to per-tag gap pages without shrinking or blank page overflow', async () => {
+  assert.equal(labelSettings.LABEL_SETTINGS_DEFAULTS.continuous, false);
+
+  const sample = { barcode: '00041234', product_name: 'NP BAND', purchase_rate_alias: 'HB2281102', mrp: 349 };
+  const html = await label.buildStickerPrintHtml([sample], 4, { stickerType: 'jewellery_50x12' });
+
+  // Fixed single-tag page height so N copies never shrink onto 1 tag or trigger continuous scaling
+  assert.ok(html.includes('size: 50mm 12.40mm;'));
+  // Per-page wrapper height (12.00mm) stays strictly below @page height (12.40mm) to avoid blank overflow pages
+  assert.ok(html.includes('height:12.00mm;'));
+  assert.ok(html.includes('.jewel-sticker-wrapper:not(:last-child) { page-break-after:always;'));
+  assert.equal((html.match(/class="jewel-sticker-wrapper"/g) || []).length, 4);
+
+  const calib = label.buildJewelleryCalibrationHtml({ count: 5, continuous: false, pitchMm: 12.4 });
+  assert.ok(calib.includes('size: 50mm 12.40mm;'));
+  assert.ok(calib.includes('height: 12.00mm;'));
+});
+
+test('colorFromImage converts RGB, suggests color names, and extracts separated dominant colors', () => {
+  assert.equal(colorFromImage.rgbToHex(190, 32, 46), '#BE202E');
+  assert.equal(colorFromImage.suggestColorNameFromHex('#BE202E'), 'Crimson Red');
+  assert.equal(colorFromImage.suggestColorNameFromHex('#121216'), 'Black');
+
+  // 4 Crimson Red pixels + 2 Teal pixels + white background pixels (ignored)
+  const rgba = new Uint8ClampedArray([
+    190, 32, 46, 255,
+    190, 32, 46, 255,
+    190, 32, 46, 255,
+    190, 32, 46, 255,
+    18, 124, 130, 255,
+    18, 124, 130, 255,
+    255, 255, 255, 255,
+    255, 255, 255, 255
+  ]);
+  const extracted = colorFromImage.extractDominantColorsFromRgba(rgba, 4);
+  assert.equal(extracted[0], '#BE202E');
+  assert.ok(extracted.includes('#127C82'));
+  assert.ok(!extracted.includes('#FFFFFF'));
 });
