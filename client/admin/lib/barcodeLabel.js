@@ -316,20 +316,15 @@ export function renderJewellerySticker(item, options = {}) {
     ? `<span class="jewel-name">${label.productName.length > 13 ? label.productName.slice(0, 13) : label.productName}</span>`
     : '';
 
-  const index = Number.isFinite(Number(options.index)) ? Number(options.index) : 0;
-  const pitch = Number.isFinite(Number(options.pitchMm)) ? Number(options.pitchMm) : 12;
-  const continuous = Boolean(options.continuous);
   const offsetY = Number.isFinite(Number(options.offsetY)) ? Number(options.offsetY) : 0;
   const offsetX = Number.isFinite(Number(options.offsetX)) ? Number(options.offsetX) : 0;
-
-  const wrapperClass = continuous ? 'jewel-sticker-wrapper jewel-continuous' : 'jewel-sticker-wrapper';
-  const wrapperStyle = continuous
-    ? ` style="position:absolute; top:${(index * pitch + offsetY).toFixed(3)}mm; left:${offsetX.toFixed(3)}mm;"`
-    : (offsetY !== 0 || offsetX !== 0 ? ` style="transform:translate(${offsetX}mm, ${offsetY}mm);"` : '');
+  const nudgeStyle = offsetY !== 0 || offsetX !== 0
+    ? ` style="transform:translate(${offsetX}mm, ${offsetY}mm);"`
+    : '';
 
   return `
-    <div class="${wrapperClass}"${wrapperStyle}>
-      <div class="jewel-sticker">
+    <div class="jewel-sticker-wrapper">
+      <div class="jewel-sticker"${nudgeStyle}>
         <!-- LEFT FLAP: left-aligned 1D barcode graphic up to center divider -->
         <div class="jewel-flap jewel-flap-1">
           <div class="jewel-barcode-box">${svgHtml}</div>
@@ -377,18 +372,11 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   const jewelleryPageHeightMm = Number.isFinite(parsedPitch) && parsedPitch >= 12 && parsedPitch <= 30
     ? parsedPitch
     : 12.4;
-  const continuous = options.jewelContinuous !== undefined
-    ? Boolean(options.jewelContinuous)
-    : Boolean(settings.continuous);
-
-  let stickerIndex = 0;
-  let totalStickers = 0;
   const stickerCards = [];
 
   list.forEach(item => {
     const requested = parseInt(item?.copies ?? copiesPerItem, 10);
     const copies = Math.max(1, Number.isFinite(requested) ? requested : 1);
-    totalStickers += copies;
     const renderFn = (() => {
       if (isToy) return renderToySticker;
       if (isJewellery) return renderJewellerySticker;
@@ -397,28 +385,21 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     for (let c = 0; c < copies; c++) {
       const html = renderFn(item, {
         ...options,
-        continuous,
-        index: stickerIndex,
-        pitchMm: jewelleryPageHeightMm,
         offsetY,
         offsetX
       });
       stickerCards.push(html);
-      stickerIndex += 1;
     }
   });
 
   if (isJewellery) {
     const stickers = stickerCards.join('');
-    const totalContinuousHeightMm = (totalStickers * jewelleryPageHeightMm).toFixed(2);
+    // Always one @page per tag: a single tall page gets shrunk by the printer
+    // driver so that several copies land on one physical label.
     const singlePageHeightMm = jewelleryPageHeightMm.toFixed(2);
     // Keep per-page wrapper slightly shorter than @page height so Chromium sub-pixel rounding never creates blank pages between tags.
-    const wrapperHeightMm = continuous
-      ? singlePageHeightMm
-      : Math.max(11.6, Number((jewelleryPageHeightMm - 0.4).toFixed(2))).toFixed(2);
-    const stickerInnerHeightMm = continuous ? '12.00' : wrapperHeightMm;
-    const jewelleryPageSize = continuous ? `${tagWidthMm}mm ${totalContinuousHeightMm}mm` : `${tagWidthMm}mm ${singlePageHeightMm}mm`;
-    const listHeight = continuous ? `height:${totalContinuousHeightMm}mm; position:relative;` : '';
+    const wrapperHeightMm = Math.max(11.6, Number((jewelleryPageHeightMm - 0.4).toFixed(2))).toFixed(2);
+    const jewelleryPageSize = `${tagWidthMm}mm ${singlePageHeightMm}mm`;
 
     return `
 <!DOCTYPE html>
@@ -445,7 +426,7 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     print-color-adjust:exact !important;
     font-weight:700;
   }
-  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; ${listHeight} }
+  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; }
   .jewel-sticker-wrapper {
     display:block;
     width:${tagWidthMm}mm;
@@ -454,16 +435,16 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     overflow:hidden;
     background:#ffffff;
     margin:0; padding:0;
-    ${continuous ? '' : 'page-break-before:auto; page-break-inside:avoid; break-inside:avoid;'}
+    page-break-before:auto; page-break-inside:avoid; break-inside:avoid;
   }
-  ${continuous ? '' : `.jewel-sticker-wrapper:not(:last-child) { page-break-after:always; break-after:page; }`}
+  .jewel-sticker-wrapper:not(:last-child) { page-break-after:always; break-after:page; }
   .jewel-sticker-wrapper:last-child {
     page-break-after:auto;
     break-after:auto;
   }
   .jewel-sticker {
     display:flex; flex-direction:row; align-items:stretch;
-    width:${tagWidthMm}mm; height:${stickerInnerHeightMm}mm; overflow:hidden; margin:0; padding:0;
+    width:${tagWidthMm}mm; height:${wrapperHeightMm}mm; overflow:hidden; margin:0; padding:0;
   }
   .jewel-flap-1 {
     flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:100%;
@@ -491,7 +472,7 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
 </style>
 </head>
 <body>
-<div class="${continuous ? 'jewel-sticker-list' : 'jewel-sticker-list jewel-paged-list' }">${stickers}</div>
+<div class="jewel-sticker-list">${stickers}</div>
 </body>
 </html>
 `;
@@ -724,12 +705,9 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
 }
 
 function renderCalibrationSticker(index, options = {}) {
-  const continuous = Boolean(options.continuous);
   const pitch = Number.isFinite(Number(options.pitchMm)) ? Number(options.pitchMm) : 12;
   const tagWidthMm = Number(options.tagWidthMm) || 50;
   const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
-  const wrapperClass = continuous ? 'jewel-sticker-wrapper jewel-continuous' : 'jewel-sticker-wrapper';
-  const wrapperStyle = continuous ? ` style="top:${(index * pitch).toFixed(3)}mm;"` : '';
   const num = index + 1;
 
   // Horizontal ruler every 10mm across active printable body width
@@ -744,7 +722,7 @@ function renderCalibrationSticker(index, options = {}) {
   }
 
   return `
-    <div class="${wrapperClass}"${wrapperStyle}>
+    <div class="jewel-sticker-wrapper">
       <div class="calib-sticker">
         <div class="calib-frame"></div>
         <div class="calib-xruler">${xTicks}</div>
@@ -769,23 +747,18 @@ export function buildJewelleryCalibrationHtml(options = {}) {
   const rawOffsetY = options.offsetY !== undefined ? options.offsetY : settings.offsetY;
   const offsetX = Number.isFinite(Number(rawOffsetX)) ? Math.max(-20, Math.min(20, Number(rawOffsetX))) : 0;
   const offsetY = Number.isFinite(Number(rawOffsetY)) ? Math.max(-6, Math.min(6, Number(rawOffsetY))) : 0;
-  const continuous = options.continuous !== undefined ? Boolean(options.continuous) : Boolean(settings.continuous);
   const rawWidth = options.tagWidthMm !== undefined ? Number(options.tagWidthMm) : Number(settings.tagWidthMm);
   const tagWidthMm = [48, 50, 52, 80].includes(rawWidth) ? rawWidth : 50;
   const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
   const centerMm = Number((activeBodyWidthMm / 2).toFixed(2));
 
   const stickers = Array.from({ length: count })
-    .map((_, index) => renderCalibrationSticker(index, { continuous, pitchMm: pitch, tagWidthMm }))
+    .map((_, index) => renderCalibrationSticker(index, { pitchMm: pitch, tagWidthMm }))
     .join('');
 
   const singlePitchHeight = pitch.toFixed(2);
-  const calibWrapperHeight = continuous
-    ? singlePitchHeight
-    : Math.max(11.6, Number((pitch - 0.4).toFixed(2))).toFixed(2);
-  const pageSize = continuous ? `${tagWidthMm}mm ${(count * pitch).toFixed(2)}mm` : `${tagWidthMm}mm ${singlePitchHeight}mm`;
-  const listClass = `jewel-sticker-list${continuous ? ' jewel-continuous-list' : ''}`;
-  const listHeight = continuous ? `height:${(count * pitch).toFixed(2)}mm;` : '';
+  const calibWrapperHeight = Math.max(11.6, Number((pitch - 0.4).toFixed(2))).toFixed(2);
+  const pageSize = `${tagWidthMm}mm ${singlePitchHeight}mm`;
 
   return `
 <!DOCTYPE html>
@@ -810,8 +783,7 @@ export function buildJewelleryCalibrationHtml(options = {}) {
     font-family: Arial, Helvetica, sans-serif;
     background: #ffffff;
   }
-  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; ${listHeight} }
-  .jewel-sticker-list.jewel-continuous-list { position: relative; }
+  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; }
   .jewel-sticker-wrapper {
     display: block;
     width: ${tagWidthMm}mm;
@@ -823,22 +795,9 @@ export function buildJewelleryCalibrationHtml(options = {}) {
     background: #ffffff;
   }
   /* Hard break per tag so browser rounding can never accumulate into drift. */
-  .jewel-sticker-wrapper:not(.jewel-continuous):not(:last-child) {
+  .jewel-sticker-wrapper:not(:last-child) {
     page-break-after: always;
     break-after: page;
-  }
-  .jewel-sticker-wrapper:not(.jewel-continuous):last-child {
-    page-break-after: auto;
-    break-after: auto;
-  }
-  .jewel-sticker-wrapper.jewel-continuous {
-    position: absolute;
-    left: 0;
-    right: 0;
-    page-break-inside: auto;
-    break-inside: auto;
-    page-break-after: auto;
-    break-after: auto;
   }
   .calib-sticker {
     position: relative;
@@ -920,7 +879,7 @@ export function buildJewelleryCalibrationHtml(options = {}) {
 </style>
 </head>
 <body>
-  <div class="${listClass}">${stickers}</div>
+  <div class="jewel-sticker-list">${stickers}</div>
 </body>
 </html>
   `;

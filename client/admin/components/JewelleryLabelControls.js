@@ -42,7 +42,7 @@ function StepButton({ active, onClick, children }) {
 /**
  * Shared 50×12mm jewellery tag calibration panel.
  * Used by Barcodes, Products and Vendors so every print entry point shares
- * the same pitch / offset / continuous-strip settings.
+ * the same pitch / offset settings.
  */
 export function JewelleryLabelControls({ style, showCalibration = true }) {
   const [settings, updateSettings] = useLabelSettings();
@@ -202,15 +202,6 @@ export function JewelleryLabelControls({ style, showCalibration = true }) {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '8px', flexWrap: 'wrap' }}>
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', fontWeight: 800, cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={settings.continuous}
-            onChange={(e) => updateSettings({ continuous: e.target.checked })}
-            style={{ width: '14px', height: '14px' }}
-          />
-          Continuous strip mode (leave OFF for gap-sensor rolls so multiple copies align cleanly)
-        </label>
         {showCalibration && (
           <button
             type="button"

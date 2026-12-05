@@ -112,8 +112,6 @@ test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidat
 });
 
 test('multi-copy jewellery tags default to per-tag gap pages without shrinking or blank page overflow', async () => {
-  assert.equal(labelSettings.LABEL_SETTINGS_DEFAULTS.continuous, false);
-
   const sample = { barcode: '00041234', product_name: 'NP BAND', purchase_rate_alias: 'HB2281102', mrp: 349 };
   const html = await label.buildStickerPrintHtml([sample], 4, { stickerType: 'jewellery_50x12' });
 
@@ -127,6 +125,18 @@ test('multi-copy jewellery tags default to per-tag gap pages without shrinking o
   const calib = label.buildJewelleryCalibrationHtml({ count: 5, continuous: false, pitchMm: 12.4 });
   assert.ok(calib.includes('size: 50mm 12.40mm;'));
   assert.ok(calib.includes('height: 12.00mm;'));
+});
+
+test('jewellery copies never merge onto one tall page, even if continuous mode is requested', async () => {
+  const sample = { barcode: '00041234', product_name: 'NP BAND', mrp: 349 };
+  const html = await label.buildStickerPrintHtml([sample], 3, { stickerType: 'jewellery_50x12', jewelContinuous: true });
+  const calib = label.buildJewelleryCalibrationHtml({ count: 3, continuous: true, pitchMm: 12.4 });
+
+  for (const out of [html, calib]) {
+    assert.ok(out.includes('size: 50mm 12.40mm'));
+    assert.ok(!out.includes('37.20mm'));
+    assert.ok(!out.includes('position:absolute; top:'));
+  }
 });
 
 test('colorFromImage converts RGB, suggests color names, and extracts separated dominant colors', () => {
