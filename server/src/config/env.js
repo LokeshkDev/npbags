@@ -24,7 +24,8 @@ module.exports = {
   },
   razorpay: {
     keyId: process.env.RAZORPAY_KEY_ID || '',
-    keySecret: process.env.RAZORPAY_KEY_SECRET || ''
+    keySecret: process.env.RAZORPAY_KEY_SECRET || '',
+    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || ''
   },
   baseUrl: process.env.BASE_URL || 'http://localhost:5000'
 };

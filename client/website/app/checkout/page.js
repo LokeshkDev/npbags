@@ -370,8 +370,10 @@ export default function CheckoutPage() {
           }
         });
 
-        razorpayCheckout.on('payment.failed', () => {
-          setOrderError('Payment failed. Please try again with another payment method.');
+        razorpayCheckout.on('payment.failed', (failureRes) => {
+          const reason = failureRes?.error?.description || 'Payment failed. Please try again with another payment method.';
+          setOrderError(reason);
+          setIsSubmitting(false);
         });
 
         try {

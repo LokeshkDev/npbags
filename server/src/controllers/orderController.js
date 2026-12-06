@@ -469,6 +469,17 @@ async function verifyRazorpayPayment(req, res, next) {
       return sendError(res, 'Razorpay payment was not successful.', 400);
     }
 
+    if (razorpayPayment.status === 'authorized') {
+      const capturedPayment = await client.payments.capture(
+        razorpay_payment_id,
+        expectedAmount,
+        razorpayPayment.currency || razorpayOrder.currency || 'INR'
+      );
+      if (!capturedPayment || capturedPayment.status !== 'captured') {
+        return sendError(res, 'Razorpay payment authorization could not be captured.', 400);
+      }
+    }
+
     const updateResult = await query(
       `UPDATE orders
        SET payment_status = 'paid',
@@ -535,6 +546,90 @@ async function cancelRazorpayPayment(req, res, next) {
       payment_status: 'failed',
       order_status: 'cancelled'
     }, 'Online payment cancelled');
+  } catch (error) {
+    next(error);
+  }
+}
+
+function isValidRazorpayWebhookSignature(rawBody, signature, webhookSecret = env.razorpay.webhookSecret) {
+  if (!webhookSecret || !signature) return false;
+  const payload = Buffer.isBuffer(rawBody)
+    ? rawBody
+    : Buffer.from(typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody || {}), 'utf8');
+  const expected = crypto
+    .createHmac('sha256', String(webhookSecret))
+    .update(payload)
+    .digest('hex');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(String(signature).trim(), 'utf8');
+  return expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+async function handleRazorpayWebhook(req, res, next) {
+  try {
+    const webhookSecret = env.razorpay.webhookSecret;
+    if (!webhookSecret) {
+      return sendError(res, 'Razorpay webhook secret is not configured.', 503);
+    }
+
+    const signature = req.headers['x-razorpay-signature'];
+    const rawPayload = req.rawBody || JSON.stringify(req.body || {});
+    if (!isValidRazorpayWebhookSignature(rawPayload, signature, webhookSecret)) {
+      return sendError(res, 'Invalid Razorpay webhook signature.', 400);
+    }
+
+    const event = String(req.body?.event || '');
+    const paymentEntity = req.body?.payload?.payment?.entity || null;
+    const orderEntity = req.body?.payload?.order?.entity || null;
+
+    if (event !== 'payment.captured' && event !== 'order.paid') {
+      return sendSuccess(res, { event, ignored: true }, 'Webhook acknowledged');
+    }
+
+    const orderNumber = paymentEntity?.notes?.order_number || orderEntity?.receipt || orderEntity?.notes?.order_number;
+    const razorpayPaymentId = paymentEntity?.id || '';
+    const paidAmount = Number(paymentEntity?.amount || orderEntity?.amount_paid || 0);
+
+    if (!orderNumber) {
+      return sendSuccess(res, { event, skipped: 'Missing order_number' }, 'Webhook acknowledged');
+    }
+
+    const orders = await query(`SELECT * FROM orders WHERE order_number = ? LIMIT 1`, [orderNumber]);
+    if (orders.length === 0) {
+      return sendSuccess(res, { event, skipped: 'Order not found' }, 'Webhook acknowledged');
+    }
+
+    const order = orders[0];
+    if (String(order.payment_method || '').toLowerCase() !== 'razorpay') {
+      return sendSuccess(res, { event, skipped: 'Not a Razorpay order' }, 'Webhook acknowledged');
+    }
+
+    if (order.payment_status === 'paid') {
+      return sendSuccess(res, { order_number: order.order_number, status: 'already_paid' }, 'Already marked paid');
+    }
+
+    const expectedAmount = Math.round(Number(order.total_amount) * 100);
+    if (!Number.isFinite(paidAmount) || paidAmount !== expectedAmount) {
+      return sendError(res, 'Razorpay webhook amount mismatch.', 400);
+    }
+
+    const result = await query(
+      `UPDATE orders
+       SET payment_status = 'paid',
+           order_status = 'paid',
+           notes = CONCAT(COALESCE(notes, ''), ?)
+       WHERE id = ? AND payment_status <> 'paid' AND order_status <> 'cancelled'`,
+      [`\nRazorpay Webhook Payment ID: ${razorpayPaymentId || 'captured'}`, order.id]
+    );
+
+    return sendSuccess(
+      res,
+      {
+        order_number: order.order_number,
+        updated: result.affectedRows > 0
+      },
+      'Webhook processed'
+    );
   } catch (error) {
     next(error);
   }
@@ -1305,6 +1400,8 @@ module.exports = {
   createRazorpayPayment,
   verifyRazorpayPayment,
   cancelRazorpayPayment,
+  handleRazorpayWebhook,
+  isValidRazorpayWebhookSignature,
   getOrderDetails,
   getMyOrders,
   validateCoupon,

@@ -127,7 +127,14 @@ app.use(helmet({
 app.use(compression());
 app.use(morgan(env.nodeEnv === 'development' ? 'dev' : 'combined'));
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+  limit: '10mb',
+  verify: (req, _res, buf) => {
+    if (req.originalUrl && req.originalUrl.startsWith('/api/orders/razorpay/webhook')) {
+      req.rawBody = buf;
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Anti-caching headers for API responses to prevent empty 304 payloads
