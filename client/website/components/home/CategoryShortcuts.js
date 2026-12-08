@@ -162,8 +162,10 @@ export function CategoryShortcuts({ data }) {
                   <img
                     src={cat.image}
                     alt={cat.name}
+                    width={104}
+                    height={104}
                     className="category-card__img"
-                    loading="lazy"
+                    decoding="async"
                   />
                 </div>
                 <span className="category-card__name">{cat.name}</span>

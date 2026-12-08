@@ -7,23 +7,27 @@ const { sendSuccess, sendError } = require('../utils/response');
  */
 async function getAllBrands(req, res, next) {
   try {
-    const brands = await query(`
-      SELECT id, name, logo_url, sort_order, is_active
-      FROM brands
-      WHERE is_active = 1
-      ORDER BY sort_order ASC, name ASC
-    `);
+    const [brands, countRows] = await Promise.all([
+      query(`
+        SELECT id, name, logo_url, sort_order, is_active
+        FROM brands
+        WHERE is_active = 1
+        ORDER BY sort_order ASC, name ASC
+      `),
+      query(`
+        SELECT LOWER(TRIM(brand)) AS bkey, COUNT(*) AS cnt
+        FROM products
+        WHERE is_active = 1 AND brand IS NOT NULL AND TRIM(brand) != ''
+        GROUP BY LOWER(TRIM(brand))
+      `).catch((countErr) => {
+        console.warn('Could not fetch brand product counts:', countErr.message);
+        return [];
+      })
+    ]);
 
-    // Safely tally product counts in memory without collation mismatch or join locks
-    let productCounts = {};
-    try {
-      const pRows = await query(`SELECT brand FROM products WHERE brand IS NOT NULL AND TRIM(brand) != ''`);
-      (pRows || []).forEach(p => {
-        const bKey = String(p.brand || '').trim().toLowerCase();
-        if (bKey) productCounts[bKey] = (productCounts[bKey] || 0) + 1;
-      });
-    } catch (countErr) {
-      console.warn('Could not fetch brand product counts:', countErr.message);
+    const productCounts = Object.create(null);
+    for (const row of countRows || []) {
+      if (row.bkey) productCounts[row.bkey] = Number(row.cnt) || 0;
     }
 
     const result = (brands || []).map(b => ({

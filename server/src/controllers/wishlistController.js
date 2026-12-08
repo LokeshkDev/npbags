@@ -12,12 +12,22 @@ async function getWishlist(req, res, next) {
       [req.user.id]
     );
 
-    for (const item of items) {
-      const imgs = await query(
-        `SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC LIMIT 1`,
-        [item.id]
+    if (items.length > 0) {
+      const prodIds = Array.from(new Set(items.map((it) => it.id).filter(Boolean)));
+      const ph = prodIds.map(() => '?').join(',');
+      const imgRows = await query(
+        `SELECT product_id, image_url FROM product_images WHERE product_id IN (${ph}) ORDER BY is_primary DESC, display_order ASC, id ASC`,
+        prodIds
       );
-      item.primary_image = imgs.length > 0 ? imgs[0].image_url : null;
+      const imgMap = new Map();
+      for (const row of imgRows) {
+        if (!imgMap.has(row.product_id) && row.image_url) {
+          imgMap.set(row.product_id, row.image_url);
+        }
+      }
+      for (const item of items) {
+        item.primary_image = imgMap.get(item.id) || null;
+      }
     }
 
     return sendSuccess(res, items);

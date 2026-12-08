@@ -1,13 +1,18 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '../../../components/Sidebar';
 import { Topbar } from '../../../components/Topbar';
 import { Icon } from '../../../components/Icons';
-import { CameraCaptureModal } from '../../../components/CameraCaptureModal';
 import { ExistingImageButton } from '../../../components/ExistingImageButton';
 import { compressImageFile } from '../../../lib/imageCapture';
 import { getAdminCMSSections, updateAdminCMSSection, uploadCMSMedia, reorderAdminCMSSections, getAdminCategories } from '../../../lib/api';
+
+const CameraCaptureModal = dynamic(
+  () => import('../../../components/CameraCaptureModal').then((m) => m.CameraCaptureModal),
+  { ssr: false }
+);
 
 // Reusable Image Upload & Dimension Component
 function CMSImageUploader({ label, value, onChange, recommendedDimension }) {
@@ -151,11 +156,13 @@ function CMSImageUploader({ label, value, onChange, recommendedDimension }) {
         </div>
       </div>
 
-      <CameraCaptureModal
-        isOpen={cameraOpen}
-        onClose={() => setCameraOpen(false)}
-        onCapture={(file) => uploadFile(file)}
-      />
+      {cameraOpen && (
+        <CameraCaptureModal
+          isOpen={cameraOpen}
+          onClose={() => setCameraOpen(false)}
+          onCapture={(file) => uploadFile(file)}
+        />
+      )}
     </div>
   );
 }

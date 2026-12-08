@@ -1,14 +1,20 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { lookupBarcode, getAdminProducts, getProductBarcodes, generateProductBarcodes, getAdminAllBarcodes } from '../../lib/api';
 import { printBarcodeLabels, getLabelDetails, getCleanBarcodeSVG } from '../../lib/barcodeLabel';
-import { JewelleryLabelControls } from '../../components/JewelleryLabelControls';
 import useScannerInput from '../../hooks/useScannerInput';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { extractScanCode } from '../../lib/scanCodeUtils';
+
+const JewelleryLabelControls = dynamic(
+  () => import('../../components/JewelleryLabelControls').then((m) => m.JewelleryLabelControls),
+  { ssr: false }
+);
 
 export default function AdminBarcodesPage() {
   const [searchInput, setSearchInput] = useState('');
@@ -43,6 +49,8 @@ export default function AdminBarcodesPage() {
   const [customPrintFormat, setCustomPrintFormat] = useState('normal_35x25');
 
   const searchInputRef = useRef(null);
+  const barcodesPagination = usePagination(allGeneratedBarcodes, 20);
+  const paginatedBarcodes = barcodesPagination.paginatedItems;
 
   // Load products list for dropdown
   useEffect(() => {
@@ -786,7 +794,7 @@ export default function AdminBarcodesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {allGeneratedBarcodes.map((b, idx) => {
+                    {paginatedBarcodes.map((b, idx) => {
                       const label = getLabelDetails(b);
                       const isSelected = selectedBarcodeIds.has(b.id);
                       return (
@@ -913,6 +921,16 @@ export default function AdminBarcodesPage() {
                   </tbody>
                 </table>
               </div>
+            )}
+            {!loadingAllBarcodes && allGeneratedBarcodes.length > 0 && (
+              <PaginationBar
+                page={barcodesPagination.page}
+                totalItems={barcodesPagination.totalItems}
+                pageSize={barcodesPagination.pageSize}
+                onPageChange={barcodesPagination.setPage}
+                onPageSizeChange={barcodesPagination.setPageSize}
+                itemLabel="barcodes"
+              />
             )}
           </div>
         </div>

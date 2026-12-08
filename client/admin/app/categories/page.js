@@ -8,6 +8,7 @@ import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { ImageUploader } from '../../components/ImageUploader';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { getAdminCategories, createAdminCategory, updateAdminCategory, deleteAdminCategory } from '../../lib/api';
 
 export default function AdminCategoriesPage() {
@@ -321,6 +322,9 @@ export default function AdminCategoriesPage() {
     return (a.display_order ?? 0) - (b.display_order ?? 0);
   });
 
+  const categoriesPagination = usePagination(filteredMainCategories, 10);
+  const paginatedMainCategories = categoriesPagination.paginatedItems;
+
   const hasCategoryFilters = Boolean(
     categorySearch.trim() ||
     genderFilter !== 'all' ||
@@ -345,9 +349,6 @@ export default function AdminCategoriesPage() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '16px' }}>
             <div>
               <h1 style={{ fontSize: '24px', fontWeight: 700, color: 'var(--ink)' }}>Product Categories &amp; Taxonomy</h1>
-              <p style={{ color: 'var(--muted)', fontSize: '13px', marginTop: '4px' }}>
-                Organize main categories, subcategories, and departments (Women, Men, Kids) for storefront navigation and dedicated department hubs.
-              </p>
             </div>
             <div style={{ display: 'flex', gap: '10px' }}>
               <Link
@@ -531,7 +532,7 @@ export default function AdminCategoriesPage() {
                 <p style={{ margin: 0 }}>No categories found matching your search or department filter.</p>
               </div>
             ) : (
-              filteredMainCategories.map(mainCat => {
+              paginatedMainCategories.map(mainCat => {
                 const descendants = flattenDescendants(mainCat.id);
                 const isExpanded = expandedIds.has(mainCat.id);
 
@@ -810,6 +811,18 @@ export default function AdminCategoriesPage() {
                   </div>
                 );
               })
+            )}
+            {filteredMainCategories.length > 0 && (
+              <div style={{ background: '#fff', borderRadius: '10px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+                <PaginationBar
+                  page={categoriesPagination.page}
+                  totalItems={categoriesPagination.totalItems}
+                  pageSize={categoriesPagination.pageSize}
+                  onPageChange={categoriesPagination.setPage}
+                  onPageSizeChange={categoriesPagination.setPageSize}
+                  itemLabel="categories"
+                />
+              </div>
             )}
           </div>
 

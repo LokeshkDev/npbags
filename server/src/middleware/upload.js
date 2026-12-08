@@ -50,18 +50,31 @@ const upload = multer({
 
 let sharp = null;
 try {
-  sharp = require('../../../client/website/node_modules/sharp');
+  sharp = require('sharp');
 } catch (e) {
   try {
-    sharp = require('sharp');
+    sharp = require('../../../client/website/node_modules/sharp');
   } catch (err) {
     sharp = null;
   }
 }
 
+async function optimizeRasterImageBuffer(inputBuffer, mimeType, folder) {
+  if (!sharp || !inputBuffer || !['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+    return null;
+  }
+  let pipeline = sharp(inputBuffer);
+  const meta = await pipeline.metadata();
+  const maxDim = (folder === 'banners' || folder === 'cms') ? 1800 : 1200;
+  if (meta.width && meta.width > maxDim) {
+    pipeline = pipeline.resize({ width: maxDim, withoutEnlargement: true });
+  }
+  return await pipeline.webp({ quality: 82 }).toBuffer();
+}
+
 /**
- * Helper to process an uploaded file: uploads to Cloudflare R2 if configured,
- * or returns local /uploads path if using disk fallback.
+ * Helper to process an uploaded file: uploads optimized WebP to Cloudflare R2 if configured,
+ * or optimizes & stores local /uploads path if using disk fallback.
  * @param {Object} file - Express multer file object
  * @param {string} folder - 'products', 'banners', 'cms', 'blogs'
  * @returns {Promise<string>} Target public URL or path
@@ -74,21 +87,15 @@ async function processUploadedFile(file, folder = 'products') {
     let mimeType = file.mimetype;
     let ext = path.extname(file.originalname).toLowerCase();
 
-    // Automatically optimize images down from MB to KB without losing resolution
-    if (sharp && ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
-      try {
-        let pipeline = sharp(file.buffer);
-        const meta = await pipeline.metadata();
-        const maxDim = (folder === 'banners' || folder === 'cms') ? 1800 : 1200;
-        if (meta.width && meta.width > maxDim) {
-          pipeline = pipeline.resize({ width: maxDim, withoutEnlargement: true });
-        }
-        uploadBuf = await pipeline.webp({ quality: 82 }).toBuffer();
+    try {
+      const optimized = await optimizeRasterImageBuffer(file.buffer, file.mimetype, folder);
+      if (optimized) {
+        uploadBuf = optimized;
         mimeType = 'image/webp';
         ext = '.webp';
-      } catch (err) {
-        console.warn('[Upload] Image optimization skipped:', err.message);
       }
+    } catch (err) {
+      console.warn('[Upload] Image optimization skipped:', err.message);
     }
 
     const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
@@ -96,8 +103,27 @@ async function processUploadedFile(file, folder = 'products') {
     return await uploadToR2(uploadBuf, key, mimeType);
   }
 
-  // Fallback to local disk
+  // Fallback to local disk (also convert to compressed WebP when sharp is available)
   if (file.filename) {
+    const srcPath = file.path || path.resolve(__dirname, `../../uploads/${folder}/${file.filename}`);
+    if (sharp && fs.existsSync(srcPath) && ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      try {
+        const rawBuf = await fs.promises.readFile(srcPath);
+        const optimized = await optimizeRasterImageBuffer(rawBuf, file.mimetype, folder);
+        if (optimized) {
+          const base = file.filename.replace(/\.[^.]+$/, '');
+          const webpName = `${base}.webp`;
+          const webpPath = path.resolve(path.dirname(srcPath), webpName);
+          await fs.promises.writeFile(webpPath, optimized);
+          if (webpPath !== srcPath) {
+            await fs.promises.unlink(srcPath).catch(() => {});
+          }
+          return `/uploads/${folder}/${webpName}`;
+        }
+      } catch (err) {
+        console.warn('[Upload] Local disk optimization skipped:', err.message);
+      }
+    }
     return `/uploads/${folder}/${file.filename}`;
   }
 

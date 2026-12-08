@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import '../../styles/shop.css';
 import { useWishlist } from '../../lib/wishlist-context';
 import { useCart } from '../../lib/cart-context';
 import { Icon } from '../../components/common/Icons';

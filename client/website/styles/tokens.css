@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,400..800;1,400..800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-
 @font-face {
   font-family: 'Anybody Thin';
   src: local('Anybody Thin'), local('Anybody-Thin-SemiBold'), local('Anybody Thin SemiBold'), local('Anybody-Thin'), local('Anybody');
@@ -16,14 +14,14 @@
 
 :root {
   /* Font Families */
-  --font-cooper: 'Cooper BT', 'Fraunces', 'Cooper Black', serif;
-  --font-audit: 'Audit Sans', 'Outfit', 'Plus Jakarta Sans', 'Inter', sans-serif;
+  --font-cooper: 'Cooper BT', var(--font-fraunces, 'Fraunces'), 'Cooper Black', serif;
+  --font-audit: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-jakarta, 'Plus Jakarta Sans'), var(--font-inter, 'Inter'), sans-serif;
   --font-serif: var(--font-cooper);
   --font-sans: var(--font-audit);
-  --font-playfair: 'Cooper BT', 'Fraunces', 'Playfair Display', Georgia, serif;
-  --font-jakarta: 'Audit Sans', 'Outfit', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-inter: 'Audit Sans', 'Outfit', 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-dm-sans: 'Inter', sans-serif;
+  --font-playfair-stack: 'Cooper BT', var(--font-fraunces, 'Fraunces'), var(--font-playfair, 'Playfair Display'), Georgia, serif;
+  --font-jakarta-stack: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-jakarta, 'Plus Jakarta Sans'), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-inter-stack: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-inter, 'Inter'), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-dm-sans: var(--font-inter, 'Inter'), sans-serif;
   --font-anybody: 'Anybody', sans-serif;
 
   /* NP Grand Brand Palette */
@@ -56,8 +54,8 @@
   --surface: var(--np-white);
   --surface-soft: var(--np-cream);
   --line: var(--np-border);
-  --font-body: var(--font-jakarta), var(--font-inter), -apple-system, Arial, sans-serif;
-  --font-heading: var(--font-playfair), Georgia, serif;
+  --font-body: var(--font-jakarta-stack), var(--font-inter-stack), -apple-system, Arial, sans-serif;
+  --font-heading: var(--font-playfair-stack), Georgia, serif;
   --container: 1440px;
   --button-radius: 999px;
   --card-radius: 16px;

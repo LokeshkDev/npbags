@@ -4,12 +4,15 @@ import React, { useState, useEffect } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { getAdminMessages, getAdminSubscribers } from '../../lib/api';
 
 export default function AdminMessagesPage() {
   const [messages, setMessages] = useState([]);
   const [subscribers, setSubscribers] = useState([]);
   const [activeTab, setActiveTab] = useState('inquiries');
+  const subscribersPagination = usePagination(subscribers, 10);
+  const paginatedSubscribers = subscribersPagination.paginatedItems;
 
   useEffect(() => {
     getAdminMessages()
@@ -151,7 +154,7 @@ export default function AdminMessagesPage() {
                       </td>
                     </tr>
                   ) : (
-                    subscribers.map(sub => (
+                    paginatedSubscribers.map(sub => (
                       <tr key={sub.id}>
                         <td style={{ fontWeight: 600, color: 'var(--ink)' }}>{sub.email}</td>
                         <td style={{ color: 'var(--muted)', fontSize: '12px' }}>
@@ -165,6 +168,14 @@ export default function AdminMessagesPage() {
                   )}
                 </tbody>
               </table>
+              <PaginationBar
+                page={subscribersPagination.page}
+                totalItems={subscribersPagination.totalItems}
+                pageSize={subscribersPagination.pageSize}
+                onPageChange={subscribersPagination.setPage}
+                onPageSizeChange={subscribersPagination.setPageSize}
+                itemLabel="subscribers"
+              />
             </div>
           )}
         </div>

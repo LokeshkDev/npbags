@@ -110,7 +110,7 @@ async function collectMediaLibraryItems({ folder = 'all', category = 'all', sear
     Promise.resolve().then(() => listLocal()).catch(() => []),
     Promise.allSettled([
       runQuery(
-        `SELECT pi.image_url AS url, pi.created_at,
+        `SELECT pi.image_url AS url,
                 p.id AS product_id, p.name AS product_name,
                 c.id AS category_id, c.name AS category_name,
                 parent.name AS parent_category_name
@@ -403,9 +403,11 @@ async function reorderCMSSections(req, res, next) {
       return sendError(res, 'Order must be an array of section keys.', 400);
     }
 
-    for (let i = 0; i < order.length; i++) {
-      await query(`UPDATE cms_sections SET display_order = ? WHERE section_key = ?`, [i, order[i]]);
-    }
+    await Promise.all(
+      order.map((sectionKey, idx) =>
+        query(`UPDATE cms_sections SET display_order = ? WHERE section_key = ?`, [idx, sectionKey])
+      )
+    );
 
     return sendSuccess(res, { order }, 'Homepage sections placement updated successfully');
   } catch (error) {

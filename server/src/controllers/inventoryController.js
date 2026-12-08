@@ -11,41 +11,49 @@ async function getInventoryTransactions(req, res, next) {
   try {
     const { product_id, type, page = 1, limit = 50 } = req.query;
 
-    let sql = `
-      SELECT it.*, p.name AS product_name, p.slug AS product_slug
+    const baseWhere = `
       FROM inventory_transactions it
       LEFT JOIN products p ON it.product_id = p.id
       WHERE 1=1
     `;
+    let filterSql = '';
     const params = [];
 
     if (product_id) {
-      sql += ` AND it.product_id = ?`;
+      filterSql += ` AND it.product_id = ?`;
       params.push(product_id);
     }
 
     if (type) {
-      sql += ` AND it.type = ?`;
+      filterSql += ` AND it.type = ?`;
       params.push(type);
     }
 
-    const countSql = `SELECT COUNT(*) AS total FROM (${sql}) AS sub`;
-    const totalResult = await query(countSql, params);
+    const parsedPage = Math.max(parseInt(page, 10) || 1, 1);
+    const parsedLimit = Math.max(parseInt(limit, 10) || 50, 1);
+    const offset = (parsedPage - 1) * parsedLimit;
+
+    const countSql = `SELECT COUNT(*) AS total ${baseWhere} ${filterSql}`;
+    const dataSql = `
+      SELECT it.*, p.name AS product_name, p.slug AS product_slug
+      ${baseWhere}
+      ${filterSql}
+      ORDER BY it.created_at DESC, it.id DESC LIMIT ? OFFSET ?
+    `;
+
+    const [totalResult, rows] = await Promise.all([
+      query(countSql, params),
+      query(dataSql, [...params, parsedLimit, offset])
+    ]);
     const total = totalResult[0]?.total || 0;
-
-    sql += ` ORDER BY it.created_at DESC, it.id DESC LIMIT ? OFFSET ?`;
-    const offset = (parseInt(page, 10) - 1) * parseInt(limit, 10);
-    params.push(parseInt(limit, 10), offset);
-
-    const rows = await query(sql, params);
 
     return sendSuccess(res, {
       transactions: rows,
       pagination: {
         total,
-        page: parseInt(page, 10),
-        limit: parseInt(limit, 10),
-        pages: Math.ceil(total / parseInt(limit, 10))
+        page: parsedPage,
+        limit: parsedLimit,
+        pages: Math.ceil(total / parsedLimit)
       }
     });
   } catch (error) {

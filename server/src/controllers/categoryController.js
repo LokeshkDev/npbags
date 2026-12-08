@@ -115,7 +115,7 @@ async function updateCategory(req, res, next) {
       hasNewImage = true;
       const old = await query(`SELECT image FROM categories WHERE id = ?`, [id]);
       if (old.length > 0 && old[0].image) {
-        deleteUploadedFile(old[0].image);
+        await deleteUploadedFile(old[0].image);
       }
     } else if (req.body.image && typeof req.body.image === 'string' && req.body.image.trim()) {
       image = req.body.image.trim();
@@ -227,7 +227,7 @@ async function deleteCategory(req, res, next) {
     const { id } = req.params;
     const old = await query(`SELECT image FROM categories WHERE id = ?`, [id]);
     if (old.length > 0 && old[0].image) {
-      deleteUploadedFile(old[0].image);
+      await deleteUploadedFile(old[0].image);
     }
 
     // Children will have parent_id set to NULL automatically by foreign key ON DELETE SET NULL

@@ -5,6 +5,7 @@ import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { usePOSModal } from '../../lib/pos-modal-context';
 import { getAdminOrders, getAdminStoreSettings } from '../../lib/api';
 
@@ -14,6 +15,8 @@ export default function POSBillingPage() {
   const [storeSettings, setStoreSettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedBill, setSelectedBill] = useState(null);
+  const billsPagination = usePagination(walkinBills, 10);
+  const paginatedWalkinBills = billsPagination.paginatedItems;
 
   // Auto-launch full-screen POS register once on page visit
   const hasAutoOpenedRef = React.useRef(false);
@@ -794,7 +797,7 @@ export default function POSBillingPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {walkinBills.map((b, idx) => (
+                    {paginatedWalkinBills.map((b, idx) => (
                       <tr
                         key={b.id || idx}
                         style={{
@@ -924,6 +927,16 @@ export default function POSBillingPage() {
                   </tbody>
                 </table>
               </div>
+            )}
+            {!loading && walkinBills.length > 0 && (
+              <PaginationBar
+                page={billsPagination.page}
+                totalItems={billsPagination.totalItems}
+                pageSize={billsPagination.pageSize}
+                onPageChange={billsPagination.setPage}
+                onPageSizeChange={billsPagination.setPageSize}
+                itemLabel="bills"
+              />
             )}
           </div>
         </div>

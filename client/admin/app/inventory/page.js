@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { useAdminAuth } from '../../lib/auth';
 import {
   getAdminVariantStock,
@@ -244,6 +245,26 @@ export default function AdminInventoryPage() {
     });
   }, [allGroupedProducts, deferredSearch, categoryFilter, brandFilter, stockFilter, badgeFilter, statusFilter, channelFilter, sortBy, categories]);
 
+  const filteredBranchStocks = useMemo(() => {
+    if (!branchSearch.trim()) return branchStocks;
+    const q = branchSearch.toLowerCase();
+    return branchStocks.filter(item =>
+      (item.product_name && item.product_name.toLowerCase().includes(q)) ||
+      (item.sku && item.sku.toLowerCase().includes(q)) ||
+      (item.barcode && item.barcode.toLowerCase().includes(q)) ||
+      (item.category_name && item.category_name.toLowerCase().includes(q))
+    );
+  }, [branchStocks, branchSearch]);
+
+  const stockPagination = usePagination(groupedProducts, 10);
+  const paginatedGroupedProducts = stockPagination.paginatedItems;
+
+  const auditPagination = usePagination(transactions, 20);
+  const paginatedTransactions = auditPagination.paginatedItems;
+
+  const branchStockPagination = usePagination(filteredBranchStocks, 20);
+  const paginatedBranchStocks = branchStockPagination.paginatedItems;
+
   // Accordion toggle helpers
   const toggleProductAccordion = (productId) => {
     setExpandedProductIds(prev => {
@@ -361,7 +382,7 @@ export default function AdminInventoryPage() {
       loadStock();
     } else if (activeTab === 'audit') {
       loadTransactions();
-    } else if (activeTab === 'branch_stock') {
+    } else if (activeTab === 'branch_stock' && selectedBranchId) {
       loadBranchStocksData(selectedBranchId);
     }
   }, [activeTab, selectedBranchId]);
@@ -457,9 +478,6 @@ export default function AdminInventoryPage() {
               <h1 style={{ fontSize: '24px', fontWeight: 800, color: '#0f172a', margin: '0 0 6px' }}>
                 Inventory Tracking & Audit Trail
               </h1>
-              <p style={{ fontSize: '14px', color: '#64748b', margin: 0 }}>
-                Real-time stock across product variants and immutable transaction history for POS and online sales.
-              </p>
             </div>
 
         {/* Tab Switcher */}
@@ -794,7 +812,7 @@ export default function AdminInventoryPage() {
                   </button>
                 </div>
               )}
-              {groupedProducts.map((product) => {
+              {paginatedGroupedProducts.map((product) => {
                 const isExpanded = expandedProductIds.has(product.id);
                 const hasLowStock = product.low_stock_count > 0;
 
@@ -1031,6 +1049,16 @@ export default function AdminInventoryPage() {
                   </div>
                 );
               })}
+              <div style={{ background: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+                <PaginationBar
+                  page={stockPagination.page}
+                  totalItems={stockPagination.totalItems}
+                  pageSize={stockPagination.pageSize}
+                  onPageChange={stockPagination.setPage}
+                  onPageSizeChange={stockPagination.setPageSize}
+                  itemLabel="products"
+                />
+              </div>
             </div>
           )}
         </div>
@@ -1071,7 +1099,7 @@ export default function AdminInventoryPage() {
                 </tr>
               </thead>
               <tbody>
-                {transactions.map((tx) => {
+                {paginatedTransactions.map((tx) => {
                   const isNegative = tx.change_qty < 0;
                   return (
                     <tr key={tx.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
@@ -1104,6 +1132,16 @@ export default function AdminInventoryPage() {
                 })}
               </tbody>
             </table>
+          )}
+          {!loading && transactions.length > 0 && (
+            <PaginationBar
+              page={auditPagination.page}
+              totalItems={auditPagination.totalItems}
+              pageSize={auditPagination.pageSize}
+              onPageChange={auditPagination.setPage}
+              onPageSizeChange={auditPagination.setPageSize}
+              itemLabel="transactions"
+            />
           )}
         </div>
       )}
@@ -1209,17 +1247,7 @@ export default function AdminInventoryPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {branchStocks
-                    .filter(item => {
-                      if (!branchSearch.trim()) return true;
-                      const q = branchSearch.toLowerCase();
-                      return (
-                        (item.product_name && item.product_name.toLowerCase().includes(q)) ||
-                        (item.sku && item.sku.toLowerCase().includes(q)) ||
-                        (item.barcode && item.barcode.toLowerCase().includes(q)) ||
-                        (item.category_name && item.category_name.toLowerCase().includes(q))
-                      );
-                    })
+                  {paginatedBranchStocks
                     .map((item, idx) => {
                       const isZeroBranch = parseInt(item.stock, 10) === 0;
                       const isMainZero = parseInt(item.main_branch_stock ?? 0, 10) === 0;
@@ -1227,7 +1255,7 @@ export default function AdminInventoryPage() {
 
                       return (
                         <tr key={item.product_id} style={{ borderBottom: '1px solid #f1f5f9', background: idx % 2 === 0 ? '#ffffff' : '#fbfcfd' }}>
-                          <td style={{ padding: '12px 16px', color: '#94a3b8', fontWeight: 600 }}>{idx + 1}</td>
+                          <td style={{ padding: '12px 16px', color: '#94a3b8', fontWeight: 600 }}>{branchStockPagination.startIndex + idx + 1}</td>
                           <td style={{ padding: '12px 16px' }}>
                             <div style={{ fontWeight: 800, color: '#0f172a' }}>{item.product_name}</div>
                             <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px', display: 'flex', gap: '8px' }}>
@@ -1391,6 +1419,16 @@ export default function AdminInventoryPage() {
                 </tbody>
               </table>
             </div>
+          )}
+          {!loadingBranchStocks && filteredBranchStocks.length > 0 && (
+            <PaginationBar
+              page={branchStockPagination.page}
+              totalItems={branchStockPagination.totalItems}
+              pageSize={branchStockPagination.pageSize}
+              onPageChange={branchStockPagination.setPage}
+              onPageSizeChange={branchStockPagination.setPageSize}
+              itemLabel="products"
+            />
           )}
         </div>
       )}

@@ -6,6 +6,7 @@ import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { useAdminAuth } from '../../lib/auth';
 import useScannerInput from '../../hooks/useScannerInput';
 import { printBarcodeLabels } from '../../lib/barcodeLabel';
@@ -374,7 +375,6 @@ export default function AdminVendorsPage() {
 
   useEffect(() => {
     loadVendors(selectedBranchId);
-    loadProducts();
     loadPurchaseBills(billFilters, selectedBranchId);
     loadOutstanding(selectedBranchId);
   }, [selectedBranchId]);
@@ -611,6 +611,7 @@ export default function AdminVendorsPage() {
     setBillError('');
     reverseScanStockAdjustments();
     resetScanState();
+    if (products.length === 0) loadProducts();
     await resetBillForm(vendorId);
     setIsBillModalOpen(true);
   };
@@ -621,6 +622,7 @@ export default function AdminVendorsPage() {
     setBillError('');
     reverseScanStockAdjustments();
     resetScanState();
+    if (products.length === 0) loadProducts();
     try {
       const detail = await getAdminPurchaseBillById(id);
       setEditingBill(detail);
@@ -1976,6 +1978,15 @@ export default function AdminVendorsPage() {
     });
   }, [safeVendors, searchQuery, statusFilter]);
 
+  const vendorsPagination = usePagination(filteredVendors, 10);
+  const paginatedVendors = vendorsPagination.paginatedItems;
+
+  const purchaseBillsPagination = usePagination(safeBills, 10);
+  const paginatedPurchaseBills = purchaseBillsPagination.paginatedItems;
+
+  const outstandingBillsPagination = usePagination(safeOutstandingBills, 10);
+  const paginatedOutstandingBills = outstandingBillsPagination.paginatedItems;
+
   const stats = useMemo(() => {
     const totalOutstanding = safeVendors.reduce((sum, v) => sum + (Number(v.total_outstanding) || 0), 0);
     const totalPurchase = safeVendors.reduce((sum, v) => sum + (Number(v.total_purchase_value) || 0), 0);
@@ -2489,9 +2500,19 @@ export default function AdminVendorsPage() {
                           <th style={{ padding: '14px 18px', textAlign: 'right' }}>Actions</th>
                         </tr>
                       </thead>
-                      <tbody>{filteredVendors.map(renderVendorRow)}</tbody>
+                      <tbody>{paginatedVendors.map(renderVendorRow)}</tbody>
                     </table>
                   </div>
+                )}
+                {!loading && filteredVendors.length > 0 && (
+                  <PaginationBar
+                    page={vendorsPagination.page}
+                    totalItems={vendorsPagination.totalItems}
+                    pageSize={vendorsPagination.pageSize}
+                    onPageChange={vendorsPagination.setPage}
+                    onPageSizeChange={vendorsPagination.setPageSize}
+                    itemLabel="vendors"
+                  />
                 )}
               </div>
             </>
@@ -2553,7 +2574,23 @@ export default function AdminVendorsPage() {
               </div>
 
               <div className="admin-card" style={{ background: '#fff', borderRadius: '12px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-                {loadingBills ? <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading purchase bills...</div> : renderBillTable(bills)}
+                {loadingBills ? (
+                  <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading purchase bills...</div>
+                ) : (
+                  <>
+                    {renderBillTable(paginatedPurchaseBills)}
+                    {safeBills.length > 0 && (
+                      <PaginationBar
+                        page={purchaseBillsPagination.page}
+                        totalItems={purchaseBillsPagination.totalItems}
+                        pageSize={purchaseBillsPagination.pageSize}
+                        onPageChange={purchaseBillsPagination.setPage}
+                        onPageSizeChange={purchaseBillsPagination.setPageSize}
+                        itemLabel="bills"
+                      />
+                    )}
+                  </>
+                )}
               </div>
             </>
           )}
@@ -2588,7 +2625,23 @@ export default function AdminVendorsPage() {
               </div>
 
               <div className="admin-card" style={{ background: '#fff', borderRadius: '12px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-                {loadingOutstanding ? <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading outstanding payables...</div> : renderBillTable(safeOutstandingBills, { empty: 'No outstanding payables right now.' })}
+                {loadingOutstanding ? (
+                  <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading outstanding payables...</div>
+                ) : (
+                  <>
+                    {renderBillTable(paginatedOutstandingBills, { empty: 'No outstanding payables right now.' })}
+                    {safeOutstandingBills.length > 0 && (
+                      <PaginationBar
+                        page={outstandingBillsPagination.page}
+                        totalItems={outstandingBillsPagination.totalItems}
+                        pageSize={outstandingBillsPagination.pageSize}
+                        onPageChange={outstandingBillsPagination.setPage}
+                        onPageSizeChange={outstandingBillsPagination.setPageSize}
+                        itemLabel="bills"
+                      />
+                    )}
+                  </>
+                )}
               </div>
             </>
           )}

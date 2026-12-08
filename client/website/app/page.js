@@ -9,13 +9,13 @@ import { TrustStrip } from '../components/home/TrustStrip';
 import { CampaignBanners } from '../components/home/CampaignBanners';
 import { NewsletterSection } from '../components/home/NewsletterSection';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 60;
 
 export default async function HomePage() {
   const [sections, bestSellingData, allProductsData, categoriesData] = await Promise.all([
     getCMSSections(),
-    getProducts({ is_best_selling: '1' }),
-    getProducts({ limit: 12 }),
+    getProducts({ is_best_selling: '1', view: 'summary' }),
+    getProducts({ limit: 12, view: 'summary' }),
     getCategories()
   ]);
 

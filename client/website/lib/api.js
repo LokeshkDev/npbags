@@ -1,16 +1,38 @@
+import { cache } from 'react';
 import { DEMO_SETTINGS, DEMO_DELIVERY, DEMO_CMS_SECTIONS, DEMO_PRODUCTS, DEMO_CATEGORIES } from './demo-data';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
 async function safeFetch(endpoint, options = {}, fallback = null) {
+  let timeoutId = null;
   try {
     const url = `${API_BASE}${endpoint}`;
+    const method = String(options.method || 'GET').toUpperCase();
+    const hasAuth = Boolean(options.headers && (options.headers.Authorization || options.headers.authorization));
+    const { revalidateSeconds, ...fetchOptions } = options;
+
+    const cacheConfig =
+      method !== 'GET' || hasAuth || fetchOptions.cache === 'no-store'
+        ? { cache: 'no-store' }
+        : typeof revalidateSeconds === 'number' && revalidateSeconds > 0
+          ? { next: { revalidate: revalidateSeconds } }
+          : { cache: 'no-store' };
+
+    // Prevent slow origin spikes from hitting Vercel 10s Serverless timeout during SSR/ISR
+    let signal = fetchOptions.signal;
+    if (!signal && typeof window === 'undefined' && method === 'GET') {
+      const controller = new AbortController();
+      timeoutId = setTimeout(() => controller.abort(), 4500);
+      signal = controller.signal;
+    }
+
     const res = await fetch(url, {
-      ...options,
-      cache: 'no-store',
+      ...fetchOptions,
+      ...cacheConfig,
+      ...(signal ? { signal } : {}),
       headers: {
         'Content-Type': 'application/json',
-        ...(options.headers || {})
+        ...(fetchOptions.headers || {})
       }
     });
 
@@ -27,34 +49,44 @@ async function safeFetch(endpoint, options = {}, fallback = null) {
   } catch (error) {
     if (fallback !== null) return fallback;
     throw error;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 
-export async function getCMSSections() {
-  return safeFetch('/cms/sections', {}, DEMO_CMS_SECTIONS);
-}
+export const getCMSSections = cache(async () => {
+  return safeFetch('/cms/sections', { revalidateSeconds: 300 }, DEMO_CMS_SECTIONS);
+});
 
 export async function getDeliverySettings() {
-  return safeFetch('/cms/delivery-settings', {}, DEMO_DELIVERY);
+  return safeFetch('/cms/delivery-settings', { revalidateSeconds: 300 }, DEMO_DELIVERY);
 }
 
 export async function getStoreSettings() {
-  return safeFetch('/settings', {}, DEMO_SETTINGS);
+  return safeFetch('/settings', { revalidateSeconds: 300 }, DEMO_SETTINGS);
 }
 
 export async function getProducts(params = {}) {
-  const query = new URLSearchParams(params).toString();
+  const finalParams = { ...params };
+  if (!finalParams.view) finalParams.view = 'summary';
+  const query = new URLSearchParams(finalParams).toString();
   const endpoint = `/products${query ? `?${query}` : ''}`;
   const fallback = { products: [], pagination: { total: 0, page: 1, limit: 24, pages: 1 } };
-  return safeFetch(endpoint, {}, fallback);
+  return safeFetch(endpoint, { revalidateSeconds: 60 }, fallback);
 }
 
 export async function getProductByIdOrSlug(idOrSlug) {
-  return safeFetch(`/products/${idOrSlug}`, {}, null);
+  return safeFetch(`/products/${idOrSlug}`, { revalidateSeconds: 60 }, null);
 }
 
-export async function getCategories() {
-  return safeFetch('/categories', {}, DEMO_CATEGORIES);
+export async function getCategories(params = {}) {
+  const query = new URLSearchParams(params).toString();
+  const endpoint = `/categories${query ? `?${query}` : ''}`;
+  return safeFetch(endpoint, { revalidateSeconds: 300 }, DEMO_CATEGORIES);
+}
+
+export async function getBanners() {
+  return safeFetch('/banners', { revalidateSeconds: 300 }, []);
 }
 
 export async function createOrder(orderData, token = null) {

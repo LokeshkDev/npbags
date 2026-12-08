@@ -5,6 +5,7 @@ import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { usePOSModal } from '../../lib/pos-modal-context';
 import { useAdminAuth } from '../../lib/auth';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
@@ -190,6 +191,9 @@ export default function AdminOrdersPage() {
     }
     return true;
   });
+
+  const ordersPagination = usePagination(filteredOrders, 20);
+  const paginatedOrders = ordersPagination.paginatedItems;
 
   // ----------------------------------------------------
   // ACTION HANDLERS
@@ -1112,7 +1116,7 @@ export default function AdminOrdersPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredOrders.map(o => {
+                    paginatedOrders.map(o => {
                       const isPOS = (o.order_type || '').toLowerCase() === 'pos';
                       const isRegionalBranch = o.branch_id && Number(o.branch_id) > 1;
                       const branchLabel = o.branch_name || (o.branch_id === 3 ? 'Manali Branch' : 'Main Store');
@@ -1143,6 +1147,8 @@ export default function AdminOrdersPage() {
                                   <img
                                     src={resolveAdminImageUrl(o.items[0].image_url || o.items[0].image || '/assets/brand-logo.png')}
                                     alt={o.items[0].product_name || ''}
+                                    loading="lazy"
+                                    decoding="async"
                                     onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
                                     style={{ width: '40px', height: '48px', objectFit: 'cover', display: 'block' }}
                                   />
@@ -1329,6 +1335,14 @@ export default function AdminOrdersPage() {
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={ordersPagination.page}
+              totalItems={ordersPagination.totalItems}
+              pageSize={ordersPagination.pageSize}
+              onPageChange={ordersPagination.setPage}
+              onPageSizeChange={ordersPagination.setPageSize}
+              itemLabel="orders"
+            />
           </div>
         </div>
       </div>
@@ -1422,6 +1436,8 @@ export default function AdminOrdersPage() {
                       <img
                         src={resolveAdminImageUrl(item.image_url || item.image || '/assets/brand-logo.png')}
                         alt={item.product_name}
+                        loading="lazy"
+                        decoding="async"
                         onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
                         style={{ width: '48px', height: '56px', objectFit: 'cover', display: 'block' }}
                       />

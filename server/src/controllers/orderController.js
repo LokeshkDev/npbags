@@ -680,37 +680,69 @@ async function getOrderDetails(req, res, next) {
   }
 }
 
-async function getMyOrders(req, res, next) {
-  try {
-    const orders = await query(
-      `SELECT * FROM orders WHERE user_id = ? OR LOWER(customer_email) = LOWER(?) ORDER BY created_at DESC`,
-      [req.user.id, req.user.email]
+async function attachItemsAndImagesToOrders(orders) {
+  const itemsByOrderId = new Map();
+  if (orders.length > 0) {
+    const orderIds = orders.map(o => o.id);
+    const orderPlaceholders = orderIds.map(() => '?').join(',');
+    const allItems = await query(
+      `SELECT oi.* FROM order_items oi WHERE oi.order_id IN (${orderPlaceholders}) ORDER BY oi.id ASC`,
+      orderIds
     );
 
-    for (const order of orders) {
-      const items = await query(
-        `SELECT oi.*,
-          (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, display_order ASC, id ASC LIMIT 1) AS db_primary_image
-         FROM order_items oi
-         WHERE oi.order_id = ?`,
-        [order.id]
+    const fallbackProdIds = Array.from(new Set(
+      allItems
+        .filter(it => it.product_id && (!it.image_url || it.image_url.includes('best-handbag.png') || it.image_url.includes('brand-logo.png')))
+        .map(it => it.product_id)
+    ));
+
+    const primaryImgByProd = new Map();
+    if (fallbackProdIds.length > 0) {
+      const prodPlaceholders = fallbackProdIds.map(() => '?').join(',');
+      const imgRows = await query(
+        `SELECT product_id, image_url FROM product_images
+         WHERE product_id IN (${prodPlaceholders})
+         ORDER BY is_primary DESC, display_order ASC, id ASC`,
+        fallbackProdIds
       );
-      order.items = items.map(it => {
-        let finalImg = it.image_url;
-        if (!finalImg || finalImg.includes('best-handbag.png') || finalImg.includes('brand-logo.png')) {
-          finalImg = it.db_primary_image || DEFAULT_PRODUCT_IMAGE;
+      for (const row of imgRows) {
+        if (!primaryImgByProd.has(row.product_id) && row.image_url) {
+          primaryImgByProd.set(row.product_id, row.image_url);
         }
-        return {
-          ...it,
-          image_url: finalImg,
-          image: finalImg
-        };
-      });
-      if (typeof order.shipping_address === 'string') {
-        try { order.shipping_address = JSON.parse(order.shipping_address); } catch (e) {}
       }
     }
 
+    for (const it of allItems) {
+      let finalImg = it.image_url;
+      if (!finalImg || finalImg.includes('best-handbag.png') || finalImg.includes('brand-logo.png')) {
+        finalImg = primaryImgByProd.get(it.product_id) || DEFAULT_PRODUCT_IMAGE;
+      }
+      if (!itemsByOrderId.has(it.order_id)) itemsByOrderId.set(it.order_id, []);
+      itemsByOrderId.get(it.order_id).push({
+        ...it,
+        image_url: finalImg,
+        image: finalImg
+      });
+    }
+  }
+
+  for (const order of orders) {
+    order.items = itemsByOrderId.get(order.id) || [];
+    if (typeof order.shipping_address === 'string') {
+      try { order.shipping_address = JSON.parse(order.shipping_address); } catch (e) {}
+    }
+    order.customer_email = cleanCustomerEmail(order.customer_email);
+  }
+  return orders;
+}
+
+async function getMyOrders(req, res, next) {
+  try {
+    const orders = await query(
+      `SELECT * FROM orders WHERE user_id = ? OR LOWER(customer_email) = LOWER(?) ORDER BY created_at DESC LIMIT 100`,
+      [req.user.id, req.user.email]
+    );
+    await attachItemsAndImagesToOrders(orders);
     return sendSuccess(res, orders);
   } catch (error) {
     next(error);
@@ -767,38 +799,11 @@ async function validateCoupon(req, res, next) {
 async function getAllOrdersAdmin(req, res, next) {
   try {
     const { status, search, page = 1, limit = 20, is_accountable } = req.query;
-    let sql = `SELECT o.*, b.name AS branch_name, b.code AS branch_code FROM orders o LEFT JOIN branches b ON o.branch_id = b.id WHERE 1=1`;
-    const params = [];
-
-    // Filter by Accountable (Pakka) vs Unaccountable (Kaccha)
-    if (is_accountable === '0' || is_accountable === 0) {
-      sql += ` AND o.is_accountable = 0`;
-    } else if (is_accountable === 'all') {
-      // Do not restrict by accountability
-    } else {
-      // Default: Only accountable / official Pakka bills (including online orders)
-      sql += ` AND COALESCE(o.is_accountable, 1) = 1`;
-    }
 
     // Branch scoping: Branch staff see only their branch; Super Admin can filter by branch_id
     const effectiveBranchId = (req.user && req.user.role !== 'admin')
       ? req.user.branch_id
       : (req.query.branch_id && req.query.branch_id !== 'all' ? parseInt(req.query.branch_id, 10) : null);
-
-    if (effectiveBranchId) {
-      sql += ` AND (o.branch_id = ? OR (o.branch_id IS NULL AND ? = 1))`;
-      params.push(effectiveBranchId, effectiveBranchId);
-    }
-
-    if (status && status !== 'all') {
-      sql += ` AND o.order_status = ?`;
-      params.push(status);
-    }
-
-    if (search) {
-      sql += ` AND (o.order_number LIKE ? OR o.customer_name LIKE ? OR o.customer_email LIKE ? OR o.customer_phone LIKE ?)`;
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
-    }
 
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
     const parsedLimit = Math.max(1, parseInt(limit, 10) || 20);
@@ -833,66 +838,15 @@ async function getAllOrdersAdmin(req, res, next) {
       LIMIT ? OFFSET ?`;
 
     const orders = await query(listSql, [...filterParams, parsedLimit, offset]);
+    const needsCountQuery = parsedPage > 1 || orders.length >= parsedLimit;
 
-    // Batch fetch order items and fallback primary images in 2 queries instead of N+1
-    const itemsByOrderId = new Map();
-    if (orders.length > 0) {
-      const orderIds = orders.map(o => o.id);
-      const orderPlaceholders = orderIds.map(() => '?').join(',');
-      const allItems = await query(
-        `SELECT oi.* FROM order_items oi WHERE oi.order_id IN (${orderPlaceholders}) ORDER BY oi.id ASC`,
-        orderIds
-      );
-
-      const fallbackProdIds = Array.from(new Set(
-        allItems
-          .filter(it => it.product_id && (!it.image_url || it.image_url.includes('best-handbag.png') || it.image_url.includes('brand-logo.png')))
-          .map(it => it.product_id)
-      ));
-
-      const primaryImgByProd = new Map();
-      if (fallbackProdIds.length > 0) {
-        const prodPlaceholders = fallbackProdIds.map(() => '?').join(',');
-        const imgRows = await query(
-          `SELECT product_id, image_url FROM product_images
-           WHERE product_id IN (${prodPlaceholders})
-           ORDER BY is_primary DESC, display_order ASC, id ASC`,
-          fallbackProdIds
-        );
-        for (const row of imgRows) {
-          if (!primaryImgByProd.has(row.product_id) && row.image_url) {
-            primaryImgByProd.set(row.product_id, row.image_url);
-          }
-        }
-      }
-
-      for (const it of allItems) {
-        let finalImg = it.image_url;
-        if (!finalImg || finalImg.includes('best-handbag.png') || finalImg.includes('brand-logo.png')) {
-          finalImg = primaryImgByProd.get(it.product_id) || DEFAULT_PRODUCT_IMAGE;
-        }
-        if (!itemsByOrderId.has(it.order_id)) itemsByOrderId.set(it.order_id, []);
-        itemsByOrderId.get(it.order_id).push({
-          ...it,
-          image_url: finalImg,
-          image: finalImg
-        });
-      }
-    }
-
-    for (const order of orders) {
-      order.items = itemsByOrderId.get(order.id) || [];
-      if (typeof order.shipping_address === 'string') {
-        try { order.shipping_address = JSON.parse(order.shipping_address); } catch (e) {}
-      }
-      order.customer_email = cleanCustomerEmail(order.customer_email);
-    }
-
-    let total = orders.length;
-    if (parsedPage > 1 || orders.length >= parsedLimit) {
-      const countResult = await query(`SELECT COUNT(*) AS total FROM orders o WHERE 1=1 ${filterSql}`, filterParams);
-      total = countResult[0] ? countResult[0].total : orders.length;
-    }
+    const [, countResult] = await Promise.all([
+      attachItemsAndImagesToOrders(orders),
+      needsCountQuery
+        ? query(`SELECT COUNT(*) AS total FROM orders o WHERE 1=1 ${filterSql}`, filterParams)
+        : Promise.resolve([{ total: orders.length }])
+    ]);
+    const total = countResult[0] ? countResult[0].total : orders.length;
 
     return sendSuccess(res, {
       orders,

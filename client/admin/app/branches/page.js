@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { useAdminAuth } from '../../lib/auth';
 import {
   getAdminBranches,
@@ -438,6 +439,22 @@ export default function BranchesPage() {
     }
   };
 
+  const branchUsersPagination = usePagination(branchUsers, 10);
+  const paginatedBranchUsers = branchUsersPagination.paginatedItems;
+
+  const filteredBranchStocks = useMemo(
+    () =>
+      branchStocks.filter(
+        (it) =>
+          (showHiddenProducts || it.is_active !== 0) &&
+          (!stockSearchQuery || it.product_name?.toLowerCase().includes(stockSearchQuery.toLowerCase()))
+      ),
+    [branchStocks, showHiddenProducts, stockSearchQuery]
+  );
+
+  const branchStocksPagination = usePagination(filteredBranchStocks, 20);
+  const paginatedBranchStocks = branchStocksPagination.paginatedItems;
+
   if (!isSuperAdmin) {
     return (
       <div className="admin-layout">
@@ -739,7 +756,7 @@ export default function BranchesPage() {
                       </td>
                     </tr>
                   ) : (
-                    branchUsers.map(u => {
+                    paginatedBranchUsers.map(u => {
                       const isMainAdmin = u.id === 1 || u.role === 'admin';
                       const menus = Array.isArray(u.allowed_menus) ? u.allowed_menus : [];
                       return (
@@ -843,6 +860,16 @@ export default function BranchesPage() {
                   )}
                 </tbody>
               </table>
+              {branchUsers.length > 0 && (
+                <PaginationBar
+                  page={branchUsersPagination.page}
+                  totalItems={branchUsersPagination.totalItems}
+                  pageSize={branchUsersPagination.pageSize}
+                  onPageChange={branchUsersPagination.setPage}
+                  onPageSizeChange={branchUsersPagination.setPageSize}
+                  itemLabel="users"
+                />
+              )}
             </div>
           ) : (
             /* TAB 3: PRODUCT & CATEGORY PUSH DISTRIBUTION */
@@ -1224,8 +1251,7 @@ export default function BranchesPage() {
                         </td>
                       </tr>
                     ) : (
-                      branchStocks
-                        .filter(it => (showHiddenProducts || it.is_active !== 0) && (!stockSearchQuery || it.product_name?.toLowerCase().includes(stockSearchQuery.toLowerCase())))
+                      paginatedBranchStocks
                         .map((item, idx) => {
                           const isEditing = editingStockId === item.product_id;
                           const isLow = item.stock <= item.low_stock_threshold;
@@ -1235,7 +1261,7 @@ export default function BranchesPage() {
 
                           return (
                             <tr key={item.id || item.product_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                              <td style={{ padding: '12px 18px', color: '#94a3b8', fontWeight: 600 }}>{idx + 1}</td>
+                              <td style={{ padding: '12px 18px', color: '#94a3b8', fontWeight: 600 }}>{branchStocksPagination.startIndex + idx + 1}</td>
                               <td style={{ padding: '12px 18px' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                                   <span style={{ fontWeight: 800, color: '#0f172a', opacity: isBranchVisible ? 1 : 0.65 }}>{item.product_name}</span>
@@ -1423,6 +1449,16 @@ export default function BranchesPage() {
                   </tbody>
                 </table>
               </div>
+              {!loadingStocks && filteredBranchStocks.length > 0 && (
+                <PaginationBar
+                  page={branchStocksPagination.page}
+                  totalItems={branchStocksPagination.totalItems}
+                  pageSize={branchStocksPagination.pageSize}
+                  onPageChange={branchStocksPagination.setPage}
+                  onPageSizeChange={branchStocksPagination.setPageSize}
+                  itemLabel="products"
+                />
+              )}
             </div>
           )}
         </main>

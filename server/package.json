@@ -12,7 +12,8 @@
     "db:migrate:vendor": "node src/scripts/migrate-vendor-purchase-billing.js",
     "db:migrate:rate-history": "node src/scripts/migrate-purchase-rate-history.js",
     "db:migrate:variant-model": "node src/scripts/migrate-variant-model-name.js",
-    "db:migrate:branch-associations": "node src/scripts/backfill-branch-product-associations.js"
+    "db:migrate:branch-associations": "node src/scripts/backfill-branch-product-associations.js",
+    "db:migrate:indexes": "node src/scripts/migrate-perf-indexes.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1152.0",

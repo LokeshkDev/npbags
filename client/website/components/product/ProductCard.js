@@ -121,6 +121,7 @@ export function ProductCard({
               src={mainImg}
               alt={product.name}
               loading="lazy"
+              decoding="async"
               style={fullImage || isShop ? { objectFit: 'contain', width: '100%', height: '100%' } : undefined}
               onError={(e) => {
                 e.currentTarget.onerror = null;

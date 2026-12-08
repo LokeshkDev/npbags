@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { useAdminAuth } from '../../lib/auth';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
@@ -40,6 +41,8 @@ export default function BranchPushPage() {
   const [transferringKey, setTransferringKey] = useState(null);
   const [transferringProduct, setTransferringProduct] = useState(null);
   const [toast, setToast] = useState(null);
+  const pushPagination = usePagination(products, 10);
+  const paginatedProducts = pushPagination.paginatedItems;
 
   // Load branches & categories
   useEffect(() => {
@@ -563,7 +566,7 @@ export default function BranchPushPage() {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {products.map(product => {
+              {paginatedProducts.map(product => {
                 const hasVariants = Array.isArray(product.variants) && product.variants.length > 0;
                 const srcStock = direction === 'main_to_branch' ? product.main_stock : product.branch_stock;
                 const dstStock = direction === 'main_to_branch' ? product.branch_stock : product.main_stock;
@@ -1058,6 +1061,16 @@ export default function BranchPushPage() {
                   </div>
                 );
               })}
+              <div style={{ background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+                <PaginationBar
+                  page={pushPagination.page}
+                  totalItems={pushPagination.totalItems}
+                  pageSize={pushPagination.pageSize}
+                  onPageChange={pushPagination.setPage}
+                  onPageSizeChange={pushPagination.setPageSize}
+                  itemLabel="products"
+                />
+              </div>
             </div>
           )}
         </main>

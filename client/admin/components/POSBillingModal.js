@@ -606,8 +606,7 @@ export function POSBillingModal() {
   useEffect(() => {
     if (isPOSOpen) {
       loadSalesStaff();
-      setCachedPosCatalogProducts([]);
-      loadCatalogProducts(true);
+      loadCatalogProducts(false);
       loadHeldBillsData();
       recoverDraftBill();
       setTimeout(() => {

@@ -270,6 +270,9 @@ async function getAllProducts(req, res, next) {
       params.push(term, term, term, term, term, term, term, term, term, term, term);
     }
 
+    const countSqlBase = sql;
+    const countParams = [...params];
+
     // Sorting
     switch (sort) {
       case 'price-low':
@@ -294,7 +297,10 @@ async function getAllProducts(req, res, next) {
     sql += ` LIMIT ? OFFSET ?`;
     params.push(parsedLimit, offset);
 
-    const products = await query(sql, params);
+    const [products, countResult] = await Promise.all([
+      query(sql, params),
+      query(`SELECT COUNT(*) AS total FROM (${countSqlBase}) AS sub`, countParams)
+    ]);
 
     // Batch fetch images, variants, and active barcodes across all returned products (zero N+1 / correlated subqueries)
     const imagesByProd = new Map();
@@ -436,13 +442,7 @@ async function getAllProducts(req, res, next) {
       prod.stock_quantity = prod.stock;
     }
 
-    // Avoid redundant full-subquery count scan when first page contains all results
-    let total = products.length;
-    if (parsedPage > 1 || products.length >= parsedLimit) {
-      const countSql = `SELECT COUNT(*) AS total FROM (${sql}) AS sub`;
-      const countResult = await query(countSql, params);
-      total = countResult[0] ? countResult[0].total : products.length;
-    }
+    const total = countResult[0] ? Number(countResult[0].total || 0) : products.length;
 
     return sendSuccess(res, {
       products,
@@ -480,25 +480,54 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
 
     const product = rows[0];
 
-    // Images
-    const images = await query(
-      `SELECT id, image_url, color_name, is_primary, display_order
-       FROM product_images
-       WHERE product_id = ?
-       ORDER BY is_primary DESC, display_order ASC`,
-      [product.id]
-    );
+    // Fetch images, variants, variant branch stocks, reviews, related products & branch stocks in parallel
+    const [images, variants, bvsRows, reviews, related, branchStocks] = await Promise.all([
+      query(
+        `SELECT id, image_url, color_name, is_primary, display_order
+         FROM product_images
+         WHERE product_id = ?
+         ORDER BY is_primary DESC, display_order ASC`,
+        [product.id]
+      ),
+      query(
+        `SELECT id, color_name, color_hex, model_name, size_name, stock_quantity, purchase_price, price, sale_price, mrp, sku, image_url, purchase_rate_alias
+         FROM product_variants
+         WHERE product_id = ?`,
+        [product.id]
+      ),
+      query(
+        `SELECT bvs.variant_id, bvs.branch_id, bvs.stock, b.name AS branch_name, b.code AS branch_code
+         FROM branch_variant_stocks bvs
+         JOIN branches b ON bvs.branch_id = b.id
+         WHERE bvs.product_id = ?`,
+        [product.id]
+      ).catch(() => []),
+      query(
+        `SELECT id, user_name, rating, title, comment, date_label, created_at
+         FROM product_reviews
+         WHERE product_id = ?
+         ORDER BY created_at DESC`,
+        [product.id]
+      ),
+      query(
+        `SELECT id, slug, name, price, sale_price, badge, rating
+         FROM products
+         WHERE category_id = ? AND id != ? AND is_active = TRUE
+         LIMIT 4`,
+        [product.category_id, product.id]
+      ),
+      query(
+        `SELECT bs.*, b.name AS branch_name, b.code AS branch_code
+         FROM branch_stocks bs
+         JOIN branches b ON bs.branch_id = b.id
+         WHERE bs.product_id = ?`,
+        [product.id]
+      ).catch(() => [])
+    ]);
+
     product.gallery = images.map(i => i.image_url);
     product.primary_image = images.length > 0 ? images[0].image_url : null;
     product.images_detailed = images;
-
-    // Variants
-    const variants = await query(
-      `SELECT id, color_name, color_hex, model_name, size_name, stock_quantity, purchase_price, price, sale_price, mrp, sku, image_url, purchase_rate_alias
-       FROM product_variants
-       WHERE product_id = ?`,
-      [product.id]
-    );
 
     // Resolve fallback image for each variant from product_images if variant.image_url is blank
     variants.forEach(v => {
@@ -515,26 +544,14 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
       }
     });
 
-    // Attach allocated branch stocks for each variant
-    try {
-      const bvsRows = await query(
-        `SELECT bvs.variant_id, bvs.branch_id, bvs.stock, b.name AS branch_name, b.code AS branch_code
-         FROM branch_variant_stocks bvs
-         JOIN branches b ON bvs.branch_id = b.id
-         WHERE bvs.product_id = ?`,
-        [product.id]
-      );
-      const bvsMap = new Map();
-      for (const row of bvsRows) {
-        if (!bvsMap.has(row.variant_id)) bvsMap.set(row.variant_id, []);
-        bvsMap.get(row.variant_id).push(row);
-      }
-      variants.forEach(v => {
-        v.branch_stocks = bvsMap.get(v.id) || [];
-      });
-    } catch (_) {
-      variants.forEach(v => { v.branch_stocks = []; });
+    const bvsMap = new Map();
+    for (const row of bvsRows) {
+      if (!bvsMap.has(row.variant_id)) bvsMap.set(row.variant_id, []);
+      bvsMap.get(row.variant_id).push(row);
     }
+    variants.forEach(v => {
+      v.branch_stocks = bvsMap.get(v.id) || [];
+    });
 
     product.variants = variants;
 
@@ -584,14 +601,6 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
       product.gallery = [DEFAULT_PRODUCT_IMAGE];
     }
 
-    // Reviews
-    const reviews = await query(
-      `SELECT id, user_name, rating, title, comment, date_label, created_at
-       FROM product_reviews
-       WHERE product_id = ?
-       ORDER BY created_at DESC`,
-      [product.id]
-    );
     product.reviews = reviews;
 
     // Parse features JSON
@@ -603,37 +612,26 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
       }
     }
 
-    // Related products (from same category)
-    const related = await query(
-      `SELECT id, slug, name, price, sale_price, badge, rating
-       FROM products
-       WHERE category_id = ? AND id != ? AND is_active = TRUE
-       LIMIT 4`,
-      [product.category_id, product.id]
-    );
-
-    for (const rel of related) {
+    // Batch fetch related product primary images (zero N+1)
+    if (related.length > 0) {
+      const relIds = related.map(r => r.id);
+      const relPh = relIds.map(() => '?').join(',');
       const relImgs = await query(
-        `SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC LIMIT 1`,
-        [rel.id]
+        `SELECT product_id, image_url FROM product_images WHERE product_id IN (${relPh}) ORDER BY is_primary DESC, display_order ASC, id ASC`,
+        relIds
       );
-      rel.image = relImgs.length > 0 ? relImgs[0].image_url : DEFAULT_PRODUCT_IMAGE;
+      const relImgMap = new Map();
+      for (const row of relImgs) {
+        if (!relImgMap.has(row.product_id) && row.image_url) {
+          relImgMap.set(row.product_id, row.image_url);
+        }
+      }
+      for (const rel of related) {
+        rel.image = relImgMap.get(rel.id) || DEFAULT_PRODUCT_IMAGE;
+      }
     }
     product.related_products = related;
-
-    // Attach allocated branch stocks
-    try {
-      const branchStocks = await query(
-        `SELECT bs.*, b.name AS branch_name, b.code AS branch_code
-         FROM branch_stocks bs
-         JOIN branches b ON bs.branch_id = b.id
-         WHERE bs.product_id = ?`,
-        [product.id]
-      );
-      product.branch_stocks = branchStocks;
-    } catch (_) {
-      product.branch_stocks = [];
-    }
+    product.branch_stocks = branchStocks;
 
     return sendSuccess(res, product);
   } catch (error) {

@@ -5,6 +5,7 @@ import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { getAdminCoupons, createAdminCoupon, deleteAdminCoupon } from '../../lib/api';
 
 export default function AdminCouponsPage() {
@@ -19,6 +20,8 @@ export default function AdminCouponsPage() {
     expiry_date: ''
   });
   const [saving, setSaving] = useState(false);
+  const couponsPagination = usePagination(coupons, 10);
+  const paginatedCoupons = couponsPagination.paginatedItems;
 
   const loadCoupons = () => {
     getAdminCoupons()
@@ -108,7 +111,7 @@ export default function AdminCouponsPage() {
                     </td>
                   </tr>
                 ) : (
-                  coupons.map(cpn => (
+                  paginatedCoupons.map(cpn => (
                     <tr key={cpn.id}>
                       <td style={{ fontWeight: 700, color: 'var(--brand-red)' }}>
                         <span style={{ padding: '4px 8px', background: 'rgba(237, 28, 42, 0.08)', borderRadius: '6px', letterSpacing: '0.5px' }}>
@@ -142,6 +145,14 @@ export default function AdminCouponsPage() {
                 )}
               </tbody>
             </table>
+            <PaginationBar
+              page={couponsPagination.page}
+              totalItems={couponsPagination.totalItems}
+              pageSize={couponsPagination.pageSize}
+              onPageChange={couponsPagination.setPage}
+              onPageSizeChange={couponsPagination.setPageSize}
+              itemLabel="coupons"
+            />
           </div>
 
           {/* Create Coupon Modal */}

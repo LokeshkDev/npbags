@@ -1,7 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ExistingImageModal } from './ExistingImageModal';
+import dynamic from 'next/dynamic';
+
+const ExistingImageModal = dynamic(
+  () => import('./ExistingImageModal').then((m) => m.ExistingImageModal),
+  { ssr: false }
+);
 
 /**
  * Simple-text trigger button paired with ExistingImageModal.
@@ -32,13 +37,15 @@ export function ExistingImageButton({
         {label}
       </button>
 
-      <ExistingImageModal
-        isOpen={open}
-        onClose={() => setOpen(false)}
-        onSelect={(url) => onUrlSelect?.(url)}
-        selectedUrl={selectedUrl}
-        title={modalTitle}
-      />
+      {open && (
+        <ExistingImageModal
+          isOpen={open}
+          onClose={() => setOpen(false)}
+          onSelect={(url) => onUrlSelect?.(url)}
+          selectedUrl={selectedUrl}
+          title={modalTitle}
+        />
+      )}
     </>
   );
 }

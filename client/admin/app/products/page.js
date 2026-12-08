@@ -2,14 +2,15 @@
 
 import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { ImageUploader } from '../../components/ImageUploader';
 import { CameraButton } from '../../components/CameraButton';
 import { ExistingImageButton } from '../../components/ExistingImageButton';
-import { VariantImageColorPickerModal } from '../../components/VariantImageColorPickerModal';
 import { Icon } from '../../components/Icons';
 import {
   getAdminProducts,
@@ -40,8 +41,16 @@ import {
 import { useAdminAuth } from '../../lib/auth';
 import useScannerInput from '../../hooks/useScannerInput';
 import { printBarcodeLabels, getCleanBarcodeSVG } from '../../lib/barcodeLabel';
-import { JewelleryLabelControls } from '../../components/JewelleryLabelControls';
 import { extractScanCode } from '../../lib/scanCodeUtils';
+
+const VariantImageColorPickerModal = dynamic(
+  () => import('../../components/VariantImageColorPickerModal').then((m) => m.VariantImageColorPickerModal),
+  { ssr: false }
+);
+const JewelleryLabelControls = dynamic(
+  () => import('../../components/JewelleryLabelControls').then((m) => m.JewelleryLabelControls),
+  { ssr: false }
+);
 
 const toDateInput = (value) => {
   if (!value) return '';
@@ -535,11 +544,9 @@ export default function AdminProductsPage() {
     };
     window.addEventListener('np_inventory_updated', handleRefresh);
     window.addEventListener('np_product_updated', handleRefresh);
-    window.addEventListener('focus', handleRefresh);
     return () => {
       window.removeEventListener('np_inventory_updated', handleRefresh);
       window.removeEventListener('np_product_updated', handleRefresh);
-      window.removeEventListener('focus', handleRefresh);
     };
   }, []);
 
@@ -824,105 +831,106 @@ export default function AdminProductsPage() {
     setSelectedExistingCoverUrl('');
     setModalOpen(true);
 
-    // Fetch fresh product details to ensure verified database image IDs and primary statuses
-    try {
-      const detailed = await getAdminProductById(p.id);
-      if (detailed) {
-        if (Array.isArray(detailed.images_detailed) && detailed.images_detailed.length > 0) {
-          setProductImages(detailed.images_detailed);
-        }
-        if (Array.isArray(detailed.variants) && detailed.variants.length > 0) {
-          setVariants(detailed.variants.map(v => {
-            const bStockObj = Array.isArray(v.branch_stocks) ? v.branch_stocks.find(bs => String(bs.branch_id) === String(targetBranchId)) : null;
-            return {
-              id: v.id,
-              color_name: v.color_name || 'Standard',
-              color_hex: v.color_hex || '#111827',
-              model_name: v.model_name || '',
-              size_name: (v.size_name && v.size_name.toLowerCase() !== 'standard' && v.size_name.toLowerCase() !== 'one size') ? v.size_name : '',
-              stock_quantity: v.stock_quantity !== undefined ? v.stock_quantity : 0,
-              branch_stock: bStockObj ? (bStockObj.stock ?? 0) : 0,
-              branch_stocks: v.branch_stocks || [],
-              sku: v.sku || '',
-              image_url: v.image_url || '',
-              barcode: v.barcode || '',
-              purchase_price: v.purchase_price !== null && v.purchase_price !== undefined ? String(v.purchase_price) : (detailed.purchased_rate || detailed.purchase_price ? String(detailed.purchased_rate || detailed.purchase_price) : ''),
-              mrp: v.mrp !== null && v.mrp !== undefined ? String(v.mrp) : (detailed.mrp ? String(detailed.mrp) : ''),
-              price: v.price !== null && v.price !== undefined ? String(v.price) : (detailed.price ? String(detailed.price) : ''),
-              sale_price: v.sale_price !== null && v.sale_price !== undefined ? String(v.sale_price) : (detailed.sale_price ? String(detailed.sale_price) : '')
-            };
-          }));
-        }
-        if (Array.isArray(detailed.branch_stocks)) {
-          const bStock = detailed.branch_stocks.find(bs => String(bs.branch_id) === String(targetBranchId));
-          if (bStock) {
-            setBranchStockQty(String(bStock.stock ?? 0));
-            setIsBranchActive(Number(bStock.is_active) === 1);
-          } else {
-            const vSum = Array.isArray(detailed.variants) ? detailed.variants.reduce((acc, cur) => {
-              const bs = Array.isArray(cur.branch_stocks) ? cur.branch_stocks.find(b => String(b.branch_id) === String(targetBranchId)) : null;
-              return acc + (bs ? (bs.stock || 0) : 0);
-            }, 0) : 0;
-            setBranchStockQty(String(vSum));
-            setIsBranchActive(vSum > 0);
-          }
-        }
-        setFormData(prev => {
-          const updated = {
-            ...prev,
-            materials: detailed.materials !== undefined ? (detailed.materials || '') : prev.materials,
-            care_instructions: detailed.care_instructions !== undefined ? (detailed.care_instructions || '') : prev.care_instructions,
-            shipping_info: detailed.shipping_info !== undefined ? (detailed.shipping_info || '') : prev.shipping_info,
-            manufacturing_date: detailed.manufacturing_date ? toDateInput(detailed.manufacturing_date) : prev.manufacturing_date,
-            expiry_date: detailed.expiry_date ? toDateInput(detailed.expiry_date) : prev.expiry_date,
-            seo_title: detailed.seo_title || prev.seo_title,
-            seo_description: detailed.seo_description || prev.seo_description,
-            seo_keywords: detailed.seo_keywords || prev.seo_keywords,
-            vendor_id: detailed.vendor_id ? String(detailed.vendor_id) : prev.vendor_id,
-            purchase_price: detailed.purchase_price !== null && detailed.purchase_price !== undefined ? String(detailed.purchase_price) : prev.purchase_price,
-            purchased_rate: detailed.purchased_rate !== null && detailed.purchased_rate !== undefined ? String(detailed.purchased_rate) : prev.purchased_rate,
-            mrp: detailed.mrp !== null && detailed.mrp !== undefined ? String(detailed.mrp) : prev.mrp,
-            gst_type: detailed.gst_type || prev.gst_type,
-            gst_rate: detailed.gst_rate !== null && detailed.gst_rate !== undefined ? String(detailed.gst_rate) : prev.gst_rate
-          };
-          const costing = computeProductCosting(updated);
-          updated.landing_cost = costing.landing_cost || (detailed.landing_cost !== null && detailed.landing_cost !== undefined ? String(detailed.landing_cost) : prev.landing_cost);
-          updated.purchase_margin = costing.purchase_margin || (detailed.purchase_margin !== null && detailed.purchase_margin !== undefined ? String(detailed.purchase_margin) : prev.purchase_margin);
-          updated.landing_margin = costing.landing_margin || (detailed.landing_margin !== null && detailed.landing_margin !== undefined ? String(detailed.landing_margin) : prev.landing_margin);
-          return updated;
-        });
-      }
-    } catch (err) {
-      console.warn('Could not refresh product details:', err);
-    }
-
-    // Load existing barcodes for this product
+    // Parallelize fresh product details, barcodes, and purchase rate history together
     setEditingProductBarcodes([]);
     setLoadingProductBarcodes(true);
-    getProductBarcodes(p.id)
-      .then(res => {
-        if (Array.isArray(res)) {
-          setEditingProductBarcodes(res);
-          // Reflect each variant's existing barcode in the variant editor
-          setVariants(prev => prev.map(v => {
-            if (!v.id) return v;
-            const match = res.find(b => b.variant_id && String(b.variant_id) === String(v.id) && !Number(b.is_primary));
-            return match ? { ...v, barcode: match.barcode || v.barcode || '' } : v;
-          }));
-        }
-      })
-      .catch(() => setEditingProductBarcodes([]))
-      .finally(() => setLoadingProductBarcodes(false));
-
-    // Load purchase rate change history
     setPurchaseRateHistory([]);
     setLoadingPurchaseRateHistory(true);
-    getAdminProductPurchaseRateHistory(p.id)
-      .then(res => {
-        if (Array.isArray(res)) setPurchaseRateHistory(res);
-      })
-      .catch(() => setPurchaseRateHistory([]))
-      .finally(() => setLoadingPurchaseRateHistory(false));
+
+    const [detailRes, barcodeRes, historyRes] = await Promise.allSettled([
+      getAdminProductById(p.id),
+      getProductBarcodes(p.id),
+      getAdminProductPurchaseRateHistory(p.id)
+    ]);
+
+    if (detailRes.status === 'fulfilled' && detailRes.value) {
+      const detailed = detailRes.value;
+      if (Array.isArray(detailed.images_detailed) && detailed.images_detailed.length > 0) {
+        setProductImages(detailed.images_detailed);
+      }
+      if (Array.isArray(detailed.variants) && detailed.variants.length > 0) {
+        setVariants(detailed.variants.map(v => {
+          const bStockObj = Array.isArray(v.branch_stocks) ? v.branch_stocks.find(bs => String(bs.branch_id) === String(targetBranchId)) : null;
+          return {
+            id: v.id,
+            color_name: v.color_name || 'Standard',
+            color_hex: v.color_hex || '#111827',
+            model_name: v.model_name || '',
+            size_name: (v.size_name && v.size_name.toLowerCase() !== 'standard' && v.size_name.toLowerCase() !== 'one size') ? v.size_name : '',
+            stock_quantity: v.stock_quantity !== undefined ? v.stock_quantity : 0,
+            branch_stock: bStockObj ? (bStockObj.stock ?? 0) : 0,
+            branch_stocks: v.branch_stocks || [],
+            sku: v.sku || '',
+            image_url: v.image_url || '',
+            barcode: v.barcode || '',
+            purchase_price: v.purchase_price !== null && v.purchase_price !== undefined ? String(v.purchase_price) : (detailed.purchased_rate || detailed.purchase_price ? String(detailed.purchased_rate || detailed.purchase_price) : ''),
+            mrp: v.mrp !== null && v.mrp !== undefined ? String(v.mrp) : (detailed.mrp ? String(detailed.mrp) : ''),
+            price: v.price !== null && v.price !== undefined ? String(v.price) : (detailed.price ? String(detailed.price) : ''),
+            sale_price: v.sale_price !== null && v.sale_price !== undefined ? String(v.sale_price) : (detailed.sale_price ? String(detailed.sale_price) : '')
+          };
+        }));
+      }
+      if (Array.isArray(detailed.branch_stocks)) {
+        const bStock = detailed.branch_stocks.find(bs => String(bs.branch_id) === String(targetBranchId));
+        if (bStock) {
+          setBranchStockQty(String(bStock.stock ?? 0));
+          setIsBranchActive(Number(bStock.is_active) === 1);
+        } else {
+          const vSum = Array.isArray(detailed.variants) ? detailed.variants.reduce((acc, cur) => {
+            const bs = Array.isArray(cur.branch_stocks) ? cur.branch_stocks.find(b => String(b.branch_id) === String(targetBranchId)) : null;
+            return acc + (bs ? (bs.stock || 0) : 0);
+          }, 0) : 0;
+          setBranchStockQty(String(vSum));
+          setIsBranchActive(vSum > 0);
+        }
+      }
+      setFormData(prev => {
+        const updated = {
+          ...prev,
+          materials: detailed.materials !== undefined ? (detailed.materials || '') : prev.materials,
+          care_instructions: detailed.care_instructions !== undefined ? (detailed.care_instructions || '') : prev.care_instructions,
+          shipping_info: detailed.shipping_info !== undefined ? (detailed.shipping_info || '') : prev.shipping_info,
+          manufacturing_date: detailed.manufacturing_date ? toDateInput(detailed.manufacturing_date) : prev.manufacturing_date,
+          expiry_date: detailed.expiry_date ? toDateInput(detailed.expiry_date) : prev.expiry_date,
+          seo_title: detailed.seo_title || prev.seo_title,
+          seo_description: detailed.seo_description || prev.seo_description,
+          seo_keywords: detailed.seo_keywords || prev.seo_keywords,
+          vendor_id: detailed.vendor_id ? String(detailed.vendor_id) : prev.vendor_id,
+          purchase_price: detailed.purchase_price !== null && detailed.purchase_price !== undefined ? String(detailed.purchase_price) : prev.purchase_price,
+          purchased_rate: detailed.purchased_rate !== null && detailed.purchased_rate !== undefined ? String(detailed.purchased_rate) : prev.purchased_rate,
+          mrp: detailed.mrp !== null && detailed.mrp !== undefined ? String(detailed.mrp) : prev.mrp,
+          gst_type: detailed.gst_type || prev.gst_type,
+          gst_rate: detailed.gst_rate !== null && detailed.gst_rate !== undefined ? String(detailed.gst_rate) : prev.gst_rate
+        };
+        const costing = computeProductCosting(updated);
+        updated.landing_cost = costing.landing_cost || (detailed.landing_cost !== null && detailed.landing_cost !== undefined ? String(detailed.landing_cost) : prev.landing_cost);
+        updated.purchase_margin = costing.purchase_margin || (detailed.purchase_margin !== null && detailed.purchase_margin !== undefined ? String(detailed.purchase_margin) : prev.purchase_margin);
+        updated.landing_margin = costing.landing_margin || (detailed.landing_margin !== null && detailed.landing_margin !== undefined ? String(detailed.landing_margin) : prev.landing_margin);
+        return updated;
+      });
+    } else if (detailRes.status === 'rejected') {
+      console.warn('Could not refresh product details:', detailRes.reason);
+    }
+
+    if (barcodeRes.status === 'fulfilled' && Array.isArray(barcodeRes.value)) {
+      const res = barcodeRes.value;
+      setEditingProductBarcodes(res);
+      setVariants(prev => prev.map(v => {
+        if (!v.id) return v;
+        const match = res.find(b => b.variant_id && String(b.variant_id) === String(v.id) && !Number(b.is_primary));
+        return match ? { ...v, barcode: match.barcode || v.barcode || '' } : v;
+      }));
+    } else {
+      setEditingProductBarcodes([]);
+    }
+    setLoadingProductBarcodes(false);
+
+    if (historyRes.status === 'fulfilled' && Array.isArray(historyRes.value)) {
+      setPurchaseRateHistory(historyRes.value);
+    } else {
+      setPurchaseRateHistory([]);
+    }
+    setLoadingPurchaseRateHistory(false);
   };
 
   const handleDeleteProductBarcode = async (barcodeItem) => {
@@ -1792,6 +1800,9 @@ export default function AdminProductsPage() {
     });
   }, [products, categories, deferredSearch, categoryFilter, brandFilter, genderFilter, stockFilter, badgeFilter, statusFilter, channelFilter, sortBy]);
 
+  const productsPagination = usePagination(filtered, 20);
+  const paginatedProducts = productsPagination.paginatedItems;
+
   return (
     <div className="admin-layout">
       <Sidebar />
@@ -1803,9 +1814,6 @@ export default function AdminProductsPage() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '14px' }}>
             <div>
               <h1 style={{ fontSize: '24px', fontWeight: 700, color: 'var(--ink)' }}>Product Catalog &amp; Inventory</h1>
-              <p style={{ color: 'var(--muted)', fontSize: '13px', marginTop: '4px' }}>
-                Manage all items, category mappings, stock levels, variants, and product barcodes.
-              </p>
             </div>
             <div style={{ display: 'flex', gap: '10px' }}>
               <Link
@@ -2118,7 +2126,7 @@ export default function AdminProductsPage() {
                       </td>
                     </tr>
                   ) : (
-                    filtered.map(p => {
+                    paginatedProducts.map(p => {
                       const img = p.primary_image || (p.gallery && p.gallery[0]) || (p.images && p.images[0]) || '/assets/brand-logo.png';
                       const totalStock = getProductStock(p);
                       return (
@@ -2308,6 +2316,14 @@ export default function AdminProductsPage() {
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={productsPagination.page}
+              totalItems={productsPagination.totalItems}
+              pageSize={productsPagination.pageSize}
+              onPageChange={productsPagination.setPage}
+              onPageSizeChange={productsPagination.setPageSize}
+              itemLabel="products"
+            />
           </div>
         </div>
       </div>
@@ -4736,45 +4752,45 @@ export default function AdminProductsPage() {
         </div>
       </Modal>
       {/* Pick Variant Color from Uploaded Product Images Modal */}
-      <VariantImageColorPickerModal
-        isOpen={colorPickerVariantIdx !== null}
-        onClose={() => setColorPickerVariantIdx(null)}
-        images={(() => {
-          if (colorPickerVariantIdx === null) return [];
-          const list = [];
-          const seen = new Set();
-          const add = (url, label) => {
-            if (!url || typeof url !== 'string' || seen.has(url)) return;
-            seen.add(url);
-            list.push({ url, label });
-          };
-          const targetVar = variants[colorPickerVariantIdx];
-          if (targetVar?.image_url) add(targetVar.image_url, 'This Variant');
-          if (selectedFilePreviewUrl) add(selectedFilePreviewUrl, 'Selected Cover');
-          if (selectedExistingCoverUrl) add(selectedExistingCoverUrl, 'Selected Cover');
-          if (editingProduct?.primary_image) add(editingProduct.primary_image, 'Product Cover');
-          (productImages || []).forEach((img, gIdx) => {
-            add(img.image_url, img.is_primary ? 'Primary Image' : `Gallery #${gIdx + 1}`);
-          });
-          variants.forEach((vr, vIdx) => {
-            if (vr?.image_url) add(vr.image_url, vr.color_name ? `Variant: ${vr.color_name}` : `Variant #${vIdx + 1}`);
-          });
-          return list;
-        })()}
-        initialColor={colorPickerVariantIdx !== null ? (variants[colorPickerVariantIdx]?.color_hex || '#000000') : '#000000'}
-        initialColorName={colorPickerVariantIdx !== null ? (variants[colorPickerVariantIdx]?.color_name || '') : ''}
-        onApply={({ color_hex, color_name }) => {
-          if (colorPickerVariantIdx === null) return;
-          setVariants((prev) => prev.map((vr, i) => {
-            if (i !== colorPickerVariantIdx) return vr;
-            return {
-              ...vr,
-              color_hex: color_hex || vr.color_hex,
-              ...(color_name ? { color_name } : {})
+      {colorPickerVariantIdx !== null && (
+        <VariantImageColorPickerModal
+          isOpen={true}
+          onClose={() => setColorPickerVariantIdx(null)}
+          images={(() => {
+            const list = [];
+            const seen = new Set();
+            const add = (url, label) => {
+              if (!url || typeof url !== 'string' || seen.has(url)) return;
+              seen.add(url);
+              list.push({ url, label });
             };
-          }));
-        }}
-      />
+            const targetVar = variants[colorPickerVariantIdx];
+            if (targetVar?.image_url) add(targetVar.image_url, 'This Variant');
+            if (selectedFilePreviewUrl) add(selectedFilePreviewUrl, 'Selected Cover');
+            if (selectedExistingCoverUrl) add(selectedExistingCoverUrl, 'Selected Cover');
+            if (editingProduct?.primary_image) add(editingProduct.primary_image, 'Product Cover');
+            (productImages || []).forEach((img, gIdx) => {
+              add(img.image_url, img.is_primary ? 'Primary Image' : `Gallery #${gIdx + 1}`);
+            });
+            variants.forEach((vr, vIdx) => {
+              if (vr?.image_url) add(vr.image_url, vr.color_name ? `Variant: ${vr.color_name}` : `Variant #${vIdx + 1}`);
+            });
+            return list;
+          })()}
+          initialColor={variants[colorPickerVariantIdx]?.color_hex || '#000000'}
+          initialColorName={variants[colorPickerVariantIdx]?.color_name || ''}
+          onApply={({ color_hex, color_name }) => {
+            setVariants((prev) => prev.map((vr, i) => {
+              if (i !== colorPickerVariantIdx) return vr;
+              return {
+                ...vr,
+                color_hex: color_hex || vr.color_hex,
+                ...(color_name ? { color_name } : {})
+              };
+            }));
+          }}
+        />
+      )}
 
       {/* Click-to-View Product Image Popup */}
       <Modal

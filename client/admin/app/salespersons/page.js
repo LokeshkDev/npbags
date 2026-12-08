@@ -6,6 +6,7 @@ import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import {
   getAdminSalespersonReport,
   createAdminSalesperson,
@@ -164,6 +165,13 @@ export default function AdminSalespersonsPage() {
       (s.phone && s.phone.toLowerCase().includes(q))
     );
   });
+
+  const staffPagination = usePagination(filteredStaff, 10);
+  const paginatedStaff = staffPagination.paginatedItems;
+
+  const recentSalesList = Array.isArray(report?.recent_sales) ? report.recent_sales : [];
+  const salesPagination = usePagination(recentSalesList, 10);
+  const paginatedRecentSales = salesPagination.paginatedItems;
 
   const formatCurrency = (val) => {
     return `₹${Number(val || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -501,7 +509,7 @@ export default function AdminSalespersonsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredStaff.map((staff, idx) => (
+                    {paginatedStaff.map((staff, idx) => (
                       <tr
                         key={staff.id}
                         style={{
@@ -663,6 +671,16 @@ export default function AdminSalespersonsPage() {
                 </table>
               </div>
             )}
+            {!loading && filteredStaff.length > 0 && (
+              <PaginationBar
+                page={staffPagination.page}
+                totalItems={staffPagination.totalItems}
+                pageSize={staffPagination.pageSize}
+                onPageChange={staffPagination.setPage}
+                onPageSizeChange={staffPagination.setPageSize}
+                itemLabel="staff"
+              />
+            )}
           </div>
 
           {/* Recent Attributed Orders Stream */}
@@ -695,7 +713,7 @@ export default function AdminSalespersonsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {report.recent_sales.map((order, oIdx) => (
+                    {paginatedRecentSales.map((order, oIdx) => (
                       <tr key={order.id || oIdx} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '10px 18px', color: '#64748b', fontSize: '12px' }}>
                           {formatDate(order.created_at)}
@@ -725,6 +743,16 @@ export default function AdminSalespersonsPage() {
                   </tbody>
                 </table>
               </div>
+            )}
+            {recentSalesList.length > 0 && (
+              <PaginationBar
+                page={salesPagination.page}
+                totalItems={salesPagination.totalItems}
+                pageSize={salesPagination.pageSize}
+                onPageChange={salesPagination.setPage}
+                onPageSizeChange={salesPagination.setPageSize}
+                itemLabel="sales"
+              />
             )}
           </div>
 

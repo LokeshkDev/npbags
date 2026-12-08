@@ -1,12 +1,17 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Icon } from './Icons';
-import { CameraCaptureModal } from './CameraCaptureModal';
 import { ExistingImageButton } from './ExistingImageButton';
 import { Modal } from './Modal';
 import { resolveAdminImageUrl } from '../lib/api';
 import { compressImageFile } from '../lib/imageCapture';
+
+const CameraCaptureModal = dynamic(
+  () => import('./CameraCaptureModal').then((m) => m.CameraCaptureModal),
+  { ssr: false }
+);
 
 export function ImageUploader({
   label = 'Upload Image',
@@ -140,7 +145,7 @@ export function ImageUploader({
         </div>
       </div>
 
-      {enableCamera && (
+      {enableCamera && cameraOpen && (
         <CameraCaptureModal
           isOpen={cameraOpen}
           onClose={() => setCameraOpen(false)}

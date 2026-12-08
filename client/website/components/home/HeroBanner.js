@@ -148,6 +148,9 @@ export function HeroBanner({ data }) {
             src={single.image}
             alt={single.title}
             className="hero-banner__img"
+            loading="eager"
+            fetchPriority="high"
+            decoding="async"
           />
         </Link>
       </section>
@@ -189,6 +192,8 @@ export function HeroBanner({ data }) {
                   alt={slide.title}
                   className="hero-banner__img"
                   loading={idx === 0 ? 'eager' : 'lazy'}
+                  fetchPriority={idx === 0 ? 'high' : undefined}
+                  decoding="async"
                 />
               </Link>
             </div>

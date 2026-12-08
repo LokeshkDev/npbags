@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
+import { PaginationBar } from '../../components/PaginationBar';
 import { getAdminAuditLogs } from '../../lib/api';
 
 export default function AdminAuditLogsPage() {
@@ -12,6 +13,7 @@ export default function AdminAuditLogsPage() {
   const [loading, setLoading] = useState(true);
   const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [totalPages, setTotalPages] = useState(1);
 
   // Filters
@@ -30,7 +32,7 @@ export default function AdminAuditLogsPage() {
       setLoading(true);
       const params = {
         page,
-        limit: 30
+        limit: pageSize
       };
 
       if (actionFilter !== 'all') params.action = actionFilter;
@@ -60,7 +62,7 @@ export default function AdminAuditLogsPage() {
       if (res && Array.isArray(res.logs)) {
         setLogs(res.logs);
         setTotalCount(res.total || 0);
-        setTotalPages(res.totalPages || Math.ceil((res.total || 0) / 30) || 1);
+        setTotalPages(res.totalPages || Math.ceil((res.total || 0) / pageSize) || 1);
       } else if (Array.isArray(res)) {
         setLogs(res);
         setTotalCount(res.length);
@@ -73,7 +75,7 @@ export default function AdminAuditLogsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, actionFilter, entityFilter, dateRangePreset, startDate, endDate, searchQuery]);
+  }, [page, pageSize, actionFilter, entityFilter, dateRangePreset, startDate, endDate, searchQuery]);
 
   useEffect(() => {
     fetchLogs();
@@ -539,48 +541,19 @@ export default function AdminAuditLogsPage() {
             )}
 
             {/* Pagination Controls */}
-            {totalPages > 1 && (
-              <div style={{ padding: '14px 20px', borderTop: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ fontSize: '12px', color: '#64748b' }}>
-                  Showing page <strong>{page}</strong> of <strong>{totalPages}</strong> ({totalCount} total entries)
-                </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button
-                    type="button"
-                    disabled={page <= 1}
-                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '6px',
-                      background: page <= 1 ? '#f1f5f9' : '#ffffff',
-                      border: '1px solid #cbd5e1',
-                      color: page <= 1 ? '#94a3b8' : '#0f172a',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: page <= 1 ? 'not-allowed' : 'pointer'
-                    }}
-                  >
-                    &larr; Previous
-                  </button>
-                  <button
-                    type="button"
-                    disabled={page >= totalPages}
-                    onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '6px',
-                      background: page >= totalPages ? '#f1f5f9' : '#ffffff',
-                      border: '1px solid #cbd5e1',
-                      color: page >= totalPages ? '#94a3b8' : '#0f172a',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: page >= totalPages ? 'not-allowed' : 'pointer'
-                    }}
-                  >
-                    Next &rarr;
-                  </button>
-                </div>
-              </div>
+            {!loading && totalCount > 0 && (
+              <PaginationBar
+                page={page}
+                totalItems={totalCount}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={(nextSize) => {
+                  setPageSize(nextSize);
+                  setPage(1);
+                }}
+                totalPagesOverride={totalPages}
+                itemLabel="logs"
+              />
             )}
           </div>
 

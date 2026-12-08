@@ -11,25 +11,43 @@ export function CartProvider({ children }) {
   const [toast, setToast] = useState('');
   const [freeShippingThreshold, setFreeShippingThreshold] = useState(499);
 
-  // Initialize cart from localStorage
+  // Initialize cart from localStorage and lazily hydrate delivery settings
   useEffect(() => {
+    let hasSavedItems = false;
     try {
       const saved = localStorage.getItem('storefront_cart');
       if (saved) {
-        setCart(JSON.parse(saved));
+        const parsed = JSON.parse(saved);
+        setCart(parsed);
+        hasSavedItems = Array.isArray(parsed) && parsed.length > 0;
       }
     } catch (e) {
       setCart([]);
     }
 
-    // Fetch delivery settings for free delivery threshold (uses NEXT_PUBLIC_API_URL)
-    getDeliverySettings()
-      .then(data => {
-        if (data && data.free_delivery_threshold) {
-          setFreeShippingThreshold(parseFloat(data.free_delivery_threshold));
-        }
-      })
-      .catch(() => {});
+    const loadDeliveryThreshold = () => {
+      getDeliverySettings()
+        .then(data => {
+          if (data && data.free_delivery_threshold) {
+            setFreeShippingThreshold(parseFloat(data.free_delivery_threshold));
+          }
+        })
+        .catch(() => {});
+    };
+
+    // If cart already has items, fetch immediately; otherwise defer out of the critical first-paint window
+    if (hasSavedItems) {
+      loadDeliveryThreshold();
+      return;
+    }
+
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const idleId = window.requestIdleCallback(loadDeliveryThreshold, { timeout: 2500 });
+      return () => window.cancelIdleCallback(idleId);
+    }
+
+    const timerId = setTimeout(loadDeliveryThreshold, 1500);
+    return () => clearTimeout(timerId);
   }, []);
 
   const saveCart = (newCart) => {

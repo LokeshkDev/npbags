@@ -1,5 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
+import '../../styles/shop.css';
 
 export const metadata = {
   title: 'Editorial & Journal — Everyday, Elevated | NP Grand',

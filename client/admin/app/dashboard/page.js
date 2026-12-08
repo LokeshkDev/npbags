@@ -2,10 +2,12 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Icon } from '../../components/Icons';
 import { Modal } from '../../components/Modal';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { usePOSModal } from '../../lib/pos-modal-context';
 import { useAdminAuth } from '../../lib/auth';
 import {
@@ -17,6 +19,11 @@ import {
   pushAdminStockToMainBranch,
   resolveAdminImageUrl
 } from '../../lib/api';
+
+const BillPreviewModal = dynamic(
+  () => import('../../components/BillPreviewModal').then((m) => m.BillPreviewModal),
+  { ssr: false }
+);
 
 export default function AdminDashboardPage() {
   const { openPOS } = usePOSModal();
@@ -42,6 +49,7 @@ export default function AdminDashboardPage() {
   const [soldProductsSearch, setSoldProductsSearch] = useState('');
   const [soldProductsSort, setSoldProductsSort] = useState('qty_desc'); // 'qty_desc' | 'revenue_desc' | 'name_asc'
   const [previewProductImage, setPreviewProductImage] = useState(null);
+  const [viewingBill, setViewingBill] = useState(null);
 
   // Aging alerts state (Products in stock > 60 days)
   const [agingData, setAgingData] = useState({
@@ -191,8 +199,11 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     fetchAnalytics();
+  }, [fetchAnalytics]);
+
+  useEffect(() => {
     fetchAgingAlerts();
-  }, [fetchAnalytics, fetchAgingAlerts]);
+  }, [fetchAgingAlerts]);
 
   // Real-time synchronization: refresh data whenever orders are placed or edited
   useEffect(() => {
@@ -255,20 +266,7 @@ export default function AdminDashboardPage() {
 
   // Safe memoized accessors preventing undefined length errors
   const chartSeries = useMemo(() => Array.isArray(data?.chart_series) ? data.chart_series : [], [data?.chart_series]);
-  const topProducts = useMemo(() => Array.isArray(data?.top_products) ? data.top_products : [], [data?.top_products]);
-  const paymentMethods = useMemo(() => Array.isArray(data?.payment_methods) ? data.payment_methods : [], [data?.payment_methods]);
-  const recentFeed = useMemo(() => Array.isArray(data?.recent_feed) ? data.recent_feed : [], [data?.recent_feed]);
-  const movedProducts = useMemo(() => Array.isArray(data?.moved_products) ? data.moved_products : [], [data?.moved_products]);
-  const todayMovedProducts = useMemo(() => Array.isArray(data?.today_moved_products) ? data.today_moved_products : [], [data?.today_moved_products]);
   const branchSoldItems = useMemo(() => Array.isArray(data?.branch_sold_items) ? data.branch_sold_items : [], [data?.branch_sold_items]);
-
-  const branchSummary = useMemo(() => {
-    return data?.branch_inventory_summary || {
-      total_allocated_units: movedProducts.reduce((sum, p) => sum + (p.total_allocated || (p.stock || 0) + (p.sold_qty || 0)), 0),
-      total_sold_units: movedProducts.reduce((sum, p) => sum + (p.sold_qty || 0), 0),
-      total_remaining_units: movedProducts.reduce((sum, p) => sum + (p.remaining_qty ?? p.stock ?? 0), 0)
-    };
-  }, [data?.branch_inventory_summary, movedProducts]);
 
   const agingProductsList = useMemo(() => {
     if (!agingData) return [];
@@ -276,6 +274,23 @@ export default function AdminDashboardPage() {
     if (Array.isArray(agingData.products)) return agingData.products;
     return [];
   }, [agingData]);
+
+  const filteredAgingProducts = useMemo(() => {
+    return agingProductsList.filter((p) => {
+      if (agingFilter === '60_90') return p.days_in_stock >= 60 && p.days_in_stock < 90;
+      if (agingFilter === '90_plus') return p.days_in_stock >= 90;
+      return true;
+    });
+  }, [agingProductsList, agingFilter]);
+
+  const agingPagination = usePagination(filteredAgingProducts, 10);
+  const paginatedAgingProducts = agingPagination.paginatedItems;
+
+  const soldPagination = usePagination(filteredSoldProducts, 10);
+  const paginatedSoldProducts = soldPagination.paginatedItems;
+
+  const barBillsPagination = usePagination(barBills, 10);
+  const paginatedBarBills = barBillsPagination.paginatedItems;
 
   const agingSummary = useMemo(() => {
     return agingData?.summary || {
@@ -348,14 +363,6 @@ export default function AdminDashboardPage() {
     return '₹' + Number(num || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
   };
 
-  const getStatusBadge = (status) => {
-    const s = (status || '').toLowerCase();
-    if (s === 'delivered' || s === 'paid' || s === 'completed') return 'badge-success';
-    if (s === 'shipped') return 'badge-info';
-    if (s === 'cancelled' || s === 'refunded') return 'badge-danger';
-    return 'badge-warning';
-  };
-
   return (
     <div className="admin-layout">
       <Sidebar />
@@ -380,27 +387,7 @@ export default function AdminDashboardPage() {
                 <h1 style={{ fontSize: '22px', fontWeight: 900, color: '#0f172a', margin: 0, letterSpacing: '-0.02em' }}>
                   Store Executive Analytics
                 </h1>
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    padding: '3px 9px',
-                    borderRadius: '20px',
-                    background: '#ecfdf5',
-                    color: '#065935',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    border: '1px solid #a7f3d0'
-                  }}
-                >
-                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#059669', display: 'inline-block' }} />
-                  Live Omnichannel Telemetry
-                </span>
               </div>
-              <p style={{ color: '#64748b', fontSize: '12.5px', marginTop: '3px' }}>
-                Real-time performance across Website Ecommerce &amp; In-Store POS Register
-              </p>
             </div>
 
             {/* Quick Actions */}
@@ -569,103 +556,6 @@ export default function AdminDashboardPage() {
                 </button>
               </div>
             )}
-          </div>
-
-          {/* 3. DEDICATED "TODAY'S SALES & REGISTER PERFORMANCE" HERO CARD */}
-          <div
-            style={{
-              background: 'linear-gradient(135deg, #0b1120 0%, #0f172a 100%)',
-              borderRadius: '14px',
-              border: '1px solid #1e293b',
-              padding: '24px 28px',
-              marginBottom: '26px',
-              boxShadow: '0 8px 24px rgba(15, 23, 42, 0.25)',
-              color: '#ffffff',
-              position: 'relative',
-              overflow: 'hidden'
-            }}
-          >
-            {/* Background accent glow */}
-            <div
-              style={{
-                position: 'absolute',
-                top: '-50px',
-                right: '-50px',
-                width: '260px',
-                height: '260px',
-                borderRadius: '50%',
-                background: 'radial-gradient(circle, rgba(6, 89, 53, 0.35) 0%, rgba(6, 89, 53, 0) 70%)',
-                pointerEvents: 'none'
-              }}
-            />
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '10px' }}>
-              <div>
-                <span style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.08em', color: '#10b981', textTransform: 'uppercase' }}>
-                  TODAY&apos;S STORE CASHIER &amp; ONLINE SNAPSHOT
-                </span>
-                <h2 style={{ fontSize: '18px', fontWeight: 800, color: '#f8fafc', margin: '4px 0 0' }}>
-                  Today&apos;s Live Register Performance (00:00 &bull; {new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })})
-                </h2>
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <span style={{ padding: '4px 10px', borderRadius: '6px', background: 'rgba(255,255,255,0.08)', fontSize: '11.5px', fontWeight: 700, color: '#94a3b8' }}>
-                  Average Bill: <strong style={{ color: '#ffffff' }}>{formatCurrency(data.today.aov)}</strong>
-                </span>
-                <span style={{ padding: '4px 10px', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.15)', fontSize: '11.5px', fontWeight: 800, color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)' }}>
-                  Total Orders: {data.today.total_orders}
-                </span>
-              </div>
-            </div>
-
-            {/* 4 Hero Counters for Today */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '16px' }}>
-              {/* Today Combined */}
-              <div style={{ background: 'rgba(255, 255, 255, 0.05)', borderRadius: '10px', padding: '16px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', fontWeight: 700 }}>TODAY&apos;S COMBINED SALES</div>
-                <div style={{ fontSize: '26px', fontWeight: 900, color: '#ffffff', margin: '6px 0 2px' }}>
-                  {formatCurrency(data.today.total_sales)}
-                </div>
-                <div style={{ fontSize: '11.5px', color: '#34d399', fontWeight: 700 }}>
-                  {data.today.total_orders} transactions today
-                </div>
-              </div>
-
-              {/* Today POS Walk-in */}
-              <div style={{ background: 'rgba(6, 89, 53, 0.18)', borderRadius: '10px', padding: '16px', border: '1px solid rgba(16, 185, 129, 0.25)' }}>
-                <div style={{ fontSize: '11.5px', color: '#6ee7b7', fontWeight: 700 }}>TODAY&apos;S IN-STORE POS BILLING</div>
-                <div style={{ fontSize: '26px', fontWeight: 900, color: '#10b981', margin: '6px 0 2px' }}>
-                  {formatCurrency(data.today.pos_sales)}
-                </div>
-                <div style={{ fontSize: '11.5px', color: '#a7f3d0', display: 'flex', gap: '10px' }}>
-                  <span>Cash: <strong>{formatCurrency(data.today.pos_cash)}</strong></span>
-                  <span>UPI: <strong>{formatCurrency(data.today.pos_upi)}</strong></span>
-                </div>
-              </div>
-
-              {/* Today Online Ecommerce */}
-              <div style={{ background: 'rgba(99, 102, 241, 0.12)', borderRadius: '10px', padding: '16px', border: '1px solid rgba(129, 140, 248, 0.25)' }}>
-                <div style={{ fontSize: '11.5px', color: '#a5b4fc', fontWeight: 700 }}>TODAY&apos;S ONLINE STORE ORDERS</div>
-                <div style={{ fontSize: '26px', fontWeight: 900, color: '#818cf8', margin: '6px 0 2px' }}>
-                  {formatCurrency(data.today.online_sales)}
-                </div>
-                <div style={{ fontSize: '11.5px', color: '#c7d2fe', fontWeight: 700 }}>
-                  {data.today.online_orders} web order(s) placed
-                </div>
-              </div>
-
-              {/* Register Status & Cash in Drawer */}
-              <div style={{ background: 'rgba(255, 255, 255, 0.05)', borderRadius: '10px', padding: '16px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', fontWeight: 700 }}>DRAWER CASH COLLECTED</div>
-                <div style={{ fontSize: '26px', fontWeight: 900, color: '#f59e0b', margin: '6px 0 2px' }}>
-                  {formatCurrency(data.today.pos_cash)}
-                </div>
-                <div style={{ fontSize: '11.5px', color: '#cbd5e1' }}>
-                  Physical cash received at register
-                </div>
-              </div>
-            </div>
           </div>
 
           {/* 4. DUAL-STREAM KPI GRID (Online vs Walk-in for Selected Period) */}
@@ -1126,7 +1016,7 @@ export default function AdminDashboardPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {barBills.map((bill, bIdx) => {
+                          {paginatedBarBills.map((bill, bIdx) => {
                             const isPosBill = String(bill.order_type || '').toLowerCase() === 'pos';
                             return (
                               <tr key={bill.id || bIdx} style={{ borderBottom: '1px solid #f1f5f9', background: bIdx % 2 === 0 ? '#ffffff' : '#fcfcfc' }}>
@@ -1179,130 +1069,43 @@ export default function AdminDashboardPage() {
                                   {formatCurrency(bill.total_amount)}
                                 </td>
                                 <td style={{ padding: '9px 14px', textAlign: 'center' }}>
-                                  <Link
-                                    href={`/orders?search=${encodeURIComponent(bill.order_number || '')}`}
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewingBill(bill)}
                                     style={{
-                                      padding: '4px 9px',
+                                      padding: '4px 10px',
                                       borderRadius: '5px',
                                       border: '1px solid #cbd5e1',
                                       background: '#f8fafc',
                                       color: '#0f172a',
                                       fontSize: '11px',
                                       fontWeight: 800,
-                                      textDecoration: 'none',
+                                      cursor: 'pointer',
                                       whiteSpace: 'nowrap'
                                     }}
                                   >
                                     View Bill
-                                  </Link>
+                                  </button>
                                 </td>
                               </tr>
                             );
                           })}
                         </tbody>
                       </table>
+                      <PaginationBar
+                        page={barBillsPagination.page}
+                        totalItems={barBillsPagination.totalItems}
+                        pageSize={barBillsPagination.pageSize}
+                        onPageChange={barBillsPagination.setPage}
+                        onPageSizeChange={barBillsPagination.setPageSize}
+                        itemLabel="bills"
+                        compact={true}
+                      />
                     </div>
                   )
                 )}
               </div>
             )}
-          </div>
-
-          {/* 6. SUPPORTING OPERATIONAL METRICS: TOP PRODUCTS & PAYMENT MODES */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px', marginBottom: '26px' }}>
-
-            {/* Top 5 Best-Selling Products */}
-            <div style={{ background: '#ffffff', borderRadius: '12px', border: '1.5px solid #e2e8f0', padding: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-                <h4 style={{ fontSize: '14.5px', fontWeight: 800, color: '#0f172a', margin: 0 }}>
-                  Top 5 Best-Selling Products
-                </h4>
-                <Link href="/products" style={{ fontSize: '11.5px', fontWeight: 700, color: '#065935', textDecoration: 'none' }}>
-                  Manage Catalog &rarr;
-                </Link>
-              </div>
-
-              {topProducts.length === 0 ? (
-                <div style={{ padding: '28px', textAlign: 'center', color: '#94a3b8', fontSize: '12px' }}>
-                  No item sales recorded in this timeframe.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {topProducts.map((p, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '9px 12px',
-                        background: '#f8fafc',
-                        borderRadius: '8px',
-                        border: '1px solid #f1f5f9'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <span style={{ width: '22px', height: '22px', borderRadius: '50%', background: idx === 0 ? '#fef3c7' : '#e2e8f0', color: idx === 0 ? '#b45309' : '#475569', fontSize: '11px', fontWeight: 900, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          {idx + 1}
-                        </span>
-                        <div>
-                          <div style={{ fontWeight: 800, fontSize: '13px', color: '#1e293b' }}>{p.name}</div>
-                          <div style={{ fontSize: '11px', color: '#64748b' }}>{p.units_sold} units sold</div>
-                        </div>
-                      </div>
-                      <div style={{ textAlign: 'right', fontWeight: 900, fontSize: '13.5px', color: '#065935' }}>
-                        {formatCurrency(p.revenue)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Payment Method Distribution */}
-            <div style={{ background: '#ffffff', borderRadius: '12px', border: '1.5px solid #e2e8f0', padding: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-                <h4 style={{ fontSize: '14.5px', fontWeight: 800, color: '#0f172a', margin: 0 }}>
-                  Payment Mode Distribution
-                </h4>
-                <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#64748b' }}>
-                  Total Collected: {formatCurrency(data.period_totals.total_sales)}
-                </span>
-              </div>
-
-              {paymentMethods.length === 0 ? (
-                <div style={{ padding: '28px', textAlign: 'center', color: '#94a3b8', fontSize: '12px' }}>
-                  No payment data in this period.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  {paymentMethods.map((pm, idx) => {
-                    const percentage = data.period_totals.total_sales > 0
-                      ? Math.round((pm.amount / data.period_totals.total_sales) * 100)
-                      : 0;
-
-                    return (
-                      <div key={idx}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
-                          <span style={{ textTransform: 'uppercase' }}>{pm.method} ({pm.count} bills)</span>
-                          <span style={{ color: '#065935' }}>{formatCurrency(pm.amount)} ({percentage}%)</span>
-                        </div>
-                        <div style={{ width: '100%', height: '8px', background: '#f1f5f9', borderRadius: '4px', overflow: 'hidden' }}>
-                          <div
-                            style={{
-                              width: `${percentage}%`,
-                              height: '100%',
-                              background: pm.method.toLowerCase() === 'cash' ? '#059669' : pm.method.toLowerCase() === 'upi' ? '#6366f1' : '#f59e0b',
-                              borderRadius: '4px'
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           </div>
 
           {/* 6.5. PRODUCT AGING & SLOW-MOVING STOCK ALERTS (60+ DAYS IN STOCK) */}
@@ -1465,12 +1268,7 @@ export default function AdminDashboardPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {agingProductsList
-                      .filter(p => {
-                        if (agingFilter === '60_90') return p.days_in_stock >= 60 && p.days_in_stock < 90;
-                        if (agingFilter === '90_plus') return p.days_in_stock >= 90;
-                        return true;
-                      })
+                    {paginatedAgingProducts
                       .map((p) => {
                         const isDead = p.days_in_stock >= 90;
                         return (
@@ -1556,6 +1354,15 @@ export default function AdminDashboardPage() {
                       })}
                   </tbody>
                 </table>
+                <PaginationBar
+                  page={agingPagination.page}
+                  totalItems={agingPagination.totalItems}
+                  pageSize={agingPagination.pageSize}
+                  onPageChange={agingPagination.setPage}
+                  onPageSizeChange={agingPagination.setPageSize}
+                  itemLabel="products"
+                  compact={true}
+                />
               </div>
             )}
           </div>
@@ -1693,7 +1500,7 @@ export default function AdminDashboardPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredSoldProducts.map((item, idx) => {
+                    {paginatedSoldProducts.map((item, idx) => {
                       const lastSaleDate = item.last_sold_at ? new Date(item.last_sold_at) : null;
                       return (
                         <tr
@@ -1705,7 +1512,7 @@ export default function AdminDashboardPage() {
                           }}
                         >
                           <td style={{ padding: '12px 16px', textAlign: 'center', color: '#94a3b8', fontWeight: 700, fontSize: '11px' }}>
-                            {idx + 1}
+                            {soldPagination.startIndex + idx + 1}
                           </td>
                           <td style={{ padding: '12px 16px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -1813,136 +1620,31 @@ export default function AdminDashboardPage() {
                     })}
                   </tbody>
                 </table>
+                <PaginationBar
+                  page={soldPagination.page}
+                  totalItems={soldPagination.totalItems}
+                  pageSize={soldPagination.pageSize}
+                  onPageChange={soldPagination.setPage}
+                  onPageSizeChange={soldPagination.setPageSize}
+                  itemLabel="items"
+                  compact={true}
+                />
               </div>
             )}
           </div>
 
-          {/* 8. LIVE UNIFIED RECENT TRANSACTIONS FEED (Online Orders + POS Bills) */}
-          <div style={{ background: '#ffffff', borderRadius: '14px', border: '1.5px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 2px 6px rgba(0,0,0,0.03)' }}>
-            <div style={{ padding: '16px 22px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <h3 style={{ fontSize: '15px', fontWeight: 900, color: '#0f172a', margin: 0 }}>
-                  Recent Transactions &amp; Walk-in Bills
-                </h3>
-                <div style={{ fontSize: '11.5px', color: '#64748b' }}>Latest store bills and ecommerce orders</div>
-              </div>
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <Link href="/pos" className="admin-btn admin-btn-outline" style={{ fontSize: '11.5px', padding: '5px 12px' }}>
-                  Walk-in Register &rarr;
-                </Link>
-                <Link href="/orders" className="admin-btn admin-btn-primary" style={{ fontSize: '11.5px', padding: '5px 12px' }}>
-                  All Orders &rarr;
-                </Link>
-              </div>
-            </div>
-
-            <table className="admin-table" style={{ width: '100%', margin: 0 }}>
-              <thead>
-                <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '11px', fontWeight: 800 }}>
-                  <th style={{ padding: '10px 18px' }}>TRANSACTION / ORDER #</th>
-                  <th style={{ padding: '10px 18px' }}>STREAM</th>
-                  <th style={{ padding: '10px 18px' }}>CUSTOMER</th>
-                  <th style={{ padding: '10px 18px' }}>PAYMENT</th>
-                  <th style={{ padding: '10px 18px' }}>STATUS</th>
-                  <th style={{ padding: '10px 18px', textAlign: 'right' }}>TOTAL</th>
-                  <th style={{ padding: '10px 18px', textAlign: 'center' }}>ACTION</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentFeed.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '36px', color: '#94a3b8', fontSize: '13px' }}>
-                      No transactions recorded yet.
-                    </td>
-                  </tr>
-                ) : (
-                  recentFeed.map((o) => {
-                    const isPOS = (o.order_type || '').toLowerCase() === 'pos';
-                    return (
-                      <tr key={o.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '12px 18px' }}>
-                          <span style={{ fontFamily: 'monospace', fontWeight: 900, color: isPOS ? '#065935' : '#4338ca', fontSize: '13px' }}>
-                            {o.order_number}
-                          </span>
-                        </td>
-                        <td style={{ padding: '12px 18px' }}>
-                          <span
-                            style={{
-                              padding: '3px 8px',
-                              borderRadius: '4px',
-                              fontSize: '10.5px',
-                              fontWeight: 800,
-                              background: isPOS ? '#ecfdf5' : '#e0e7ff',
-                              color: isPOS ? '#065935' : '#3730a3'
-                            }}
-                          >
-                            {isPOS ? 'WALK-IN POS' : 'ONLINE WEB'}
-                          </span>
-                        </td>
-                        <td style={{ padding: '12px 18px' }}>
-                          <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '13px' }}>{o.customer_name}</div>
-                          {o.customer_phone && (
-                            <div style={{ fontSize: '11px', color: '#64748b' }}>{o.customer_phone}</div>
-                          )}
-                        </td>
-                        <td style={{ padding: '12px 18px', fontSize: '12px', fontWeight: 700, color: '#475569' }}>
-                          {(o.payment_method || 'Cash').toUpperCase()}
-                        </td>
-                        <td style={{ padding: '12px 18px' }}>
-                          <span className={`badge ${getStatusBadge(o.order_status)}`}>
-                            {(o.order_status || 'Paid').toUpperCase()}
-                          </span>
-                        </td>
-                        <td style={{ padding: '12px 18px', textAlign: 'right', fontWeight: 900, fontSize: '13.5px', color: '#0f172a' }}>
-                          {formatCurrency(o.total_amount)}
-                        </td>
-                        <td style={{ padding: '12px 18px', textAlign: 'center' }}>
-                          {isPOS ? (
-                            <button
-                              type="button"
-                              onClick={() => openPOS(o)}
-                              style={{
-                                padding: '4px 9px',
-                                borderRadius: '5px',
-                                background: '#b45309',
-                                color: '#ffffff',
-                                border: 'none',
-                                fontSize: '11px',
-                                fontWeight: 800,
-                                cursor: 'pointer'
-                              }}
-                              title="Edit this walk-in bill in POS popup"
-                            >
-                              Edit Bill
-                            </button>
-                          ) : (
-                            <Link
-                              href="/orders"
-                              style={{
-                                padding: '4px 9px',
-                                borderRadius: '5px',
-                                background: '#f1f5f9',
-                                color: '#334155',
-                                border: '1px solid #cbd5e1',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                textDecoration: 'none'
-                              }}
-                            >
-                              View
-                            </Link>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
         </div>
       </div>
+
+      {/* View Bill Details Popup */}
+      {viewingBill && (
+        <BillPreviewModal
+          bill={viewingBill}
+          onClose={() => setViewingBill(null)}
+          onEditPOS={openPOS}
+          onPreviewImage={setPreviewProductImage}
+        />
+      )}
 
       {/* Product Sales Image Preview Popup */}
       <Modal

@@ -1069,31 +1069,32 @@ async function getOutstandingPurchaseBills(req, res, next) {
       params.push(term, term, term, term);
     }
 
-    const bills = await query(
-      `SELECT pb.*, v.name AS vendor_name, v.company_name AS vendor_company,
-              b.name AS branch_name, b.code AS branch_code,
-              (SELECT COUNT(*) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS item_count
-       FROM purchase_bills pb
-       JOIN vendors v ON pb.vendor_id = v.id
-       LEFT JOIN branches b ON pb.branch_id = b.id
-       ${where}
-       ORDER BY pb.purchase_date ASC, pb.id ASC`,
-      params
-    );
-
-    const vendorTotals = await query(
-      `SELECT pb.vendor_id, v.name AS vendor_name, v.company_name AS vendor_company,
-              COUNT(*) AS bill_count,
-              COALESCE(SUM(pb.grand_total), 0) AS total_bill_amount,
-              COALESCE(SUM(pb.amount_paid), 0) AS total_paid,
-              COALESCE(SUM(pb.outstanding_amount), 0) AS total_outstanding
-       FROM purchase_bills pb
-       JOIN vendors v ON pb.vendor_id = v.id
-       ${where}
-       GROUP BY pb.vendor_id, v.name, v.company_name
-       ORDER BY total_outstanding DESC`,
-      params
-    );
+    const [bills, vendorTotals] = await Promise.all([
+      query(
+        `SELECT pb.*, v.name AS vendor_name, v.company_name AS vendor_company,
+                b.name AS branch_name, b.code AS branch_code,
+                (SELECT COUNT(*) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS item_count
+         FROM purchase_bills pb
+         JOIN vendors v ON pb.vendor_id = v.id
+         LEFT JOIN branches b ON pb.branch_id = b.id
+         ${where}
+         ORDER BY pb.purchase_date ASC, pb.id ASC`,
+        params
+      ),
+      query(
+        `SELECT pb.vendor_id, v.name AS vendor_name, v.company_name AS vendor_company,
+                COUNT(*) AS bill_count,
+                COALESCE(SUM(pb.grand_total), 0) AS total_bill_amount,
+                COALESCE(SUM(pb.amount_paid), 0) AS total_paid,
+                COALESCE(SUM(pb.outstanding_amount), 0) AS total_outstanding
+         FROM purchase_bills pb
+         JOIN vendors v ON pb.vendor_id = v.id
+         ${where}
+         GROUP BY pb.vendor_id, v.name, v.company_name
+         ORDER BY total_outstanding DESC`,
+        params
+      )
+    ]);
 
     return sendSuccess(res, {
       bills,
@@ -1124,31 +1125,33 @@ async function getPurchaseBillById(req, res, next) {
     );
     if (rows.length === 0) return sendError(res, 'Purchase bill not found', 404);
 
-    const items = await query(
-      `SELECT pbi.*, p.slug AS product_slug,
-              p.mrp AS product_mrp, p.purchase_price AS product_purchase_price, p.purchased_rate AS product_purchased_rate,
-              pv.mrp AS variant_mrp, pv.price AS variant_price, pv.sale_price AS variant_sale_price, pv.purchase_price AS variant_purchase_price,
-              COALESCE(NULLIF(pbi.mrp, 0), pv.mrp, p.mrp) AS mrp,
-              COALESCE(pbi.price, pv.price, pv.sale_price, p.price) AS price,
-              COALESCE(pbi.sale_price, pv.sale_price, pv.price, p.sale_price) AS sale_price,
-              COALESCE(pbi.purchase_rate_alias, pv.purchase_rate_alias, p.purchase_rate_alias) AS purchase_rate_alias,
-              p.stock AS product_stock,
-              COALESCE(pv.stock_quantity, p.stock, 0) AS current_stock,
-              COALESCE(pbi.model_name, pv.model_name) AS model_name,
-              pv.model_name AS variant_model_name,
-              pv.color_name, pv.size_name, pv.sku,
-              pv.stock_quantity AS variant_stock_quantity
-       FROM purchase_bill_items pbi
-       LEFT JOIN products p ON pbi.product_id = p.id
-       LEFT JOIN product_variants pv ON pbi.variant_id = pv.id
-       WHERE pbi.purchase_bill_id = ?
-       ORDER BY pbi.id ASC`,
-      [id]
-    );
-    const payments = await query(
-      `SELECT * FROM purchase_bill_payments WHERE purchase_bill_id = ? ORDER BY payment_date DESC, id DESC`,
-      [id]
-    );
+    const [items, payments] = await Promise.all([
+      query(
+        `SELECT pbi.*, p.slug AS product_slug,
+                p.mrp AS product_mrp, p.purchase_price AS product_purchase_price, p.purchased_rate AS product_purchased_rate,
+                pv.mrp AS variant_mrp, pv.price AS variant_price, pv.sale_price AS variant_sale_price, pv.purchase_price AS variant_purchase_price,
+                COALESCE(NULLIF(pbi.mrp, 0), pv.mrp, p.mrp) AS mrp,
+                COALESCE(pbi.price, pv.price, pv.sale_price, p.price) AS price,
+                COALESCE(pbi.sale_price, pv.sale_price, pv.price, p.sale_price) AS sale_price,
+                COALESCE(pbi.purchase_rate_alias, pv.purchase_rate_alias, p.purchase_rate_alias) AS purchase_rate_alias,
+                p.stock AS product_stock,
+                COALESCE(pv.stock_quantity, p.stock, 0) AS current_stock,
+                COALESCE(pbi.model_name, pv.model_name) AS model_name,
+                pv.model_name AS variant_model_name,
+                pv.color_name, pv.size_name, pv.sku,
+                pv.stock_quantity AS variant_stock_quantity
+         FROM purchase_bill_items pbi
+         LEFT JOIN products p ON pbi.product_id = p.id
+         LEFT JOIN product_variants pv ON pbi.variant_id = pv.id
+         WHERE pbi.purchase_bill_id = ?
+         ORDER BY pbi.id ASC`,
+        [id]
+      ),
+      query(
+        `SELECT * FROM purchase_bill_payments WHERE purchase_bill_id = ? ORDER BY payment_date DESC, id DESC`,
+        [id]
+      )
+    ]);
 
     return sendSuccess(res, { ...rows[0], items, payments });
   } catch (error) {
@@ -1989,39 +1992,39 @@ async function getVendorPurchaseHistory(req, res, next) {
   try {
     const { id } = req.params;
 
-    const summaryRows = await query(
-      `SELECT
-         COUNT(*) AS total_bills,
-         COUNT(CASE WHEN payment_status = 'Paid' THEN 1 END) AS paid_bills,
-         COUNT(CASE WHEN payment_status = 'Partially Paid' THEN 1 END) AS partially_paid_bills,
-         COUNT(CASE WHEN payment_status = 'Unpaid' THEN 1 END) AS unpaid_bills,
-         COALESCE(SUM(grand_total), 0) AS total_purchase_value,
-         COALESCE(SUM(amount_paid), 0) AS total_paid,
-         COALESCE(SUM(outstanding_amount), 0) AS total_outstanding
-       FROM purchase_bills
-       WHERE vendor_id = ? AND status <> 'cancelled'`,
-      [id]
-    );
-
-    const bills = await query(
-      `SELECT pb.*,
-              (SELECT COUNT(*) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS item_count,
-              (SELECT COALESCE(SUM(quantity), 0) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS total_quantity
-       FROM purchase_bills pb
-       WHERE pb.vendor_id = ?
-       ORDER BY pb.purchase_date DESC, pb.id DESC`,
-      [id]
-    );
-
-    const payments = await query(
-      `SELECT pbp.*, pb.bill_number, pb.vendor_id
-       FROM purchase_bill_payments pbp
-       JOIN purchase_bills pb ON pbp.purchase_bill_id = pb.id
-       WHERE pb.vendor_id = ?
-       ORDER BY pbp.payment_date DESC, pbp.id DESC
-       LIMIT 100`,
-      [id]
-    );
+    const [summaryRows, bills, payments] = await Promise.all([
+      query(
+        `SELECT
+           COUNT(*) AS total_bills,
+           COUNT(CASE WHEN payment_status = 'Paid' THEN 1 END) AS paid_bills,
+           COUNT(CASE WHEN payment_status = 'Partially Paid' THEN 1 END) AS partially_paid_bills,
+           COUNT(CASE WHEN payment_status = 'Unpaid' THEN 1 END) AS unpaid_bills,
+           COALESCE(SUM(grand_total), 0) AS total_purchase_value,
+           COALESCE(SUM(amount_paid), 0) AS total_paid,
+           COALESCE(SUM(outstanding_amount), 0) AS total_outstanding
+         FROM purchase_bills
+         WHERE vendor_id = ? AND status <> 'cancelled'`,
+        [id]
+      ),
+      query(
+        `SELECT pb.*,
+                (SELECT COUNT(*) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS item_count,
+                (SELECT COALESCE(SUM(quantity), 0) FROM purchase_bill_items pbi WHERE pbi.purchase_bill_id = pb.id) AS total_quantity
+         FROM purchase_bills pb
+         WHERE pb.vendor_id = ?
+         ORDER BY pb.purchase_date DESC, pb.id DESC`,
+        [id]
+      ),
+      query(
+        `SELECT pbp.*, pb.bill_number, pb.vendor_id
+         FROM purchase_bill_payments pbp
+         JOIN purchase_bills pb ON pbp.purchase_bill_id = pb.id
+         WHERE pb.vendor_id = ?
+         ORDER BY pbp.payment_date DESC, pbp.id DESC
+         LIMIT 100`,
+        [id]
+      )
+    ]);
 
     return sendSuccess(res, {
       summary: summaryRows[0] || {},

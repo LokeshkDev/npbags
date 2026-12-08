@@ -111,6 +111,46 @@ p { margin: 0; color: var(--muted); }
   border-width: 0;
 }
 
+.breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-bottom: 28px;
+}
+.breadcrumbs a {
+  color: var(--muted);
+  transition: color .2s ease;
+}
+.breadcrumbs a:hover {
+  color: var(--brand-red);
+}
+.breadcrumbs-sep {
+  font-size: 11px;
+  opacity: .5;
+}
+.breadcrumbs-current {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.shop-header {
+  margin-bottom: 32px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.shop-header h1 {
+  font-size: clamp(32px, 4vw, 48px);
+  margin-bottom: 10px;
+}
+.shop-header p {
+  max-width: 620px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
 @media (max-width: 767px) {
   :root { --section-space: 52px; }
   body {

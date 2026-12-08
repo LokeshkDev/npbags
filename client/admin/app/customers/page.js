@@ -5,6 +5,7 @@ import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import {
   getAdminCustomers,
@@ -110,6 +111,9 @@ export default function AdminCustomersPage() {
   const totalRevenueSum = useMemo(() => {
     return customers.reduce((acc, c) => acc + (parseFloat(c.total_spent) || 0), 0);
   }, [customers]);
+
+  const customersPagination = usePagination(filteredCustomers, 10);
+  const paginatedCustomers = customersPagination.paginatedItems;
 
   // CREATE CUSTOMER
   const handleCreateSubmit = async (e) => {
@@ -469,7 +473,7 @@ export default function AdminCustomersPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredCustomers.map((cust, idx) => {
+                    paginatedCustomers.map((cust, idx) => {
                       const initials = (cust.name || 'U')
                         .split(' ')
                         .map(p => p[0])
@@ -483,7 +487,7 @@ export default function AdminCustomersPage() {
                       return (
                         <tr key={cust.id} style={{ borderBottom: '1px solid #f0ede8' }}>
                           <td style={{ textAlign: 'center', color: 'var(--muted)', fontSize: '12px' }}>
-                            {idx + 1}
+                            {customersPagination.startIndex + idx + 1}
                           </td>
 
                           {/* Customer Name & Avatar */}
@@ -710,6 +714,16 @@ export default function AdminCustomersPage() {
                 </tbody>
               </table>
             </div>
+            {!loading && (
+              <PaginationBar
+                page={customersPagination.page}
+                totalItems={customersPagination.totalItems}
+                pageSize={customersPagination.pageSize}
+                onPageChange={customersPagination.setPage}
+                onPageSizeChange={customersPagination.setPageSize}
+                itemLabel="customers"
+              />
+            )}
           </div>
         </div>
       </div>

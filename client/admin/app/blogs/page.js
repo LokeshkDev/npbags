@@ -6,6 +6,7 @@ import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { ImageUploader } from '../../components/ImageUploader';
 import { Icon } from '../../components/Icons';
+import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { getAdminBlogs, createAdminBlog, deleteAdminBlog } from '../../lib/api';
 
 export default function AdminBlogsPage() {
@@ -20,6 +21,8 @@ export default function AdminBlogsPage() {
     image: null
   });
   const [saving, setSaving] = useState(false);
+  const blogsPagination = usePagination(blogs, 10);
+  const paginatedBlogs = blogsPagination.paginatedItems;
 
   const loadBlogs = () => {
     getAdminBlogs()
@@ -112,7 +115,7 @@ export default function AdminBlogsPage() {
                     </td>
                   </tr>
                 ) : (
-                  blogs.map(b => (
+                  paginatedBlogs.map(b => (
                     <tr key={b.id}>
                       <td style={{ width: '60px' }}>
                         <div style={{ width: '44px', height: '44px', borderRadius: '6px', overflow: 'hidden', background: '#f3f4f6' }}>
@@ -147,6 +150,14 @@ export default function AdminBlogsPage() {
                 )}
               </tbody>
             </table>
+            <PaginationBar
+              page={blogsPagination.page}
+              totalItems={blogsPagination.totalItems}
+              pageSize={blogsPagination.pageSize}
+              onPageChange={blogsPagination.setPage}
+              onPageSizeChange={blogsPagination.setPageSize}
+              itemLabel="articles"
+            />
           </div>
 
           {/* Write Article Modal */}

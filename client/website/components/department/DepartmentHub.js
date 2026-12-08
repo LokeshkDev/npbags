@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import '../../styles/categories.css';
+import '../../styles/shop.css';
 import { ProductCard } from '../product/ProductCard';
 import { expandProductsByModel } from '../../lib/variant-utils';
 
@@ -11,24 +13,29 @@ export function DepartmentHubContent({
   title,
   eyebrow,
   tagline,
-  heroImage
+  heroImage,
+  initialCategories = null,
+  initialPageBannerData = null,
+  initialProducts = null
 }) {
+  const hasInitialCats = Array.isArray(initialCategories) && initialCategories.length > 0;
   const router = useRouter();
   const searchParams = useSearchParams();
   const selectedCategorySlug = searchParams.get('category') || '';
 
-  const [categories, setCategories] = useState([]);
-  const [products, setProducts] = useState([]);
-  const [loadingCats, setLoadingCats] = useState(true);
+  const [categories, setCategories] = useState(() => (Array.isArray(initialCategories) ? initialCategories : []));
+  const [products, setProducts] = useState(() => (Array.isArray(initialProducts) ? initialProducts : []));
+  const [loadingCats, setLoadingCats] = useState(!hasInitialCats);
   const [loadingProds, setLoadingProds] = useState(false);
   const [categorySearch, setCategorySearch] = useState('');
   const [sortBy, setSortBy] = useState('recommended');
-  const [pageBannerData, setPageBannerData] = useState(null);
+  const [pageBannerData, setPageBannerData] = useState(initialPageBannerData);
 
   const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
-  // Fetch page banners from CMS
+  // Fetch page banners from CMS only when not passed via SSR
   useEffect(() => {
+    if (initialPageBannerData !== null) return;
     let isMounted = true;
     fetch(`${apiBase}/cms/sections`)
       .then(res => res.json())
@@ -54,10 +61,14 @@ export function DepartmentHubContent({
       .catch(() => {});
 
     return () => { isMounted = false; };
-  }, [gender, apiBase]);
+  }, [gender, apiBase, initialPageBannerData]);
 
-  // 1. Fetch categories for this department
+  // 1. Fetch categories for this department only when not passed via SSR
   useEffect(() => {
+    if (hasInitialCats) {
+      setLoadingCats(false);
+      return;
+    }
     let isMounted = true;
     setLoadingCats(true);
     fetch(`${apiBase}/categories?gender=${gender}`)
@@ -74,17 +85,22 @@ export function DepartmentHubContent({
       });
 
     return () => { isMounted = false; };
-  }, [gender, apiBase]);
+  }, [gender, apiBase, hasInitialCats]);
 
-  // 2. Fetch products if a category is selected
+  // 2. Fetch products if a category is selected (skip initial fetch if SSR already provided category products)
+  const initialProdsRef = React.useRef(Boolean(Array.isArray(initialProducts) && initialProducts.length > 0 && selectedCategorySlug));
   useEffect(() => {
     if (!selectedCategorySlug) {
       setProducts([]);
       return;
     }
+    if (initialProdsRef.current) {
+      initialProdsRef.current = false;
+      return;
+    }
     let isMounted = true;
     setLoadingProds(true);
-    fetch(`${apiBase}/products?category=${selectedCategorySlug}&gender=${gender}&limit=500`)
+    fetch(`${apiBase}/products?category=${selectedCategorySlug}&gender=${gender}&limit=250&view=summary`)
       .then(res => res.json())
       .then(json => {
         if (!isMounted) return;

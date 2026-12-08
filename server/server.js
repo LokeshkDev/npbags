@@ -23,9 +23,10 @@ const branchRoutes = require('./src/routes/branchRoutes');
 const adminRoutes = require('./src/routes/adminRoutes');
 const { getStoreSettings } = require('./src/controllers/settingsController');
 const brandController = require('./src/controllers/brandController');
+const { publicCacheMiddleware, invalidatePublicCache } = require('./src/utils/publicCache');
 
 const app = express();
-app.set('etag', false);
+app.set('etag', 'weak');
 
 // CORS configuration - MUST run before other middlewares to guarantee preflight responses
 const configuredOrigins = [
@@ -137,19 +138,33 @@ app.use(express.json({
 }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Anti-caching headers for API responses to prevent empty 304 payloads
-app.use('/api', (req, res, next) => {
+// Private endpoints must never be cached; public storefront GETs use short TTL cache & ETag
+const noStorePrivate = (req, res, next) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.set('Pragma', 'no-cache');
   res.set('Expires', '0');
   next();
+};
+app.use('/api/auth', noStorePrivate);
+app.use('/api/orders', noStorePrivate);
+app.use('/api/wishlist', noStorePrivate);
+app.use('/api/admin', noStorePrivate, (req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) invalidatePublicCache();
+    });
+  }
+  next();
 });
 
-// Static uploads serving
-app.use('/uploads', express.static(path.resolve(__dirname, 'uploads')));
+// Static uploads serving with immutable long-lived browser cache
+app.use('/uploads', express.static(path.resolve(__dirname, 'uploads'), {
+  maxAge: '30d',
+  immutable: true
+}));
 
 // Health check endpoint
-app.get('/api/health', (req, res) => {
+app.get('/api/health', noStorePrivate, (req, res) => {
   res.json({
     success: true,
     message: 'NPGrand E-Commerce API is running',
@@ -158,19 +173,19 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Settings & public routes
-app.get('/api/settings', getStoreSettings);
-app.get('/api/brands', brandController.getAllBrands);
+// Settings & public routes (short edge/in-memory cache for fast storefront TTFB)
+app.get('/api/settings', publicCacheMiddleware(120, 600), getStoreSettings);
+app.get('/api/brands', publicCacheMiddleware(120, 600), brandController.getAllBrands);
 
 // API route registrations
 app.use('/api/auth', authRoutes);
-app.use('/api/products', productRoutes);
-app.use('/api/categories', categoryRoutes);
+app.use('/api/products', publicCacheMiddleware(45, 300), productRoutes);
+app.use('/api/categories', publicCacheMiddleware(120, 600), categoryRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/wishlist', wishlistRoutes);
-app.use('/api/cms', cmsRoutes);
-app.use('/api/banners', bannerRoutes);
-app.use('/api/blogs', blogRoutes);
+app.use('/api/cms', publicCacheMiddleware(120, 600), cmsRoutes);
+app.use('/api/banners', publicCacheMiddleware(120, 600), bannerRoutes);
+app.use('/api/blogs', publicCacheMiddleware(120, 600), blogRoutes);
 app.use('/api/contact', contactRoutes);
 app.use('/api/barcodes', barcodeRoutes);
 app.use('/api/admin/branches', branchRoutes);
@@ -192,6 +207,8 @@ async function startServer() {
     await migrateVariantPrices();
     const { ensurePrintQueueTables } = require('./src/scripts/migrate-print-queue');
     await ensurePrintQueueTables();
+    const { migratePerfIndexes } = require('./src/scripts/migrate-perf-indexes');
+    await migratePerfIndexes();
   } catch (migErr) {
     console.warn('[DB Auto-Migration] Warning during startup table check:', migErr.message);
   }

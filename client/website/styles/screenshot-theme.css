@@ -5,8 +5,6 @@
    Typography: Playfair Display (Serif), Plus Jakarta Sans & Inter (UI/Body)
    ========================================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;0,9..144,800;0,9..144,900;1,9..144,600;1,9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
-
 :root {
   --np-green: #065935;
   --np-green-dark: #033d26;
@@ -23,10 +21,10 @@
   --np-text-muted: #6b7280;
   --np-border: #e5e7eb;
   --np-border-light: #f3f4f6;
-  --font-cooper: 'Cooper BT', 'Fraunces', 'Cooper Black', serif;
-  --font-audit: 'Audit Sans', 'Outfit', 'Plus Jakarta Sans', 'Inter', sans-serif;
+  --font-cooper: 'Cooper BT', var(--font-fraunces, 'Fraunces'), 'Cooper Black', serif;
+  --font-audit: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-jakarta, 'Plus Jakarta Sans'), var(--font-inter, 'Inter'), sans-serif;
   --font-serif: var(--font-cooper);
-  --font-sans: 'Audit Sans', 'Outfit', 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-jakarta, 'Plus Jakarta Sans'), var(--font-inter, 'Inter'), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --container-width: 1240px;
 }
 

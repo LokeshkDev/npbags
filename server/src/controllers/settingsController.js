@@ -1,5 +1,6 @@
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
+const { processUploadedFile } = require('../middleware/upload');
 
 async function getStoreSettings(req, res, next) {
   try {
@@ -23,7 +24,7 @@ async function updateStoreSettings(req, res, next) {
     const { store_name, email, phone, address, currency, announcement_text } = req.body;
     let logo_url = req.body.logo_url;
     if (req.file) {
-      logo_url = `/uploads/cms/${req.file.filename}`;
+      logo_url = await processUploadedFile(req.file, 'cms');
     }
 
     await query(
@@ -109,40 +110,38 @@ async function deleteCoupon(req, res, next) {
 // Admin Stats
 async function getAdminStats(req, res, next) {
   try {
-    // 1. Total revenue & orders
-    const revenueRows = await query(
-      `SELECT
-         COUNT(id) AS total_orders,
-         COALESCE(SUM(total_amount), 0) AS total_revenue,
-         COALESCE(SUM(CASE WHEN order_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_orders
-       FROM orders`
-    );
-
-    // 2. Total products & low stock (stock < 20)
-    const productRows = await query(`SELECT COUNT(id) AS total_products FROM products WHERE is_active = TRUE`);
-    const lowStockRows = await query(
-      `SELECT COUNT(DISTINCT product_id) AS low_stock_count FROM product_variants WHERE stock_quantity < 20`
-    );
-
-    // 3. Total customers
-    const customerRows = await query(`SELECT COUNT(id) AS total_customers FROM users WHERE role = 'customer'`);
-
-    // 4. Recent orders
-    const recentOrders = await query(
-      `SELECT id, order_number, customer_name, total_amount, order_status, created_at
-       FROM orders
-       ORDER BY created_at DESC
-       LIMIT 6`
-    );
-
-    // 5. Low stock items detail
-    const lowStockItems = await query(
-      `SELECT p.id, p.name, v.color_name, v.size_name, v.stock_quantity
-       FROM product_variants v
-       JOIN products p ON v.product_id = p.id
-       WHERE v.stock_quantity < 20
-       LIMIT 5`
-    );
+    const [
+      revenueRows,
+      productRows,
+      lowStockRows,
+      customerRows,
+      recentOrders,
+      lowStockItems
+    ] = await Promise.all([
+      query(
+        `SELECT
+           COUNT(id) AS total_orders,
+           COALESCE(SUM(total_amount), 0) AS total_revenue,
+           COALESCE(SUM(CASE WHEN order_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_orders
+         FROM orders`
+      ),
+      query(`SELECT COUNT(id) AS total_products FROM products WHERE is_active = TRUE`),
+      query(`SELECT COUNT(DISTINCT product_id) AS low_stock_count FROM product_variants WHERE stock_quantity < 20`),
+      query(`SELECT COUNT(id) AS total_customers FROM users WHERE role = 'customer'`),
+      query(
+        `SELECT id, order_number, customer_name, total_amount, order_status, created_at
+         FROM orders
+         ORDER BY created_at DESC
+         LIMIT 6`
+      ),
+      query(
+        `SELECT p.id, p.name, v.color_name, v.size_name, v.stock_quantity
+         FROM product_variants v
+         JOIN products p ON v.product_id = p.id
+         WHERE v.stock_quantity < 20
+         LIMIT 5`
+      )
+    ]);
 
     return sendSuccess(res, {
       kpi: {
@@ -332,7 +331,7 @@ async function getDashboardAnalytics(req, res, next) {
         SUM(oi.quantity) AS sold_qty,
         SUM(oi.total) AS total_revenue,
         COUNT(DISTINCT o.id) AS order_count,
-        MAX(o.created_at) AS last_sold_at,
+        DATE_FORMAT(${toIstSql('MAX(o.created_at)')}, '%Y-%m-%dT%H:%i:%s+05:30') AS last_sold_at,
         o.branch_id,
         COALESCE(b.name, 'Main Branch') AS branch_name,
         b.code AS branch_code
@@ -348,6 +347,8 @@ async function getDashboardAnalytics(req, res, next) {
       console.warn('Could not fetch timeframe sold products:', e.message);
       return [];
     });
+
+    const includeExtras = req.query.include_extras === '1';
 
     const [
       todayRows,
@@ -391,37 +392,44 @@ async function getDashboardAnalytics(req, res, next) {
         ${whereClause}
       `, dateParams),
       query(seriesSql, dateParams),
-      query(`
-        SELECT
-          COALESCE(o.payment_method, 'Cash') AS method,
-          COUNT(o.id) AS count,
-          COALESCE(SUM(o.total_amount), 0) AS total_amount
-        FROM orders o
-        ${whereClause}
-        GROUP BY COALESCE(o.payment_method, 'Cash')
-        ORDER BY total_amount DESC
-      `, dateParams),
-      query(`
-        SELECT
-          oi.product_name,
-          oi.product_id,
-          COALESCE(SUM(oi.quantity), 0) AS units_sold,
-          COALESCE(SUM(oi.total), 0) AS total_revenue
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        ${whereClause}
-        GROUP BY oi.product_name, oi.product_id
-        ORDER BY total_revenue DESC
-        LIMIT 5
-      `, dateParams),
+      includeExtras
+        ? query(`
+            SELECT
+              COALESCE(o.payment_method, 'Cash') AS method,
+              COUNT(o.id) AS count,
+              COALESCE(SUM(o.total_amount), 0) AS total_amount
+            FROM orders o
+            ${whereClause}
+            GROUP BY COALESCE(o.payment_method, 'Cash')
+            ORDER BY total_amount DESC
+          `, dateParams)
+        : Promise.resolve([]),
+      includeExtras
+        ? query(`
+            SELECT
+              oi.product_name,
+              oi.product_id,
+              COALESCE(SUM(oi.quantity), 0) AS units_sold,
+              COALESCE(SUM(oi.total), 0) AS total_revenue
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            ${whereClause}
+            GROUP BY oi.product_name, oi.product_id
+            ORDER BY total_revenue DESC
+            LIMIT 5
+          `, dateParams)
+        : Promise.resolve([]),
       healthPromise,
-      query(`
-        SELECT id, order_number, customer_name, customer_phone, total_amount, payment_method, order_status, order_type, branch_id, created_at
-        FROM orders
-        WHERE COALESCE(is_accountable, 1) = 1 ${recentBranchSql}
-        ORDER BY created_at DESC
-        LIMIT 8
-      `, recentParams),
+      includeExtras
+        ? query(`
+            SELECT id, order_number, customer_name, customer_phone, total_amount, payment_method, order_status, order_type, branch_id,
+                   DATE_FORMAT(${toIstSql('created_at')}, '%Y-%m-%dT%H:%i:%s+05:30') AS created_at
+            FROM orders
+            WHERE COALESCE(is_accountable, 1) = 1 ${recentBranchSql}
+            ORDER BY created_at DESC
+            LIMIT 8
+          `, recentParams)
+        : Promise.resolve([]),
       effectiveBranchId ? query('SELECT id, name, code FROM branches WHERE id = ?', [effectiveBranchId]) : Promise.resolve([]),
       timeframeSoldPromise
     ]);
@@ -777,12 +785,22 @@ async function getTelemetryBucketBills(req, res, next) {
 
     const bills = await query(
       `SELECT o.id, o.order_number, o.customer_name, o.customer_phone,
-              o.total_amount, o.payment_method, o.order_type, o.order_status,
-              o.branch_id, COALESCE(b.name, 'Main Store') AS branch_name, o.created_at
+              CASE
+                WHEN LOWER(COALESCE(o.customer_email, '')) LIKE '%@pos.npgrand.com'
+                  OR LOWER(COALESCE(o.customer_email, '')) LIKE 'walkin%'
+                THEN ''
+                ELSE o.customer_email
+              END AS customer_email,
+              o.subtotal, o.discount AS discount_amount, o.taxable_amount,
+              o.cgst_amount, o.sgst_amount, o.igst_amount, o.shipping_fee AS shipping_charge,
+              o.shipping_address, o.total_amount, o.payment_method, o.payment_status,
+              o.order_type, o.order_status, o.notes,
+              o.branch_id, COALESCE(b.name, 'Main Store') AS branch_name,
+              DATE_FORMAT(${istCreatedExpr}, '%Y-%m-%dT%H:%i:%s+05:30') AS created_at
        FROM orders o
        LEFT JOIN branches b ON o.branch_id = b.id
        ${whereClause}${bucketCondition}
-       ORDER BY o.created_at DESC
+       ORDER BY o.created_at ASC, o.id ASC
        LIMIT 150`,
       [...dateParams, ...bucketParams]
     );
@@ -792,12 +810,41 @@ async function getTelemetryBucketBills(req, res, next) {
       const orderIds = bills.map((b) => b.id);
       const ph = orderIds.map(() => '?').join(',');
       const itemRows = await query(
-        `SELECT order_id, product_name, quantity, total
-         FROM order_items
-         WHERE order_id IN (${ph})
+        `SELECT order_id, product_id, product_name, variant_info, sku, price, quantity, total, image_url
+         FROM order_items WHERE order_id IN (${ph})
          ORDER BY id ASC`,
         orderIds
       );
+      const missingImgProductIds = Array.from(
+        new Set(
+          itemRows
+            .filter(
+              (it) =>
+                it.product_id &&
+                (!it.image_url || String(it.image_url).trim() === '' || String(it.image_url).includes('/assets/brand-logo.png'))
+            )
+            .map((it) => it.product_id)
+        )
+      );
+      if (missingImgProductIds.length > 0) {
+        const imgPh = missingImgProductIds.map(() => '?').join(',');
+        const fallbackImgRows = await query(
+          `SELECT product_id, image_url FROM product_images WHERE product_id IN (${imgPh}) ORDER BY is_primary DESC, id ASC`,
+          missingImgProductIds
+        );
+        const fallbackImgMap = new Map();
+        for (const r of fallbackImgRows) {
+          if (!fallbackImgMap.has(r.product_id) && r.image_url) {
+            fallbackImgMap.set(r.product_id, r.image_url);
+          }
+        }
+        for (const it of itemRows) {
+          if (!it.image_url || String(it.image_url).trim() === '' || String(it.image_url).includes('/assets/brand-logo.png')) {
+            const fb = fallbackImgMap.get(it.product_id);
+            if (fb) it.image_url = fb;
+          }
+        }
+      }
       for (const it of itemRows) {
         if (!itemsByOrderId.has(it.order_id)) itemsByOrderId.set(it.order_id, []);
         itemsByOrderId.get(it.order_id).push(it);
@@ -806,8 +853,14 @@ async function getTelemetryBucketBills(req, res, next) {
 
     const enriched = bills.map((b) => {
       const items = itemsByOrderId.get(b.id) || [];
+      let parsedAddress = b.shipping_address;
+      if (typeof parsedAddress === 'string' && parsedAddress.trim()) {
+        try { parsedAddress = JSON.parse(parsedAddress); } catch (_) {}
+      }
       return {
         ...b,
+        shipping_address: parsedAddress || null,
+        items,
         items_count: items.reduce((sum, i) => sum + (parseInt(i.quantity, 10) || 1), 0),
         items_summary: items.map((i) => `${i.quantity}x ${i.product_name}`).join(', ')
       };

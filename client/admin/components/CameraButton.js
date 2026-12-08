@@ -1,9 +1,14 @@
 'use client';
 
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Icon } from './Icons';
-import { CameraCaptureModal } from './CameraCaptureModal';
 import { compressImageFile } from '../lib/imageCapture';
+
+const CameraCaptureModal = dynamic(
+  () => import('./CameraCaptureModal').then((m) => m.CameraCaptureModal),
+  { ssr: false }
+);
 
 /**
  * Drop-in camera capture button for places that already have a raw
@@ -43,12 +48,14 @@ export function CameraButton({
         {!iconOnly && <span>{children || label}</span>}
       </button>
 
-      <CameraCaptureModal
-        isOpen={open}
-        onClose={() => setOpen(false)}
-        onCapture={handleCapture}
-        title={title}
-      />
+      {open && (
+        <CameraCaptureModal
+          isOpen={open}
+          onClose={() => setOpen(false)}
+          onCapture={handleCapture}
+          title={title}
+        />
+      )}
     </>
   );
 }
