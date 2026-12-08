@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
@@ -112,8 +112,11 @@ export default function AdminDashboardPage() {
     }
   }, [isSuperAdmin]);
 
+  const analyticsReqIdRef = useRef(0);
+
   // Fetch telemetry from backend
   const fetchAnalytics = useCallback(() => {
+    const reqId = ++analyticsReqIdRef.current;
     setSelectedBar(null);
     setShowBarBills(false);
     setBarBills([]);
@@ -130,6 +133,7 @@ export default function AdminDashboardPage() {
 
     getAdminDashboardAnalytics(params)
       .then(res => {
+        if (reqId !== analyticsReqIdRef.current) return;
         if (res) {
           setData(prev => ({
             ...prev,
@@ -150,9 +154,12 @@ export default function AdminDashboardPage() {
         }
       })
       .catch(err => {
+        if (reqId !== analyticsReqIdRef.current) return;
         console.error('Failed to load dashboard analytics:', err);
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (reqId === analyticsReqIdRef.current) setLoading(false);
+      });
   }, [period, startDate, endDate, isSuperAdmin, selectedBranchId]);
 
   const fetchAgingAlerts = useCallback(() => {

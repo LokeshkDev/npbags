@@ -2383,7 +2383,7 @@ export function POSBillingModal() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPOSOpen, cart, cartFinancials, isCustomModalOpen, isStaffModalOpen, isHeldModalOpen, selectedHeldIndex, heldBills, completedOrder, lastCompletedOrder, isReprintModalOpen, pastPosBills, selectedPastBillIdx, pastBillSearch, isAccountable, showRowSuggestions, isSearchModalOpen, closePOS, handleClosePOS, thermalSettings, stockPrompt, stockSaving]);
+  }, [isPOSOpen, isCustomEntryMode, rowInput, cart, cartFinancials, isCustomModalOpen, isStaffModalOpen, isHeldModalOpen, selectedHeldIndex, heldBills, completedOrder, lastCompletedOrder, isReprintModalOpen, pastPosBills, selectedPastBillIdx, pastBillSearch, isAccountable, showRowSuggestions, isSearchModalOpen, closePOS, handleClosePOS, thermalSettings, stockPrompt, stockSaving]);
 
   // Thermal Receipt Printing (Standard ESC/POS HTML) - Pure Solid Black #000000 with 300 Bold Density
   function printThermalReceipt(orderData, overrideSettings, isPastReprint = false) {
@@ -3989,6 +3989,7 @@ export function POSBillingModal() {
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
+                                e.stopPropagation();
                                 closeCustomEntryMode();
                               } else if (e.key === 'Enter') {
                                 e.preventDefault();
@@ -4030,6 +4031,7 @@ export function POSBillingModal() {
                               onKeyDown={(e) => {
                                 if (e.key === 'Escape') {
                                   e.preventDefault();
+                                  e.stopPropagation();
                                   closeCustomEntryMode();
                                 } else if (e.key === 'Enter') {
                                   e.preventDefault();
@@ -4066,6 +4068,7 @@ export function POSBillingModal() {
                               onKeyDown={(e) => {
                                 if (e.key === 'Escape') {
                                   e.preventDefault();
+                                  e.stopPropagation();
                                   closeCustomEntryMode();
                                 } else if (e.key === 'Enter') {
                                   e.preventDefault();
@@ -4100,6 +4103,7 @@ export function POSBillingModal() {
                               onKeyDown={(e) => {
                                 if (e.key === 'Escape') {
                                   e.preventDefault();
+                                  e.stopPropagation();
                                   closeCustomEntryMode();
                                 }
                               }}

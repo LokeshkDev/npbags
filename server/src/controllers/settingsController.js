@@ -252,7 +252,6 @@ async function getDashboardAnalytics(req, res, next) {
         SELECT
           DATE_FORMAT(${istCreatedExpr}, '%h %p') AS label,
           HOUR(${istCreatedExpr}) AS sort_key,
-          CAST(HOUR(${istCreatedExpr}) AS CHAR) AS bucket_key,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN o.total_amount ELSE 0 END), 0) AS online_sales,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN o.total_amount ELSE 0 END), 0) AS pos_sales,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 END) AS online_orders,
@@ -267,7 +266,6 @@ async function getDashboardAnalytics(req, res, next) {
         SELECT
           DATE_FORMAT(${istCreatedExpr}, '%b') AS label,
           MONTH(${istCreatedExpr}) AS sort_key,
-          CAST(MONTH(${istCreatedExpr}) AS CHAR) AS bucket_key,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN o.total_amount ELSE 0 END), 0) AS online_sales,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN o.total_amount ELSE 0 END), 0) AS pos_sales,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 END) AS online_orders,
