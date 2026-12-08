@@ -11,7 +11,7 @@ db.query = (sql, params = []) => {
 };
 
 const { getAllOrdersAdmin } = require('../src/controllers/orderController');
-const { getDashboardAnalytics } = require('../src/controllers/settingsController');
+const { getDashboardAnalytics, getTelemetryBucketBills } = require('../src/controllers/settingsController');
 const { getAllProducts } = require('../src/controllers/productController');
 const { getVariantStockSummary } = require('../src/controllers/inventoryController');
 const { getBranchTransferCatalog } = require('../src/controllers/branchController');
@@ -301,4 +301,82 @@ test('getProductAgingAlerts, getAllVendors, and getAllPurchaseBills preserve bat
   await getAllPurchaseBills({ query: {}, user: { role: 'admin' } }, billsRes, throwNext);
   assert.equal(billsRes.body.data.bills[0].item_count, 4);
   assert.equal(billsRes.body.data.bills[0].total_quantity, 12);
+});
+
+test('getDashboardAnalytics uses IST (+05:30) day boundaries and hourly telemetry grouping even when DB is UTC', async () => {
+  const queries = [];
+  mockHandler = async (sql) => {
+    queries.push(sql);
+    if (sql.includes('today_orders_total')) {
+      return [{ today_orders_total: 1, today_sales_total: 500, today_pos_orders: 1, today_pos_sales: 500, today_online_orders: 0, today_online_sales: 0, today_pos_cash: 500, today_pos_upi: 0 }];
+    }
+    if (sql.includes('pos_card_sales')) {
+      return [{ total_orders: 1, total_sales: 500, pos_orders: 1, pos_sales: 500, online_orders: 0, online_sales: 0, pos_cash_sales: 500, pos_upi_sales: 0, pos_card_sales: 0, total_taxable: 500, total_tax: 0 }];
+    }
+    if (sql.includes('AS online_sales')) {
+      return [{ label: '11 AM', online_sales: 0, pos_sales: 500, online_orders: 0, pos_orders: 1 }];
+    }
+    return [];
+  };
+
+  const todayRes = createRes();
+  await getDashboardAnalytics({ query: { period: 'today' }, user: { role: 'admin' } }, todayRes, throwNext);
+  assert.equal(todayRes.statusCode, 200);
+  const seriesQuery = queries.find((q) => q.includes('AS label') && q.includes('AS sort_key'));
+  const todaySummaryQuery = queries.find((q) => q.includes('today_orders_total'));
+  assert.ok(seriesQuery.includes("DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL (330 - TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW())) MINUTE), '%h %p')"));
+  assert.ok(seriesQuery.includes('HOUR(DATE_ADD(o.created_at, INTERVAL (330 - TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW())) MINUTE))'));
+  assert.ok(!todaySummaryQuery.includes('>= CURDATE()'));
+  assert.ok(todaySummaryQuery.includes('DATE_ADD(UTC_TIMESTAMP(), INTERVAL 330 MINUTE)'));
+
+  queries.length = 0;
+  const customSingleRes = createRes();
+  await getDashboardAnalytics({ query: { period: 'custom', startDate: '2026-12-07', endDate: '2026-12-07' }, user: { role: 'admin' } }, customSingleRes, throwNext);
+  assert.equal(customSingleRes.statusCode, 200);
+  const customSeriesQuery = queries.find((q) => q.includes('AS label') && q.includes('AS sort_key'));
+  assert.ok(customSeriesQuery.includes("DATE_FORMAT(DATE_ADD(o.created_at, INTERVAL (330 - TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW())) MINUTE), '%h %p')"));
+});
+
+test('getTelemetryBucketBills returns bills and item summaries filtered by IST bucket', async () => {
+  const captured = [];
+  mockHandler = async (sql, params) => {
+    captured.push({ sql, params });
+    if (sql.includes('FROM orders o LEFT JOIN branches b')) {
+      return [
+        {
+          id: 501,
+          order_number: 'NP-20261208-0001',
+          customer_name: 'Walk-in',
+          customer_phone: '9876543210',
+          total_amount: 1299,
+          payment_method: 'upi',
+          order_type: 'pos',
+          order_status: 'delivered',
+          branch_name: 'Main Store',
+          created_at: '2026-12-08T06:00:00.000Z'
+        }
+      ];
+    }
+    if (sql.includes('FROM order_items WHERE order_id IN')) {
+      return [
+        { order_id: 501, product_name: 'Office Tote', quantity: 2, total: 1299 }
+      ];
+    }
+    return [];
+  };
+
+  const res = createRes();
+  await getTelemetryBucketBills(
+    { query: { period: 'today', granularity: 'hour', bucket: '11' }, user: { role: 'admin' } },
+    res,
+    throwNext
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data.granularity, 'hour');
+  assert.equal(res.body.data.bills.length, 1);
+  assert.equal(res.body.data.bills[0].items_count, 2);
+  assert.equal(res.body.data.bills[0].items_summary, '2x Office Tote');
+  assert.ok(captured[0].sql.includes('HOUR(DATE_ADD(o.created_at, INTERVAL (330 - TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW())) MINUTE)) = ?'));
+  assert.deepEqual(captured[0].params, [11]);
 });

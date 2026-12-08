@@ -10,6 +10,7 @@ import { usePOSModal } from '../../lib/pos-modal-context';
 import { useAdminAuth } from '../../lib/auth';
 import {
   getAdminDashboardAnalytics,
+  getAdminTelemetryBucketBills,
   getAdminProductAgingAlerts,
   getAdminBranches,
   updateAdminBranchProductStock,
@@ -33,6 +34,11 @@ export default function AdminDashboardPage() {
   const [chartMetric, setChartMetric] = useState('revenue'); // 'revenue' | 'orders'
   const [loading, setLoading] = useState(true);
   const [hoveredPoint, setHoveredPoint] = useState(null);
+  const [selectedBar, setSelectedBar] = useState(null);
+  const [showBarBills, setShowBarBills] = useState(false);
+  const [barBills, setBarBills] = useState([]);
+  const [loadingBarBills, setLoadingBarBills] = useState(false);
+  const [barBillsError, setBarBillsError] = useState('');
   const [soldProductsSearch, setSoldProductsSearch] = useState('');
   const [soldProductsSort, setSoldProductsSort] = useState('qty_desc'); // 'qty_desc' | 'revenue_desc' | 'name_asc'
   const [previewProductImage, setPreviewProductImage] = useState(null);
@@ -108,6 +114,10 @@ export default function AdminDashboardPage() {
 
   // Fetch telemetry from backend
   const fetchAnalytics = useCallback(() => {
+    setSelectedBar(null);
+    setShowBarBills(false);
+    setBarBills([]);
+    setBarBillsError('');
     setLoading(true);
     const params = { period };
     if (period === 'custom' && startDate && endDate) {
@@ -283,6 +293,49 @@ export default function AdminDashboardPage() {
     );
     return Math.ceil(maxVal * 1.15);
   }, [chartSeries, chartMetric]);
+
+  const handleBarClick = useCallback((pt) => {
+    if (!pt) return;
+    const isSameBar =
+      selectedBar &&
+      String(selectedBar.bucket_key ?? selectedBar.label) === String(pt.bucket_key ?? pt.label) &&
+      selectedBar.label === pt.label;
+
+    if (isSameBar) {
+      setShowBarBills((prev) => !prev);
+      return;
+    }
+
+    setSelectedBar(pt);
+    setShowBarBills(true);
+    setLoadingBarBills(true);
+    setBarBillsError('');
+    setBarBills([]);
+
+    const params = {
+      period,
+      granularity: pt.granularity || 'day',
+      bucket: pt.bucket_key ?? pt.label
+    };
+    if (period === 'custom' && startDate && endDate) {
+      params.startDate = startDate;
+      params.endDate = endDate;
+    }
+    if (isSuperAdmin && selectedBranchId && selectedBranchId !== 'all') {
+      params.branch_id = selectedBranchId;
+    }
+
+    getAdminTelemetryBucketBills(params)
+      .then((res) => {
+        setBarBills(Array.isArray(res?.bills) ? res.bills : []);
+      })
+      .catch((err) => {
+        setBarBillsError(err?.message || 'Failed to load bills for this time slot.');
+      })
+      .finally(() => {
+        setLoadingBarBills(false);
+      });
+  }, [selectedBar, period, startDate, endDate, isSuperAdmin, selectedBranchId]);
 
   const formatCurrency = (num) => {
     return '₹' + Number(num || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
@@ -722,7 +775,7 @@ export default function AdminDashboardPage() {
                   Sales Telemetry &amp; Volume Trends
                 </h3>
                 <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Comparing In-Store Walk-in POS Bills vs. Online Website Orders
+                  Comparing In-Store Walk-in POS Bills vs. Online Website Orders &bull; <strong style={{ color: '#065935' }}>Click any bar to show/hide bills</strong>
                 </div>
               </div>
 
@@ -840,13 +893,20 @@ export default function AdminDashboardPage() {
 
                       const posHeight = Math.max(0, (posVal / chartMax) * 180);
                       const onlineHeight = Math.max(0, (onlineVal / chartMax) * 180);
+                      const isSelectedBar =
+                        showBarBills &&
+                        selectedBar &&
+                        String(selectedBar.bucket_key ?? selectedBar.label) === String(pt.bucket_key ?? pt.label) &&
+                        selectedBar.label === pt.label;
 
                       return (
                         <div
                           key={idx}
+                          onClick={() => handleBarClick(pt)}
                           onMouseEnter={(e) => setHoveredPoint({ pt, idx, posVal, onlineVal, totalVal, clientX: e.clientX, clientY: e.clientY })}
                           onMouseMove={(e) => setHoveredPoint({ pt, idx, posVal, onlineVal, totalVal, clientX: e.clientX, clientY: e.clientY })}
                           onMouseLeave={() => setHoveredPoint(null)}
+                          title={`Click to view bills for ${pt.label}`}
                           style={{
                             flex: 1,
                             maxWidth: '46px',
@@ -856,7 +916,11 @@ export default function AdminDashboardPage() {
                             height: '100%',
                             justifyContent: 'flex-end',
                             position: 'relative',
-                            cursor: 'pointer'
+                            cursor: 'pointer',
+                            borderRadius: '6px',
+                            background: isSelectedBar ? 'rgba(6, 89, 53, 0.08)' : 'transparent',
+                            outline: isSelectedBar ? '1.5px solid #065935' : 'none',
+                            outlineOffset: '2px'
                           }}
                         >
                           {/* Rich Floating Theme Tooltip on Hover (Anchored Near Cursor) */}
@@ -939,9 +1003,10 @@ export default function AdminDashboardPage() {
                               position: 'absolute',
                               bottom: '-24px',
                               fontSize: '10.5px',
-                              color: '#64748b',
-                              fontWeight: 700,
-                              whiteSpace: 'nowrap'
+                              color: isSelectedBar ? '#065935' : '#64748b',
+                              fontWeight: isSelectedBar ? 900 : 700,
+                              whiteSpace: 'nowrap',
+                              textDecoration: isSelectedBar ? 'underline' : 'none'
                             }}
                           >
                             {pt.label}
@@ -951,6 +1016,187 @@ export default function AdminDashboardPage() {
                     })}
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* Collapsible Bills Breakdown Table for Clicked Chart Bar */}
+            {selectedBar && (
+              <div
+                style={{
+                  marginTop: '18px',
+                  borderTop: '1.5px solid #e2e8f0',
+                  paddingTop: '14px'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: showBarBills ? '12px' : 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        background: '#065935',
+                        color: '#ffffff',
+                        padding: '3px 10px',
+                        borderRadius: '6px',
+                        fontSize: '11.5px',
+                        fontWeight: 800
+                      }}
+                    >
+                      {selectedBar.label}
+                    </span>
+                    <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>
+                      Bills Recorded in Selected Time Slot ({loadingBarBills ? '...' : barBills.length})
+                    </strong>
+                    <span style={{ fontSize: '12px', fontWeight: 700, color: '#065935' }}>
+                      {formatCurrency(selectedBar.total_sales || 0)} &bull; {selectedBar.total_orders || 0} bill(s)
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowBarBills((prev) => !prev)}
+                      style={{
+                        padding: '5px 12px',
+                        borderRadius: '6px',
+                        border: '1px solid #065935',
+                        background: showBarBills ? '#f0fdf4' : '#065935',
+                        color: showBarBills ? '#065935' : '#ffffff',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {showBarBills ? 'Hide Bills ▲' : 'Show Bills ▼'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBar(null);
+                        setShowBarBills(false);
+                        setBarBills([]);
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid #cbd5e1',
+                        background: '#ffffff',
+                        color: '#475569',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+
+                {showBarBills && (
+                  loadingBarBills ? (
+                    <div style={{ padding: '20px', textAlign: 'center', color: '#64748b', fontSize: '12.5px' }}>
+                      Loading bills for {selectedBar.label}...
+                    </div>
+                  ) : barBillsError ? (
+                    <div style={{ padding: '14px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c', fontSize: '12.5px', fontWeight: 700 }}>
+                      {barBillsError}
+                    </div>
+                  ) : barBills.length === 0 ? (
+                    <div style={{ padding: '18px', textAlign: 'center', color: '#94a3b8', fontSize: '12.5px' }}>
+                      No bills found for {selectedBar.label}.
+                    </div>
+                  ) : (
+                    <div style={{ overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: '10px', background: '#ffffff' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                        <thead>
+                          <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '11px', fontWeight: 800, textAlign: 'left' }}>
+                            <th style={{ padding: '10px 14px' }}>BILL / ORDER #</th>
+                            <th style={{ padding: '10px 14px' }}>TIME (IST)</th>
+                            <th style={{ padding: '10px 14px' }}>CHANNEL</th>
+                            <th style={{ padding: '10px 14px' }}>CUSTOMER</th>
+                            <th style={{ padding: '10px 14px' }}>ITEMS</th>
+                            <th style={{ padding: '10px 14px' }}>PAYMENT</th>
+                            <th style={{ padding: '10px 14px', textAlign: 'right' }}>TOTAL (₹)</th>
+                            <th style={{ padding: '10px 14px', textAlign: 'center' }}>ACTION</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {barBills.map((bill, bIdx) => {
+                            const isPosBill = String(bill.order_type || '').toLowerCase() === 'pos';
+                            return (
+                              <tr key={bill.id || bIdx} style={{ borderBottom: '1px solid #f1f5f9', background: bIdx % 2 === 0 ? '#ffffff' : '#fcfcfc' }}>
+                                <td style={{ padding: '9px 14px', fontFamily: 'monospace', fontWeight: 900, color: '#065935' }}>
+                                  {bill.order_number}
+                                </td>
+                                <td style={{ padding: '9px 14px', color: '#475569', whiteSpace: 'nowrap' }}>
+                                  {bill.created_at
+                                    ? new Date(bill.created_at).toLocaleString('en-IN', {
+                                        timeZone: 'Asia/Kolkata',
+                                        day: '2-digit',
+                                        month: 'short',
+                                        hour: '2-digit',
+                                        minute: '2-digit'
+                                      })
+                                    : '—'}
+                                </td>
+                                <td style={{ padding: '9px 14px' }}>
+                                  <span
+                                    style={{
+                                      padding: '2px 7px',
+                                      borderRadius: '4px',
+                                      fontSize: '10.5px',
+                                      fontWeight: 800,
+                                      background: isPosBill ? '#ecfdf5' : '#eef2ff',
+                                      color: isPosBill ? '#065935' : '#4338ca'
+                                    }}
+                                  >
+                                    {isPosBill ? 'POS' : 'ONLINE'}
+                                  </span>
+                                </td>
+                                <td style={{ padding: '9px 14px' }}>
+                                  <div style={{ fontWeight: 700, color: '#0f172a' }}>{bill.customer_name || 'Walk-in Customer'}</div>
+                                  {bill.customer_phone && (
+                                    <div style={{ fontSize: '11px', color: '#64748b' }}>{bill.customer_phone}</div>
+                                  )}
+                                </td>
+                                <td style={{ padding: '9px 14px', maxWidth: '240px' }}>
+                                  <div style={{ fontWeight: 700, color: '#1e293b' }}>{bill.items_count || 0} item(s)</div>
+                                  {bill.items_summary && (
+                                    <div style={{ fontSize: '11px', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                      {bill.items_summary}
+                                    </div>
+                                  )}
+                                </td>
+                                <td style={{ padding: '9px 14px', textTransform: 'uppercase', fontWeight: 700, color: '#334155', fontSize: '11.5px' }}>
+                                  {bill.payment_method || 'Cash'}
+                                </td>
+                                <td style={{ padding: '9px 14px', textAlign: 'right', fontWeight: 900, color: '#065935', whiteSpace: 'nowrap' }}>
+                                  {formatCurrency(bill.total_amount)}
+                                </td>
+                                <td style={{ padding: '9px 14px', textAlign: 'center' }}>
+                                  <Link
+                                    href={`/orders?search=${encodeURIComponent(bill.order_number || '')}`}
+                                    style={{
+                                      padding: '4px 9px',
+                                      borderRadius: '5px',
+                                      border: '1px solid #cbd5e1',
+                                      background: '#f8fafc',
+                                      color: '#0f172a',
+                                      fontSize: '11px',
+                                      fontWeight: 800,
+                                      textDecoration: 'none',
+                                      whiteSpace: 'nowrap'
+                                    }}
+                                  >
+                                    View Bill
+                                  </Link>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                )}
               </div>
             )}
           </div>

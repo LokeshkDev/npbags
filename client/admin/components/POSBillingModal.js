@@ -8,6 +8,7 @@ import {
   lookupBarcode,
   createAdminPOSOrder,
   updateAdminPOSOrderItems,
+  getAdminOrders,
   getAdminStoreSettings,
   getAdminProducts,
   lookupCustomerByPhone,
@@ -27,6 +28,7 @@ import { extractScanCode, looksLikeBarcodeOrQR } from '../lib/scanCodeUtils';
 const RECEIPT_STORE_NAME = 'NP Grand Shopping';
 const POS_DRAFT_KEY = 'npgrand_pos_active_bill_draft';
 const POS_STAFF_KEY = 'npgrand_pos_selected_staff';
+const POS_LAST_BILL_KEY = 'npgrand_pos_last_completed_bill';
 
 function cleanCustomerEmail(value) {
   const email = String(value || '').trim();
@@ -406,6 +408,21 @@ export function POSBillingModal() {
 
   // Completed order & receipt modal
   const [completedOrder, setCompletedOrder] = useState(null);
+  const [lastCompletedOrder, setLastCompletedOrder] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const saved = window.localStorage.getItem(POS_LAST_BILL_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isReprintModalOpen, setIsReprintModalOpen] = useState(false);
+  const [pastPosBills, setPastPosBills] = useState([]);
+  const [loadingPastBills, setLoadingPastBills] = useState(false);
+  const [pastBillSearch, setPastBillSearch] = useState('');
+  const [selectedPastBillIdx, setSelectedPastBillIdx] = useState(0);
+  const pastBillSearchRef = useRef(null);
   const [thermalSettings, setThermalSettings] = useState({
     paperWidth: '80mm', // '80mm' | '58mm'
     copies: 1, // 1 | 2
@@ -2081,6 +2098,10 @@ export function POSBillingModal() {
       }
 
       setCompletedOrder(orderObj);
+      setLastCompletedOrder(orderObj);
+      try {
+        window.localStorage.setItem(POS_LAST_BILL_KEY, JSON.stringify(orderObj));
+      } catch {}
       setCart([]);
       setCustomerEmail(cleanCustomerEmail(customerEmail));
       setDiscountInput('');
@@ -2100,10 +2121,84 @@ export function POSBillingModal() {
     }
   };
 
-  // Keyboard shortcut listener (F2: search, F4: pay, F7: custom item, F8: hold & new, F9: clear, ESC: close, Ctrl+Shift+K: stealth mode)
+  const loadPastPosBills = async (searchText = '') => {
+    setLoadingPastBills(true);
+    try {
+      const res = await getAdminOrders({
+        limit: 40,
+        is_accountable: isAccountable ? '1' : '0',
+        ...(searchText && searchText.trim() ? { search: searchText.trim() } : {})
+      });
+      const list = Array.isArray(res?.orders) ? res.orders : (Array.isArray(res) ? res : []);
+      const posOnly = list.filter((o) => String(o.order_type || '').toLowerCase() === 'pos');
+      setPastPosBills(posOnly);
+      setSelectedPastBillIdx(0);
+      if (!searchText && posOnly.length > 0 && !lastCompletedOrder) {
+        setLastCompletedOrder(posOnly[0]);
+      }
+      return posOnly;
+    } catch (err) {
+      showToast(`Failed to load past POS bills: ${err?.message || 'Error'}`, 'error', 3500);
+      return [];
+    } finally {
+      setLoadingPastBills(false);
+    }
+  };
+
+  const openReprintBillsModal = () => {
+    setIsReprintModalOpen(true);
+    setSelectedPastBillIdx(0);
+    loadPastPosBills(pastBillSearch);
+    setTimeout(() => {
+      pastBillSearchRef.current?.focus();
+      pastBillSearchRef.current?.select();
+    }, 60);
+  };
+
+  const handleReprintLastBill = async () => {
+    let targetOrder = completedOrder || lastCompletedOrder;
+    if (!targetOrder) {
+      const fetched = await loadPastPosBills('');
+      targetOrder = fetched[0] || null;
+    }
+    if (!targetOrder) {
+      showToast('No recent POS bill found to reprint yet.', 'error', 3000);
+      return;
+    }
+    printThermalReceipt(targetOrder, thermalSettings, targetOrder !== completedOrder);
+    showToast(`🖨️ Reprinting Bill #${targetOrder.order_number || targetOrder.id}`, 'success', 2600);
+  };
+
+  // Keyboard shortcut listener (F2: search, F4: pay, F7: custom item, F8: hold & new, F9: clear, Ctrl+P/Alt+P: reprint last, Alt+R: past bills, ESC: close, Ctrl+Shift+K: stealth mode)
   useEffect(() => {
     if (!isPOSOpen) return;
     const handleKeyDown = (e) => {
+      // Reprint Last Bill Shortcut: Ctrl+P or Alt+P
+      if ((e.ctrlKey || e.metaKey || e.altKey) && !e.shiftKey && (e.key === 'p' || e.key === 'P')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isReprintModalOpen && pastPosBills[selectedPastBillIdx]) {
+          const picked = pastPosBills[selectedPastBillIdx];
+          printThermalReceipt(picked, thermalSettings, true);
+          showToast(`🖨️ Reprinting Bill #${picked.order_number || picked.id}`, 'success', 2500);
+        } else {
+          handleReprintLastBill();
+        }
+        return;
+      }
+
+      // Open Past Bills Reprint Modal Shortcut: Alt+R
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'r' || e.key === 'R')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isReprintModalOpen) {
+          setIsReprintModalOpen(false);
+        } else {
+          openReprintBillsModal();
+        }
+        return;
+      }
+
       // Stealth Mode Toggle (Pakka vs Kaccha): Ctrl+Shift+K or Alt+K
       if ((e.ctrlKey && e.shiftKey && (e.key === 'K' || e.key === 'k')) || (e.altKey && (e.key === 'K' || e.key === 'k'))) {
         e.preventDefault();
@@ -2118,6 +2213,38 @@ export function POSBillingModal() {
           e.preventDefault();
           e.stopPropagation();
           if (!stockSaving) closeStockPrompt();
+        }
+        return;
+      }
+
+      if (isReprintModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsReprintModalOpen(false);
+          return;
+        }
+        if (pastPosBills.length > 0) {
+          const targetIdx = Math.max(0, Math.min(selectedPastBillIdx, pastPosBills.length - 1));
+          const targetBill = pastPosBills[targetIdx];
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setSelectedPastBillIdx((prev) => Math.min(prev + 1, pastPosBills.length - 1));
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setSelectedPastBillIdx((prev) => Math.max(prev - 1, 0));
+            return;
+          }
+          if (e.key === 'Enter' && document.activeElement !== pastBillSearchRef.current) {
+            e.preventDefault();
+            if (targetBill) {
+              printThermalReceipt(targetBill, thermalSettings, true);
+              showToast(`🖨️ Reprinting Bill #${targetBill.order_number || targetBill.id}`, 'success', 2500);
+            }
+            return;
+          }
         }
         return;
       }
@@ -2256,12 +2383,14 @@ export function POSBillingModal() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPOSOpen, cart, cartFinancials, isCustomModalOpen, isStaffModalOpen, isHeldModalOpen, selectedHeldIndex, heldBills, completedOrder, showRowSuggestions, isSearchModalOpen, closePOS, handleClosePOS, thermalSettings, stockPrompt, stockSaving]);
+  }, [isPOSOpen, cart, cartFinancials, isCustomModalOpen, isStaffModalOpen, isHeldModalOpen, selectedHeldIndex, heldBills, completedOrder, lastCompletedOrder, isReprintModalOpen, pastPosBills, selectedPastBillIdx, pastBillSearch, isAccountable, showRowSuggestions, isSearchModalOpen, closePOS, handleClosePOS, thermalSettings, stockPrompt, stockSaving]);
 
   // Thermal Receipt Printing (Standard ESC/POS HTML) - Pure Solid Black #000000 with 300 Bold Density
-  function printThermalReceipt(orderData, overrideSettings) {
+  function printThermalReceipt(orderData, overrideSettings, isPastReprint = false) {
     const order = orderData || completedOrder;
     if (!order) return;
+
+    const useCartFallback = !isPastReprint && order === completedOrder;
 
     const settings = { ...thermalSettings, ...(overrideSettings || {}) };
     const items = order.items || [];
@@ -2296,15 +2425,30 @@ export function POSBillingModal() {
     const timeFormatted = `${hh}:${minutes} ${ampm}`;
 
     // Customer Name / Mobile
-    const customerIdent = (order.customer_phone || customerPhone || order.customer_name || customerName || 'Walk-in').toUpperCase();
+    const customerIdent = (
+      order.customer_phone ||
+      (useCartFallback ? customerPhone : '') ||
+      order.customer_name ||
+      (useCartFallback ? customerName : '') ||
+      'Walk-in'
+    ).toUpperCase();
 
     // Line totals & Summary
     const totalQty = items.reduce((s, i) => s + Number(i.quantity || 1), 0);
     const totalItemsCount = items.length;
     const totalMrp = items.reduce((s, it) => s + (Number(it.mrp || it.regular_price || it.price || 0) * Number(it.quantity || 1)), 0);
     const totalGross = items.reduce((s, it) => s + (Number(it.price || 0) * Number(it.quantity || 1)), 0);
-    const billDiscount = Number(order.discount || order.discount_amount || cartFinancials?.discountAmount || 0);
-    const netPayable = Math.max(0, Math.round(Number(order.total_amount || cartFinancials?.grandTotal || (totalGross - billDiscount))));
+    const billDiscount = Number(
+      order.discount ??
+      order.discount_amount ??
+      (useCartFallback ? cartFinancials?.discountAmount : 0) ??
+      0
+    );
+    const netPayable = Math.max(0, Math.round(Number(
+      order.total_amount ??
+      (useCartFallback ? cartFinancials?.grandTotal : null) ??
+      (totalGross - billDiscount)
+    )));
     const totalSavings = Math.max(0, totalMrp - netPayable);
 
     // GST Slabs breakdown (Dynamic slabs calculation)
@@ -2816,58 +2960,58 @@ export function POSBillingModal() {
         style={{
           background: posTheme.bgHeader,
           borderBottom: `1px solid ${posTheme.borderHeader}`,
-          padding: '12px 24px',
+          padding: '8px 18px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: '10px',
           flexShrink: 0
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-          <div>
-            <div style={{ fontSize: '15px', fontWeight: 900, color: '#f8fafc', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-              NP GRAND SHOPPING — POS BILLING COUNTER
-            </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div style={{ fontSize: '14.5px', fontWeight: 900, color: '#f8fafc', letterSpacing: '0.03em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+            NP GRAND — POS REGISTER
           </div>
           {editingOrder ? (
-            <span
-              style={{
-                padding: '4px 10px',
-                borderRadius: '4px',
-                fontSize: '11px',
-                fontWeight: 800,
-                background: '#b45309',
-                color: '#ffffff',
-                letterSpacing: '0.03em'
-              }}
-            >
-              EDITING BILL #{editingOrder.order_number || editingOrder.id} [IN-PLACE EDIT]
-            </span>
-          ) : (
             <span
               style={{
                 padding: '3px 8px',
                 borderRadius: '4px',
                 fontSize: '11px',
+                fontWeight: 800,
+                background: '#b45309',
+                color: '#ffffff',
+                letterSpacing: '0.02em',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              EDIT #{editingOrder.order_number || editingOrder.id}
+            </span>
+          ) : (
+            <span
+              style={{
+                padding: '2px 7px',
+                borderRadius: '4px',
+                fontSize: '11px',
                 fontWeight: 700,
                 background: posTheme.isAccountable ? '#065935' : '#27272a',
                 color: posTheme.isAccountable ? '#ffffff' : '#a1a1aa',
-                letterSpacing: '0.02em'
+                whiteSpace: 'nowrap'
               }}
             >
-              ACTIVE REGISTER
+              ACTIVE
             </span>
           )}
           {adminUser?.branch_name && (
             <span
               style={{
-                padding: '3px 9px',
+                padding: '2px 8px',
                 borderRadius: '4px',
                 fontSize: '11px',
                 fontWeight: 800,
                 background: '#047857',
                 color: '#ffffff',
-                letterSpacing: '0.02em'
+                whiteSpace: 'nowrap'
               }}
             >
               🏢 {adminUser.branch_name}
@@ -2875,15 +3019,17 @@ export function POSBillingModal() {
           )}
         </div>
 
-        {/* Header Right: Shortcuts & Close Button (No Icons) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <div style={{ fontSize: '11px', color: '#94a3b8', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+        {/* Header Right: Single-Line Shortcuts & Compact Close Button */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ fontSize: '11px', color: '#cbd5e1', display: 'flex', gap: '9px', flexWrap: 'nowrap', whiteSpace: 'nowrap', fontWeight: 600 }}>
             <span>[F2] Search</span>
             <span>[F4] Pay</span>
-            <span>[F6] Held Bills</span>
-            <span>[F7] Custom Item</span>
-            <span>[F8] Hold Bill</span>
-            <span>[F9] Clear Cart</span>
+            <span>[F6] Recall</span>
+            <span>[F7] Custom</span>
+            <span>[F8] Hold</span>
+            <span>[F9] Clear</span>
+            <span>[Ctrl+P] Last</span>
+            <span>[Alt+R] Bills</span>
           </div>
 
           <button
@@ -2898,12 +3044,12 @@ export function POSBillingModal() {
               color: '#ffffff',
               border: 'none',
               borderRadius: '6px',
-              padding: '9px 18px',
-              fontSize: '12px',
-              fontWeight: 800,
+              padding: '6px 13px',
+              fontSize: '12.5px',
+              fontWeight: 900,
               cursor: 'pointer',
-              letterSpacing: '0.04em',
-              transition: 'background 0.15s ease'
+              letterSpacing: '0.02em',
+              whiteSpace: 'nowrap'
             }}
           >
             CLOSE [ESC]
@@ -2963,21 +3109,20 @@ export function POSBillingModal() {
             overflow: 'hidden'
           }}
         >
-          {/* Top Controls: Scanner Bar + Custom Item Button + Customer Inputs */}
-          <div style={{ padding: '16px 20px', borderBottom: `1px solid ${posTheme.borderTopBar}`, background: posTheme.bgTopBar }}>
-            {/* Top Action Toolbar: Custom Item, Hold Bill, New Bill, and Held Bills */}
+          {/* Top Controls: Compact Single-Row Action Bar + Clean Customer Inputs */}
+          <div style={{ padding: '10px 16px', borderBottom: `1px solid ${posTheme.borderTopBar}`, background: posTheme.bgTopBar }}>
+            {/* Compact Single-Row Toolbar: Small Buttons with Big Bold Fonts */}
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: '10px',
+                gap: '6px',
                 flexWrap: 'wrap',
-                marginBottom: '14px'
+                marginBottom: '10px'
               }}
             >
-              {/* Left Buttons: Custom Item, Hold & New Bill, Fresh Blank Bill */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   onClick={() => {
@@ -2988,23 +3133,23 @@ export function POSBillingModal() {
                     }
                   }}
                   style={{
-                    padding: '10px 16px',
-                    borderRadius: '8px',
+                    padding: '5px 10px',
+                    borderRadius: '6px',
                     background: isCustomEntryMode ? '#065935' : posTheme.btnCustomBg,
                     color: '#ffffff',
                     border: posTheme.btnCustomBorder,
-                    fontSize: '13px',
-                    fontWeight: 800,
+                    fontSize: '12.5px',
+                    fontWeight: 900,
+                    lineHeight: 1.15,
                     cursor: 'pointer',
-                    letterSpacing: '0.02em',
                     whiteSpace: 'nowrap',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '6px'
+                    gap: '4px'
                   }}
                   title="Add miscellaneous or custom unlisted product [Shortcut F7]"
                 >
-                  <span>{isCustomEntryMode ? '✕ CLOSE CUSTOM ITEM [F7]' : '+ ADD CUSTOM ITEM [F7]'}</span>
+                  <span>{isCustomEntryMode ? '✕ Custom [F7]' : '+ Custom [F7]'}</span>
                 </button>
 
                 <button
@@ -3012,103 +3157,148 @@ export function POSBillingModal() {
                   onClick={handleHoldBill}
                   disabled={holdingBill || cart.length === 0}
                   style={{
-                    padding: '10px 16px',
-                    borderRadius: '8px',
+                    padding: '5px 10px',
+                    borderRadius: '6px',
                     background: cart.length === 0 ? (posTheme.isAccountable ? '#94a3b8' : '#27272a') : posTheme.btnHoldBg,
                     color: '#ffffff',
                     border: posTheme.btnHoldBorder,
-                    fontSize: '13px',
-                    fontWeight: 800,
+                    fontSize: '12.5px',
+                    fontWeight: 900,
+                    lineHeight: 1.15,
                     cursor: cart.length === 0 ? 'not-allowed' : 'pointer',
-                    letterSpacing: '0.02em',
                     whiteSpace: 'nowrap',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '6px',
-                    boxShadow: cart.length > 0 && posTheme.isAccountable ? '0 2px 6px rgba(180, 83, 9, 0.3)' : 'none'
+                    gap: '4px'
                   }}
-                  title="Park current bill in hold queue (up to 15 slots) and immediately open a fresh new bill session [Shortcut F8]"
+                  title="Park current bill in hold queue (up to 15 slots) and open new bill [Shortcut F8]"
                 >
-                  <span>{holdingBill ? 'HOLDING...' : resumedHeldId ? '⏸️ UPDATE & NEW BILL' : '⏸️ HOLD & NEW BILL [F8]'}</span>
+                  <span>{holdingBill ? 'Holding...' : resumedHeldId ? '⏸ Update [F8]' : '⏸ Hold [F8]'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleNewBill}
                   style={{
-                    padding: '10px 14px',
-                    borderRadius: '8px',
+                    padding: '5px 10px',
+                    borderRadius: '6px',
                     background: posTheme.btnNewBg,
                     color: posTheme.btnNewColor,
                     border: posTheme.btnNewBorder,
-                    fontSize: '13px',
-                    fontWeight: 800,
+                    fontSize: '12.5px',
+                    fontWeight: 900,
+                    lineHeight: 1.15,
                     cursor: 'pointer',
-                    letterSpacing: '0.02em',
                     whiteSpace: 'nowrap',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '5px'
+                    gap: '4px'
                   }}
                   title="Start a fresh blank bill session [Shortcut F3]"
                 >
-                  <span>+ NEW BILL [F3]</span>
+                  <span>+ New [F3]</span>
                 </button>
               </div>
 
-              {/* Right Action: Held Bills (Prominent & Always Visible) */}
-              <button
-                type="button"
-                onClick={() => {
-                  setIsHeldModalOpen(true);
-                  setSelectedHeldIndex(0);
-                  loadHeldBillsData();
-                }}
-                style={{
-                  padding: '10px 16px',
-                  borderRadius: '8px',
-                  background: posTheme.btnRecallBg,
-                  color: posTheme.btnRecallColor,
-                  border: posTheme.btnRecallBorder,
-                  fontSize: '13px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  letterSpacing: '0.02em',
-                  whiteSpace: 'nowrap',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  boxShadow: heldBills.length > 0 && posTheme.isAccountable ? '0 2px 8px rgba(180, 83, 9, 0.2)' : 'none',
-                  flexShrink: 0
-                }}
-                title="View active held bills (up to 15 slots) [Shortcut F6]"
-              >
-                <span>RECALL [F6]</span>
-                <span
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={handleReprintLastBill}
                   style={{
-                    background: heldBills.length > 0 ? (posTheme.isAccountable ? '#b45309' : '#3f3f46') : '#64748b',
-                    color: '#ffffff',
-                    borderRadius: '12px',
-                    padding: '2px 8px',
-                    fontSize: '12px',
-                    fontWeight: 900
+                    padding: '5px 10px',
+                    borderRadius: '6px',
+                    background: posTheme.btnNewBg,
+                    color: '#065935',
+                    border: '1.5px solid #86efac',
+                    fontSize: '12.5px',
+                    fontWeight: 900,
+                    lineHeight: 1.15,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px'
                   }}
+                  title="Instantly reprint the last completed POS bill [Shortcut Ctrl+P or Alt+P]"
                 >
-                  {heldBills.length}/15
-                </span>
-              </button>
+                  <span>🖨️ Last [Ctrl+P]</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openReprintBillsModal}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '6px',
+                    background: posTheme.btnNewBg,
+                    color: '#1e293b',
+                    border: posTheme.btnNewBorder,
+                    fontSize: '12.5px',
+                    fontWeight: 900,
+                    lineHeight: 1.15,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px'
+                  }}
+                  title="Search and reprint any past POS bill [Shortcut Alt+R]"
+                >
+                  <span>🧾 Bills [Alt+R]</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsHeldModalOpen(true);
+                    setSelectedHeldIndex(0);
+                    loadHeldBillsData();
+                  }}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '6px',
+                    background: posTheme.btnRecallBg,
+                    color: posTheme.btnRecallColor,
+                    border: posTheme.btnRecallBorder,
+                    fontSize: '12.5px',
+                    fontWeight: 900,
+                    lineHeight: 1.15,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    flexShrink: 0
+                  }}
+                  title="View active held bills (up to 15 slots) [Shortcut F6]"
+                >
+                  <span>Recall [F6]</span>
+                  <span
+                    style={{
+                      background: heldBills.length > 0 ? (posTheme.isAccountable ? '#b45309' : '#3f3f46') : '#64748b',
+                      color: '#ffffff',
+                      borderRadius: '10px',
+                      padding: '1px 6px',
+                      fontSize: '11.5px',
+                      fontWeight: 900
+                    }}
+                  >
+                    {heldBills.length}/15
+                  </span>
+                </button>
+              </div>
             </div>
 
-            {/* Customer & Sales Staff Information (Autofocus on Mobile First per user instruction) */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px', alignItems: 'end' }}>
+            {/* Customer & Sales Staff Information (Clean Compact 4-Column Row) */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 1.1fr 1fr 0.9fr', gap: '8px', alignItems: 'end' }}>
               {/* 1. Mobile Phone (FIRST KEYBOARD FOCUS) */}
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 800, color: posTheme.isAccountable ? '#065935' : posTheme.textSub }}>
-                    📱 MOBILE (AUTOFOCUS)
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                  <label style={{ fontSize: '11.5px', fontWeight: 800, color: posTheme.isAccountable ? '#065935' : posTheme.textSub }}>
+                    📱 MOBILE
                   </label>
                   {customerFoundBadge && (
-                    <span style={{ fontSize: '10px', color: posTheme.isAccountable ? '#065935' : '#a1a1aa', fontWeight: 800 }}>
+                    <span style={{ fontSize: '10.5px', color: posTheme.isAccountable ? '#065935' : '#a1a1aa', fontWeight: 800 }}>
                       [{customerFoundBadge}]
                     </span>
                   )}
@@ -3128,14 +3318,14 @@ export function POSBillingModal() {
                       rowInputRef.current?.select();
                     }
                   }}
-                  placeholder="10-digit mobile [Press Enter to Scan]"
+                  placeholder="10-digit mobile..."
                   style={{
                     width: '100%',
-                    padding: '8px 12px',
+                    padding: '6px 10px',
                     borderRadius: '6px',
                     border: customerFoundBadge ? (posTheme.isAccountable ? '2px solid #065935' : '2px solid #52525b') : (posTheme.isAccountable ? '1.5px solid #065935' : `1.5px solid ${posTheme.inputBorder}`),
                     background: customerFoundBadge ? (posTheme.isAccountable ? '#f0fdf4' : posTheme.inputBg) : posTheme.inputBg,
-                    fontSize: '13px',
+                    fontSize: '13.5px',
                     fontWeight: 700,
                     color: posTheme.textMain,
                     outlineColor: posTheme.isAccountable ? '#065935' : '#52525b'
@@ -3145,13 +3335,13 @@ export function POSBillingModal() {
 
               {/* 2. Customer Name */}
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 700, color: posTheme.textSub }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                  <label style={{ fontSize: '11.5px', fontWeight: 800, color: posTheme.textSub }}>
                     CUSTOMER NAME
                   </label>
                   {customerFoundBadge && (
                     <span style={{ fontSize: '10px', color: posTheme.isAccountable ? '#065935' : '#a1a1aa', fontWeight: 800 }}>
-                      [RECOGNIZED] {customerNpPoints > 0 ? `• ⭐ ${customerNpPoints} NPPoints` : ''}
+                      {customerNpPoints > 0 ? `⭐ ${customerNpPoints} pts` : 'Found'}
                     </span>
                   )}
                 </div>
@@ -3168,12 +3358,12 @@ export function POSBillingModal() {
                   placeholder="Walk-in Customer"
                   style={{
                     width: '100%',
-                    padding: '8px 12px',
+                    padding: '6px 10px',
                     borderRadius: '6px',
                     border: customerFoundBadge ? (posTheme.isAccountable ? '1.5px solid #065935' : `1.5px solid ${posTheme.inputBorder}`) : `1px solid ${posTheme.inputBorder}`,
                     background: customerFoundBadge ? (posTheme.isAccountable ? '#f0fdf4' : posTheme.inputBg) : posTheme.inputBg,
-                    fontSize: '13px',
-                    fontWeight: 600,
+                    fontSize: '13.5px',
+                    fontWeight: 700,
                     color: posTheme.textMain
                   }}
                 />
@@ -3181,16 +3371,16 @@ export function POSBillingModal() {
 
               {/* 3. Salesperson / Staff Selection */}
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 700, color: posTheme.textSub }}>
-                    SALES STAFF
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                  <label style={{ fontSize: '11.5px', fontWeight: 800, color: posTheme.textSub }}>
+                    STAFF
                   </label>
                   <button
                     type="button"
                     onClick={() => setIsStaffModalOpen(true)}
-                    style={{ fontSize: '10px', color: posTheme.isAccountable ? '#065935' : '#a1a1aa', fontWeight: 800, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+                    style={{ fontSize: '10.5px', color: posTheme.isAccountable ? '#065935' : '#a1a1aa', fontWeight: 800, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
                   >
-                    [+ MANAGE STAFF]
+                    + Manage
                   </button>
                 </div>
                 <select
@@ -3208,11 +3398,11 @@ export function POSBillingModal() {
                   }}
                   style={{
                     width: '100%',
-                    padding: '8px 12px',
+                    padding: '6px 10px',
                     borderRadius: '6px',
                     border: `1px solid ${posTheme.inputBorder}`,
-                    fontSize: '13px',
-                    fontWeight: 600,
+                    fontSize: '13.5px',
+                    fontWeight: 700,
                     color: posTheme.textMain,
                     background: posTheme.inputBg,
                     cursor: 'pointer'
@@ -3229,8 +3419,8 @@ export function POSBillingModal() {
 
               {/* 4. Customer Email (Optional) */}
               <div>
-                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: posTheme.textSub, marginBottom: '4px' }}>
-                  EMAIL (OPTIONAL)
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: posTheme.textSub, marginBottom: '3px' }}>
+                  EMAIL
                 </label>
                 <input
                   type="email"
@@ -3242,14 +3432,15 @@ export function POSBillingModal() {
                       rowInputRef.current?.focus();
                     }
                   }}
-                  placeholder="customer@example.com"
+                  placeholder="Optional"
                   style={{
                     width: '100%',
-                    padding: '8px 12px',
+                    padding: '6px 10px',
                     borderRadius: '6px',
                     border: `1px solid ${posTheme.inputBorder}`,
                     background: posTheme.inputBg,
-                    fontSize: '13px',
+                    fontSize: '13.5px',
+                    fontWeight: 600,
                     color: posTheme.textMain
                   }}
                 />
@@ -3326,11 +3517,11 @@ export function POSBillingModal() {
           {heldBills.length > 0 && (
             <div
               style={{
-                margin: '0 20px 10px',
-                padding: '8px 12px',
+                margin: '6px 16px 6px',
+                padding: '5px 10px',
                 background: '#ffffff',
                 border: '1px solid #cbd5e1',
-                borderRadius: '8px',
+                borderRadius: '7px',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '8px',
@@ -4888,6 +5079,245 @@ export function POSBillingModal() {
       )}
 
 
+
+      {/* 4. PAST POS BILLS REPRINT MODAL [Alt+R] */}
+      {isReprintModalOpen && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsReprintModalOpen(false);
+          }}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.78)',
+            backdropFilter: 'blur(3px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 100001,
+            padding: '20px'
+          }}
+        >
+          <div
+            style={{
+              background: '#ffffff',
+              borderRadius: '14px',
+              width: '820px',
+              maxWidth: '100%',
+              maxHeight: '84vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: '0 24px 60px rgba(0,0,0,0.32)'
+            }}
+          >
+            <div style={{ padding: '16px 20px', background: '#0f172a', color: '#ffffff', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '15px', fontWeight: 900, letterSpacing: '0.03em' }}>
+                  🖨️ REPRINT PAST POS BILLS [Alt+R]
+                </div>
+                <div style={{ fontSize: '11.5px', color: '#cbd5e1', marginTop: '2px' }}>
+                  Select any recent bill to print directly, or press Ctrl+P / Alt+P anytime to reprint the last bill.
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                {lastCompletedOrder && (
+                  <button
+                    type="button"
+                    onClick={handleReprintLastBill}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      background: '#16a34a',
+                      color: '#ffffff',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Reprint Last (#{lastCompletedOrder.order_number})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsReprintModalOpen(false)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid #475569',
+                    background: 'transparent',
+                    color: '#e2e8f0',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Close [ESC]
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                loadPastPosBills(pastBillSearch);
+              }}
+              style={{ padding: '12px 20px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', gap: '8px' }}
+            >
+              <input
+                ref={pastBillSearchRef}
+                type="text"
+                value={pastBillSearch}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPastBillSearch(val);
+                  loadPastPosBills(val);
+                }}
+                placeholder="Search by bill number, customer name, or mobile..."
+                style={{
+                  flex: 1,
+                  padding: '9px 12px',
+                  borderRadius: '7px',
+                  border: '1.5px solid #cbd5e1',
+                  fontSize: '13px',
+                  fontWeight: 600
+                }}
+              />
+              <button
+                type="submit"
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  background: '#065935',
+                  color: '#ffffff',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer'
+                }}
+              >
+                Search
+              </button>
+            </form>
+
+            <div style={{ flex: 1, overflowY: 'auto', padding: '12px 20px' }}>
+              {loadingPastBills ? (
+                <div style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
+                  Loading past POS bills...
+                </div>
+              ) : pastPosBills.length === 0 ? (
+                <div style={{ padding: '36px', textAlign: 'center', color: '#94a3b8', fontSize: '13px' }}>
+                  No past POS bills matched your search.
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gap: '8px' }}>
+                  {pastPosBills.map((bill, idx) => {
+                    const isSelected = idx === selectedPastBillIdx;
+                    const itemCount = (bill.items || []).reduce((s, it) => s + Number(it.quantity || 1), 0);
+                    return (
+                      <div
+                        key={bill.id || idx}
+                        onClick={() => setSelectedPastBillIdx(idx)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                          padding: '11px 14px',
+                          borderRadius: '9px',
+                          border: isSelected ? '2px solid #065935' : '1px solid #e2e8f0',
+                          background: isSelected ? '#f0fdf4' : '#ffffff',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontFamily: 'monospace', fontWeight: 900, fontSize: '13.5px', color: '#065935' }}>
+                              {bill.order_number}
+                            </span>
+                            <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b' }}>
+                              {bill.created_at
+                                ? new Date(bill.created_at).toLocaleString('en-IN', {
+                                    timeZone: 'Asia/Kolkata',
+                                    day: '2-digit',
+                                    month: 'short',
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                  })
+                                : ''}
+                            </span>
+                            <span style={{ padding: '1px 7px', borderRadius: '4px', fontSize: '10.5px', fontWeight: 800, background: '#f1f5f9', color: '#334155', textTransform: 'uppercase' }}>
+                              {bill.payment_method || 'Cash'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a', marginTop: '3px' }}>
+                            {bill.customer_name || 'Walk-in Customer'} {bill.customer_phone ? `· ${bill.customer_phone}` : ''}
+                          </div>
+                          <div style={{ fontSize: '11px', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {itemCount} unit(s): {(bill.items || []).map((i) => `${i.quantity}x ${i.product_name}`).join(', ')}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                          <strong style={{ fontSize: '14px', color: '#0f172a', marginRight: '4px' }}>
+                            ₹{Number(bill.total_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </strong>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setIsReprintModalOpen(false);
+                              setCompletedOrder(bill);
+                            }}
+                            style={{
+                              padding: '7px 11px',
+                              borderRadius: '6px',
+                              border: '1px solid #cbd5e1',
+                              background: '#ffffff',
+                              color: '#334155',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Preview
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              printThermalReceipt(bill, thermalSettings, true);
+                              showToast(`🖨️ Reprinting Bill #${bill.order_number || bill.id}`, 'success', 2500);
+                            }}
+                            style={{
+                              padding: '7px 13px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              background: '#065935',
+                              color: '#ffffff',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            🖨️ Reprint
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div style={{ padding: '10px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: '#64748b' }}>
+              <span>↑ ↓ Select · Enter Reprint · Ctrl+P Reprint Selected · Esc Close</span>
+              <strong>{pastPosBills.length} bill(s)</strong>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 4. ORDER SUCCESS & LIVE THERMAL RECEIPT PREVIEW / SETTINGS MODAL */}
       {completedOrder && (

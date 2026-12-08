@@ -15,7 +15,8 @@ import {
   deleteAdminOrder,
   updateAdminPOSOrderItems,
   getAdminProducts,
-  getAdminBranches
+  getAdminBranches,
+  resolveAdminImageUrl
 } from '../../lib/api';
 
 export default function AdminOrdersPage() {
@@ -28,11 +29,19 @@ export default function AdminOrdersPage() {
   const [selectedBranchId, setSelectedBranchId] = useState(isSuperAdmin ? 'all' : (userBranchId || '1'));
   const [orders, setOrders] = useState([]);
   const [statusFilter, setStatusFilter] = useState('all');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return new URLSearchParams(window.location.search).get('search') || '';
+    } catch {
+      return '';
+    }
+  });
   const [activeOrderTypeTab, setActiveOrderTypeTab] = useState('all'); // 'all' | 'online' | 'pos'
 
   // Order Details Modal State
   const [selectedOrder, setSelectedOrder] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null); // { items: [{ url, title, subtitle }], index: 0 }
 
   // Edit POS Order Products Modal State (Only for POS billing)
   const [editPOSOrder, setEditPOSOrder] = useState(null);
@@ -74,6 +83,34 @@ export default function AdminOrdersPage() {
 
   const debouncedSearch = useDebouncedValue(search, 220);
   const ordersAbortRef = useRef(null);
+
+  const openImagePopupForItems = (itemsList, startIdx = 0, orderRef = null) => {
+    const normalized = (Array.isArray(itemsList) ? itemsList : [itemsList])
+      .filter(Boolean)
+      .map((it) => {
+        const rawUrl = it.image_url || it.image || '/assets/brand-logo.png';
+        const resolved = resolveAdminImageUrl(rawUrl) || '/assets/brand-logo.png';
+        const variantParts = [
+          it.variant_info,
+          it.color,
+          it.size,
+          it.sku ? `SKU: ${it.sku}` : ''
+        ].filter(Boolean);
+        return {
+          url: resolved,
+          title: it.product_name || it.name || 'Product Image',
+          subtitle: [
+            orderRef?.order_number ? `Order #${orderRef.order_number}` : '',
+            it.quantity ? `Qty: ${it.quantity}` : '',
+            it.price !== undefined ? `₹${Number(it.price || 0).toFixed(2)}` : '',
+            variantParts.join(' · ')
+          ].filter(Boolean).join(' • ')
+        };
+      });
+    if (normalized.length === 0) return;
+    const idx = Math.max(0, Math.min(startIdx, normalized.length - 1));
+    setImagePreview({ items: normalized, index: idx });
+  };
 
   // Load orders from API
   const loadOrders = () => {
@@ -1084,12 +1121,32 @@ export default function AdminOrdersPage() {
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                               {o.items && o.items[0] && (
-                                <img
-                                  src={o.items[0].image_url || o.items[0].image || '/assets/brand-logo.png'}
-                                  alt=""
-                                  onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
-                                  style={{ width: '38px', height: '46px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--line)', background: '#f5f5f5', flexShrink: 0 }}
-                                />
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openImagePopupForItems(o.items, 0, o);
+                                  }}
+                                  title="Click to zoom product image"
+                                  style={{
+                                    padding: 0,
+                                    border: '1px solid var(--line)',
+                                    borderRadius: '6px',
+                                    background: '#f5f5f5',
+                                    cursor: 'zoom-in',
+                                    overflow: 'hidden',
+                                    position: 'relative',
+                                    flexShrink: 0,
+                                    display: 'block'
+                                  }}
+                                >
+                                  <img
+                                    src={resolveAdminImageUrl(o.items[0].image_url || o.items[0].image || '/assets/brand-logo.png')}
+                                    alt={o.items[0].product_name || ''}
+                                    onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
+                                    style={{ width: '40px', height: '48px', objectFit: 'cover', display: 'block' }}
+                                  />
+                                </button>
                               )}
                               <div>
                                 <strong>{o.order_number}</strong>
@@ -1097,7 +1154,15 @@ export default function AdminOrdersPage() {
                                   {isPOS ? 'POS' : 'ONLINE'}
                                 </span>
                                 {o.items && o.items.length > 1 && (
-                                  <div style={{ fontSize: '11px', color: 'var(--muted)' }}>+{o.items.length - 1} more items</div>
+                                  <div style={{ fontSize: '11px', color: 'var(--muted)' }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => openImagePopupForItems(o.items, 0, o)}
+                                      style={{ background: 'none', border: 'none', padding: 0, color: '#0369a1', fontWeight: 700, fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' }}
+                                    >
+                                      +{o.items.length - 1} more items (view images)
+                                    </button>
+                                  </div>
                                 )}
                               </div>
                             </div>
@@ -1338,18 +1403,35 @@ export default function AdminOrdersPage() {
               {selectedOrder.items?.map((item, i) => (
                 <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', border: '1px solid var(--line)', borderRadius: '8px', background: '#ffffff', gap: '14px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <img
-                      src={item.image_url || item.image || '/assets/brand-logo.png'}
-                      alt={item.product_name}
-                      onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
-                      style={{ width: '44px', height: '52px', objectFit: 'cover', borderRadius: '6px', border: '1px solid var(--line)', background: '#f9f9f9', flexShrink: 0 }}
-                    />
+                    <button
+                      type="button"
+                      onClick={() => openImagePopupForItems(selectedOrder.items, i, selectedOrder)}
+                      title="Click to view full product image"
+                      style={{
+                        padding: 0,
+                        border: '1px solid var(--line)',
+                        borderRadius: '6px',
+                        background: '#f9f9f9',
+                        cursor: 'zoom-in',
+                        overflow: 'hidden',
+                        flexShrink: 0,
+                        position: 'relative',
+                        display: 'block'
+                      }}
+                    >
+                      <img
+                        src={resolveAdminImageUrl(item.image_url || item.image || '/assets/brand-logo.png')}
+                        alt={item.product_name}
+                        onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
+                        style={{ width: '48px', height: '56px', objectFit: 'cover', display: 'block' }}
+                      />
+                    </button>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--ink)' }}>
                         {item.quantity}x {item.product_name}
                       </div>
                       <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '2px' }}>
-                        {item.sku ? `SKU: ${item.sku}` : ''}
+                        {[item.variant_info, item.sku ? `SKU: ${item.sku}` : ''].filter(Boolean).join(' · ')}
                       </div>
                       <div style={{ fontSize: '11.5px', color: 'var(--muted)' }}>
                         Unit Price: ₹{parseFloat(item.price || 0).toFixed(2)}
@@ -1514,6 +1596,27 @@ export default function AdminOrdersPage() {
                         gap: '12px'
                       }}
                     >
+                      <button
+                        type="button"
+                        onClick={() => openImagePopupForItems(editPOSItems, idx, editPOSOrder)}
+                        title="Click to view product image"
+                        style={{
+                          padding: 0,
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '6px',
+                          background: '#f8fafc',
+                          cursor: 'zoom-in',
+                          overflow: 'hidden',
+                          flexShrink: 0
+                        }}
+                      >
+                        <img
+                          src={resolveAdminImageUrl(item.image_url || item.image || '/assets/brand-logo.png')}
+                          alt={item.product_name}
+                          onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
+                          style={{ width: '38px', height: '44px', objectFit: 'cover', display: 'block' }}
+                        />
+                      </button>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: 800, fontSize: '13px', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {item.product_name}
@@ -1806,10 +1909,33 @@ export default function AdminOrdersPage() {
                       background: it.return_qty > 0 ? '#fffbeb' : '#ffffff'
                     }}
                   >
-                    <div>
-                      <div style={{ fontWeight: 800, fontSize: '13px', color: '#0f172a' }}>{it.product_name}</div>
-                      <div style={{ fontSize: '11px', color: '#64748b' }}>
-                        Purchased: {it.max_qty} &bull; Unit Price: ₹{it.price.toFixed(2)}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <button
+                        type="button"
+                        onClick={() => openImagePopupForItems(returnItemsState, idx, returnModalOrder)}
+                        title="Click to view product image"
+                        style={{
+                          padding: 0,
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '6px',
+                          background: '#f8fafc',
+                          cursor: 'zoom-in',
+                          overflow: 'hidden',
+                          flexShrink: 0
+                        }}
+                      >
+                        <img
+                          src={resolveAdminImageUrl(it.image_url || it.image || '/assets/brand-logo.png')}
+                          alt={it.product_name}
+                          onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
+                          style={{ width: '38px', height: '44px', objectFit: 'cover', display: 'block' }}
+                        />
+                      </button>
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '13px', color: '#0f172a' }}>{it.product_name}</div>
+                        <div style={{ fontSize: '11px', color: '#64748b' }}>
+                          Purchased: {it.max_qty} &bull; Unit Price: ₹{it.price.toFixed(2)}
+                        </div>
                       </div>
                     </div>
 
@@ -1904,6 +2030,121 @@ export default function AdminOrdersPage() {
           </div>
         )}
       </Modal>
+
+      {/* ======================================================== */}
+      {/* 4. PRODUCT IMAGE POPUP LIGHTBOX (Walk-In POS & Online) */}
+      {/* ======================================================== */}
+      {imagePreview && imagePreview.items && imagePreview.items[imagePreview.index] && (
+        <div
+          onClick={() => setImagePreview(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.82)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10050,
+            padding: '20px'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#ffffff',
+              borderRadius: '14px',
+              maxWidth: '580px',
+              width: '100%',
+              overflow: 'hidden',
+              boxShadow: '0 24px 64px rgba(0,0,0,0.4)'
+            }}
+          >
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 800, fontSize: '14px', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {imagePreview.items[imagePreview.index].title}
+                </div>
+                {imagePreview.items[imagePreview.index].subtitle && (
+                  <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                    {imagePreview.items[imagePreview.index].subtitle}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setImagePreview(null)}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  background: '#f8fafc',
+                  color: '#334155',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  flexShrink: 0
+                }}
+              >
+                Close
+              </button>
+            </div>
+
+            <div style={{ background: '#f8fafc', padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '320px', maxHeight: '72vh' }}>
+              <img
+                src={imagePreview.items[imagePreview.index].url}
+                alt={imagePreview.items[imagePreview.index].title}
+                onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
+                style={{ maxWidth: '100%', maxHeight: '65vh', objectFit: 'contain', borderRadius: '8px' }}
+              />
+            </div>
+
+            {imagePreview.items.length > 1 && (
+              <div style={{ padding: '10px 16px', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#ffffff' }}>
+                <button
+                  type="button"
+                  onClick={() => setImagePreview((prev) => ({
+                    ...prev,
+                    index: (prev.index - 1 + prev.items.length) % prev.items.length
+                  }))}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  &larr; Prev Item
+                </button>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#64748b' }}>
+                  Item {imagePreview.index + 1} of {imagePreview.items.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setImagePreview((prev) => ({
+                    ...prev,
+                    index: (prev.index + 1) % prev.items.length
+                  }))}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Next Item &rarr;
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

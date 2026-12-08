@@ -180,6 +180,11 @@ export async function getAdminDashboardAnalytics(params = {}) {
   return adminFetch(`/admin/stats/analytics${query ? `?${query}` : ''}`);
 }
 
+export async function getAdminTelemetryBucketBills(params = {}, fetchOptions = {}) {
+  const query = new URLSearchParams(params).toString();
+  return adminFetch(`/admin/stats/telemetry-bills${query ? `?${query}` : ''}`, fetchOptions);
+}
+
 // Products
 export async function getAdminProducts(params = {}, fetchOptions = {}) {
   const query = new URLSearchParams({ status: 'all', view: 'summary', ...params }).toString();

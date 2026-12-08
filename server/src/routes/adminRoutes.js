@@ -31,6 +31,7 @@ router.use(authenticate, requireAdmin);
 // Analytics / Stats
 router.get('/stats', settingsController.getAdminStats);
 router.get('/stats/analytics', settingsController.getDashboardAnalytics);
+router.get('/stats/telemetry-bills', settingsController.getTelemetryBucketBills);
 
 // Products
 router.get('/products/:id', productController.getProductByIdAdmin);

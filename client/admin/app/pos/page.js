@@ -9,7 +9,7 @@ import { usePOSModal } from '../../lib/pos-modal-context';
 import { getAdminOrders, getAdminStoreSettings } from '../../lib/api';
 
 export default function POSBillingPage() {
-  const { openPOS } = usePOSModal();
+  const { openPOS, isPOSOpen } = usePOSModal();
   const [walkinBills, setWalkinBills] = useState([]);
   const [storeSettings, setStoreSettings] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +49,23 @@ export default function POSBillingPage() {
     window.addEventListener('np_order_updated', handleOrderUpdated);
     return () => window.removeEventListener('np_order_updated', handleOrderUpdated);
   }, []);
+
+  // Shortcut key on /pos page when full-screen modal is closed: Ctrl+P or Alt+P reprints last bill
+  useEffect(() => {
+    if (isPOSOpen) return undefined;
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey || e.altKey) && !e.shiftKey && (e.key === 'p' || e.key === 'P')) {
+        e.preventDefault();
+        if (walkinBills.length > 0) {
+          printThermalReceipt(walkinBills[0]);
+        } else {
+          window.alert('No past POS bills available to reprint.');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPOSOpen, walkinBills, storeSettings]);
 
   // Calculate Walk-in Financial Statistics
   const posStats = useMemo(() => {
@@ -661,6 +678,8 @@ export default function POSBillingPage() {
                 <div><strong>[F2]</strong> Focus Scan</div>
                 <div><strong>[F4]</strong> Complete Sale</div>
                 <div><strong>[F9]</strong> Clear Cart</div>
+                <div><strong>[Ctrl+P]</strong> Reprint Last</div>
+                <div><strong>[Alt+R]</strong> Past Bills</div>
                 <div><strong>[ESC]</strong> Close Popup</div>
               </div>
             </div>
@@ -678,7 +697,25 @@ export default function POSBillingPage() {
                 </p>
               </div>
 
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={walkinBills.length === 0}
+                  onClick={() => walkinBills[0] && printThermalReceipt(walkinBills[0])}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    background: walkinBills.length > 0 ? '#ecfdf5' : '#f1f5f9',
+                    color: walkinBills.length > 0 ? '#065935' : '#94a3b8',
+                    border: walkinBills.length > 0 ? '1px solid #86efac' : '1px solid #e2e8f0',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: walkinBills.length > 0 ? 'pointer' : 'not-allowed'
+                  }}
+                  title="Reprint the most recent POS bill [Ctrl+P or Alt+P]"
+                >
+                  🖨️ Reprint Last Bill [Ctrl+P]
+                </button>
                 <button
                   type="button"
                   onClick={loadPOSBills}

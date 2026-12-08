@@ -161,90 +161,135 @@ async function getAdminStats(req, res, next) {
   }
 }
 
+const IST_FROM_SESSION_DIFF_MIN = '(330 - TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()))';
+const IST_TODAY_DATE_SQL = 'DATE(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 330 MINUTE))';
+
+function toIstSql(columnExpr) {
+  return `DATE_ADD(${columnExpr}, INTERVAL ${IST_FROM_SESSION_DIFF_MIN} MINUTE)`;
+}
+
+function istDayStartSql(dayOffset = 0) {
+  const dayExpr = dayOffset === 0
+    ? IST_TODAY_DATE_SQL
+    : dayOffset > 0
+      ? `(${IST_TODAY_DATE_SQL} + INTERVAL ${dayOffset} DAY)`
+      : `(${IST_TODAY_DATE_SQL} - INTERVAL ${Math.abs(dayOffset)} DAY)`;
+  return `DATE_SUB(${dayExpr}, INTERVAL ${IST_FROM_SESSION_DIFF_MIN} MINUTE)`;
+}
+
+function buildAnalyticsScope({ period = 'monthly', startDate, endDate, queryBranchId, user }) {
+  const effectiveBranchId = (user && user.role !== 'admin')
+    ? user.branch_id
+    : (queryBranchId && queryBranchId !== 'all' ? parseInt(queryBranchId, 10) : null);
+
+  let dateCondition = '';
+  const dateParams = [];
+  const istTodayStart = istDayStartSql(0);
+  const istTomorrowStart = istDayStartSql(1);
+
+  if (period === 'today') {
+    dateCondition = `o.created_at >= ${istTodayStart} AND o.created_at < ${istTomorrowStart}`;
+  } else if (period === 'yesterday') {
+    dateCondition = `o.created_at >= ${istDayStartSql(-1)} AND o.created_at < ${istTodayStart}`;
+  } else if (period === 'day_before' || period === 'daybefore') {
+    dateCondition = `o.created_at >= ${istDayStartSql(-2)} AND o.created_at < ${istDayStartSql(-1)}`;
+  } else if (period === 'daily') {
+    dateCondition = `o.created_at >= ${istDayStartSql(-1)}`;
+  } else if (period === 'weekly') {
+    dateCondition = `o.created_at >= ${istDayStartSql(-7)}`;
+  } else if (period === 'yearly') {
+    dateCondition = `o.created_at >= DATE_SUB(MAKEDATE(YEAR(${IST_TODAY_DATE_SQL}), 1), INTERVAL ${IST_FROM_SESSION_DIFF_MIN} MINUTE)`;
+  } else if (period === 'custom' && startDate && endDate) {
+    dateCondition = `o.created_at >= DATE_SUB(?, INTERVAL ${IST_FROM_SESSION_DIFF_MIN} MINUTE) AND o.created_at <= DATE_SUB(?, INTERVAL ${IST_FROM_SESSION_DIFF_MIN} MINUTE)`;
+    dateParams.push(`${startDate} 00:00:00`, `${endDate} 23:59:59`);
+  } else {
+    dateCondition = `o.created_at >= ${istDayStartSql(-30)}`;
+  }
+
+  let branchCondition = '';
+  if (effectiveBranchId) {
+    branchCondition = ` AND o.branch_id = ?`;
+    dateParams.push(effectiveBranchId);
+  }
+
+  const whereClause = `WHERE o.order_status != 'cancelled' AND COALESCE(o.is_accountable, 1) = 1 AND ${dateCondition}${branchCondition}`;
+  const isSingleDayCustom = period === 'custom' && startDate && endDate && String(startDate).trim() === String(endDate).trim();
+  const seriesGranularity = (period === 'today' || period === 'daily' || period === 'yesterday' || period === 'day_before' || period === 'daybefore' || isSingleDayCustom)
+    ? 'hour'
+    : period === 'yearly'
+      ? 'month'
+      : 'day';
+
+  return {
+    effectiveBranchId,
+    istTodayStart,
+    istTomorrowStart,
+    dateParams,
+    whereClause,
+    seriesGranularity,
+    istCreatedExpr: toIstSql('o.created_at')
+  };
+}
+
 // Comprehensive Executive Analytics with Filterable Timeframes & Online/POS Breakdown
 async function getDashboardAnalytics(req, res, next) {
   try {
     const { period = 'monthly', startDate, endDate, branch_id: queryBranchId } = req.query;
+    const {
+      effectiveBranchId,
+      istTodayStart,
+      istTomorrowStart,
+      dateParams,
+      whereClause,
+      seriesGranularity,
+      istCreatedExpr
+    } = buildAnalyticsScope({ period, startDate, endDate, queryBranchId, user: req.user });
 
-    // Check branch scoping: Branch staff are locked to their branch; Super Admin can filter via query param
-    const effectiveBranchId = (req.user && req.user.role !== 'admin')
-      ? req.user.branch_id
-      : (queryBranchId && queryBranchId !== 'all' ? parseInt(queryBranchId, 10) : null);
-
-    // 1. Determine Date Range Condition
-    let dateCondition = '';
-    const dateParams = [];
-
-    if (period === 'today') {
-      dateCondition = `o.created_at >= CURDATE() AND o.created_at < CURDATE() + INTERVAL 1 DAY`;
-    } else if (period === 'yesterday') {
-      dateCondition = `o.created_at >= CURDATE() - INTERVAL 1 DAY AND o.created_at < CURDATE()`;
-    } else if (period === 'day_before' || period === 'daybefore') {
-      dateCondition = `o.created_at >= CURDATE() - INTERVAL 2 DAY AND o.created_at < CURDATE() - INTERVAL 1 DAY`;
-    } else if (period === 'daily') {
-      dateCondition = `o.created_at >= CURDATE() - INTERVAL 1 DAY`;
-    } else if (period === 'weekly') {
-      dateCondition = `o.created_at >= CURDATE() - INTERVAL 7 DAY`;
-    } else if (period === 'yearly') {
-      dateCondition = `o.created_at >= MAKEDATE(YEAR(CURDATE()), 1)`;
-    } else if (period === 'custom' && startDate && endDate) {
-      dateCondition = `o.created_at >= ? AND o.created_at <= ?`;
-      dateParams.push(`${startDate} 00:00:00`, `${endDate} 23:59:59`);
-    } else {
-      // Default: monthly (last 30 days)
-      dateCondition = `o.created_at >= CURDATE() - INTERVAL 30 DAY`;
-    }
-
-    let branchCondition = '';
-    if (effectiveBranchId) {
-      branchCondition = ` AND o.branch_id = ?`;
-      dateParams.push(effectiveBranchId);
-    }
-
-    const whereClause = `WHERE o.order_status != 'cancelled' AND COALESCE(o.is_accountable, 1) = 1 AND ${dateCondition}${branchCondition}`;
-
-    // 2. Determine dynamic series SQL before running independent analytical queries in parallel
+    // 2. Determine dynamic series SQL in IST (+05:30) before running independent analytical queries in parallel
     let seriesSql = '';
-    if (period === 'today' || period === 'daily' || period === 'yesterday' || period === 'day_before' || period === 'daybefore') {
+    if (seriesGranularity === 'hour') {
       seriesSql = `
         SELECT
-          DATE_FORMAT(o.created_at, '%h %p') AS label,
-          HOUR(o.created_at) AS sort_key,
+          DATE_FORMAT(${istCreatedExpr}, '%h %p') AS label,
+          HOUR(${istCreatedExpr}) AS sort_key,
+          CAST(HOUR(${istCreatedExpr}) AS CHAR) AS bucket_key,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN o.total_amount ELSE 0 END), 0) AS online_sales,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN o.total_amount ELSE 0 END), 0) AS pos_sales,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 END) AS online_orders,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN 1 END) AS pos_orders
         FROM orders o
         ${whereClause}
-        GROUP BY HOUR(o.created_at), DATE_FORMAT(o.created_at, '%h %p')
+        GROUP BY HOUR(${istCreatedExpr}), DATE_FORMAT(${istCreatedExpr}, '%h %p')
         ORDER BY sort_key ASC
       `;
-    } else if (period === 'yearly') {
+    } else if (seriesGranularity === 'month') {
       seriesSql = `
         SELECT
-          DATE_FORMAT(o.created_at, '%b') AS label,
-          MONTH(o.created_at) AS sort_key,
+          DATE_FORMAT(${istCreatedExpr}, '%b') AS label,
+          MONTH(${istCreatedExpr}) AS sort_key,
+          CAST(MONTH(${istCreatedExpr}) AS CHAR) AS bucket_key,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN o.total_amount ELSE 0 END), 0) AS online_sales,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN o.total_amount ELSE 0 END), 0) AS pos_sales,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 END) AS online_orders,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN 1 END) AS pos_orders
         FROM orders o
         ${whereClause}
-        GROUP BY MONTH(o.created_at), DATE_FORMAT(o.created_at, '%b')
+        GROUP BY MONTH(${istCreatedExpr}), DATE_FORMAT(${istCreatedExpr}, '%b')
         ORDER BY sort_key ASC
       `;
     } else {
       seriesSql = `
         SELECT
-          DATE_FORMAT(o.created_at, '%d %b') AS label,
-          DATE(o.created_at) AS sort_key,
+          DATE_FORMAT(${istCreatedExpr}, '%d %b') AS label,
+          DATE(${istCreatedExpr}) AS sort_key,
+          DATE_FORMAT(${istCreatedExpr}, '%Y-%m-%d') AS bucket_key,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN o.total_amount ELSE 0 END), 0) AS online_sales,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN o.total_amount ELSE 0 END), 0) AS pos_sales,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 END) AS online_orders,
           COUNT(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN 1 END) AS pos_orders
         FROM orders o
         ${whereClause}
-        GROUP BY DATE(o.created_at), DATE_FORMAT(o.created_at, '%d %b')
+        GROUP BY DATE(${istCreatedExpr}), DATE_FORMAT(${istCreatedExpr}, '%d %b'), DATE_FORMAT(${istCreatedExpr}, '%Y-%m-%d')
         ORDER BY sort_key ASC
       `;
     }
@@ -328,7 +373,7 @@ async function getDashboardAnalytics(req, res, next) {
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' AND LOWER(COALESCE(payment_method, '')) = 'cash' THEN total_amount ELSE 0 END), 0) AS today_pos_cash,
           COALESCE(SUM(CASE WHEN LOWER(COALESCE(order_type, '')) = 'pos' AND LOWER(COALESCE(payment_method, '')) = 'upi' THEN total_amount ELSE 0 END), 0) AS today_pos_upi
         FROM orders
-        WHERE order_status != 'cancelled' AND COALESCE(is_accountable, 1) = 1 AND created_at >= CURDATE() AND created_at < CURDATE() + INTERVAL 1 DAY
+        WHERE order_status != 'cancelled' AND COALESCE(is_accountable, 1) = 1 AND created_at >= ${istTodayStart} AND created_at < ${istTomorrowStart}
         ${todayBranchSql}
       `, todayParams),
       query(`
@@ -387,6 +432,8 @@ async function getDashboardAnalytics(req, res, next) {
     const periodTotals = periodTotalsRows[0] || {};
     const chartSeries = seriesRows.map(r => ({
       label: r.label,
+      granularity: seriesGranularity,
+      bucket_key: r.bucket_key !== undefined && r.bucket_key !== null ? String(r.bucket_key) : String(r.sort_key ?? r.label),
       online_sales: parseFloat(r.online_sales) || 0,
       pos_sales: parseFloat(r.pos_sales) || 0,
       total_sales: (parseFloat(r.online_sales) || 0) + (parseFloat(r.pos_sales) || 0),
@@ -537,7 +584,7 @@ async function getDashboardAnalytics(req, res, next) {
             JOIN branches b ON bs.branch_id = b.id
             JOIN products p ON bs.product_id = p.id
             LEFT JOIN categories c ON p.category_id = c.id
-            WHERE bs.branch_id = ? AND DATE(bs.updated_at) = CURDATE()
+            WHERE bs.branch_id = ? AND bs.updated_at >= ${istTodayStart} AND bs.updated_at < ${istTomorrowStart}
             ORDER BY bs.updated_at DESC
           `, [effectiveBranchId]),
           query(`
@@ -575,7 +622,7 @@ async function getDashboardAnalytics(req, res, next) {
             JOIN branches b ON bs.branch_id = b.id
             JOIN products p ON bs.product_id = p.id
             LEFT JOIN categories c ON p.category_id = c.id
-            WHERE DATE(bs.updated_at) = CURDATE()
+            WHERE bs.updated_at >= ${istTodayStart} AND bs.updated_at < ${istTomorrowStart}
             ORDER BY bs.updated_at DESC
           `),
           query(`
@@ -684,6 +731,100 @@ async function getDashboardAnalytics(req, res, next) {
   }
 }
 
+async function getTelemetryBucketBills(req, res, next) {
+  try {
+    const {
+      period = 'monthly',
+      startDate,
+      endDate,
+      branch_id: queryBranchId,
+      granularity,
+      bucket
+    } = req.query;
+
+    if (bucket === undefined || bucket === null || String(bucket).trim() === '') {
+      return sendError(res, 'Bucket key is required to load bills.', 400);
+    }
+
+    const { dateParams, whereClause, seriesGranularity, istCreatedExpr } = buildAnalyticsScope({
+      period,
+      startDate,
+      endDate,
+      queryBranchId,
+      user: req.user
+    });
+
+    const activeGranularity = ['hour', 'day', 'month'].includes(granularity) ? granularity : seriesGranularity;
+    let bucketCondition = '';
+    const bucketParams = [];
+
+    if (activeGranularity === 'hour') {
+      const hourNum = parseInt(bucket, 10);
+      if (!Number.isFinite(hourNum) || hourNum < 0 || hourNum > 23) {
+        return sendError(res, 'Invalid hour bucket.', 400);
+      }
+      bucketCondition = ` AND HOUR(${istCreatedExpr}) = ?`;
+      bucketParams.push(hourNum);
+    } else if (activeGranularity === 'month') {
+      const monthNum = parseInt(bucket, 10);
+      if (!Number.isFinite(monthNum) || monthNum < 1 || monthNum > 12) {
+        return sendError(res, 'Invalid month bucket.', 400);
+      }
+      bucketCondition = ` AND MONTH(${istCreatedExpr}) = ?`;
+      bucketParams.push(monthNum);
+    } else {
+      bucketCondition = ` AND DATE_FORMAT(${istCreatedExpr}, '%Y-%m-%d') = ?`;
+      bucketParams.push(String(bucket).trim().slice(0, 10));
+    }
+
+    const bills = await query(
+      `SELECT o.id, o.order_number, o.customer_name, o.customer_phone,
+              o.total_amount, o.payment_method, o.order_type, o.order_status,
+              o.branch_id, COALESCE(b.name, 'Main Store') AS branch_name, o.created_at
+       FROM orders o
+       LEFT JOIN branches b ON o.branch_id = b.id
+       ${whereClause}${bucketCondition}
+       ORDER BY o.created_at DESC
+       LIMIT 150`,
+      [...dateParams, ...bucketParams]
+    );
+
+    const itemsByOrderId = new Map();
+    if (bills.length > 0) {
+      const orderIds = bills.map((b) => b.id);
+      const ph = orderIds.map(() => '?').join(',');
+      const itemRows = await query(
+        `SELECT order_id, product_name, quantity, total
+         FROM order_items
+         WHERE order_id IN (${ph})
+         ORDER BY id ASC`,
+        orderIds
+      );
+      for (const it of itemRows) {
+        if (!itemsByOrderId.has(it.order_id)) itemsByOrderId.set(it.order_id, []);
+        itemsByOrderId.get(it.order_id).push(it);
+      }
+    }
+
+    const enriched = bills.map((b) => {
+      const items = itemsByOrderId.get(b.id) || [];
+      return {
+        ...b,
+        items_count: items.reduce((sum, i) => sum + (parseInt(i.quantity, 10) || 1), 0),
+        items_summary: items.map((i) => `${i.quantity}x ${i.product_name}`).join(', ')
+      };
+    });
+
+    return sendSuccess(res, {
+      granularity: activeGranularity,
+      bucket: String(bucket),
+      bills: enriched
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getStoreSettings,
   updateStoreSettings,
@@ -691,6 +832,7 @@ module.exports = {
   createCoupon,
   deleteCoupon,
   getAdminStats,
-  getDashboardAnalytics
+  getDashboardAnalytics,
+  getTelemetryBucketBills
 };
 
