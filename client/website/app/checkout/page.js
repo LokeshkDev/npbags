@@ -47,7 +47,7 @@ function loadRazorpayCheckout() {
 
 export default function CheckoutPage() {
   const router = useRouter();
-  const { cart, subtotal, freeShippingThreshold, clearCart } = useCart();
+  const { cart, subtotal, freeShippingThreshold, standardShippingFee, clearCart } = useCart();
   const { user, token, loading: authLoading } = useAuth();
 
   const [formData, setFormData] = useState({
@@ -64,8 +64,8 @@ export default function CheckoutPage() {
   });
   const [codEnabled, setCodEnabled] = useState(null);
   const [deliveryRules, setDeliveryRules] = useState({
-    free_delivery_threshold: freeShippingThreshold || 499,
-    standard_shipping_fee: 49
+    free_delivery_threshold: freeShippingThreshold ?? 499,
+    standard_shipping_fee: standardShippingFee ?? 49
   });
 
   // Fetch live delivery rules & COD availability from Admin settings
@@ -84,7 +84,7 @@ export default function CheckoutPage() {
         setCodEnabled(isCodOn);
         setDeliveryRules({
           free_delivery_threshold: Number(data.free_delivery_threshold ?? freeShippingThreshold ?? 499),
-          standard_shipping_fee: Number(data.standard_shipping_fee ?? 49)
+          standard_shipping_fee: Number(data.standard_shipping_fee ?? standardShippingFee ?? 49)
         });
         setFormData((prev) => ({
           ...prev,
@@ -97,7 +97,7 @@ export default function CheckoutPage() {
         setFormData((prev) => ({ ...prev, payment_method: 'card' }));
       });
     return () => { active = false; };
-  }, [freeShippingThreshold]);
+  }, [freeShippingThreshold, standardShippingFee]);
 
   React.useEffect(() => {
     if (!authLoading && !user) {
@@ -286,7 +286,7 @@ export default function CheckoutPage() {
   }
 
   const effectiveFreeThreshold = deliveryRules.free_delivery_threshold ?? freeShippingThreshold ?? 499;
-  const effectiveStandardFee = deliveryRules.standard_shipping_fee ?? 49;
+  const effectiveStandardFee = deliveryRules.standard_shipping_fee ?? standardShippingFee ?? 49;
   const shippingFee = subtotal >= effectiveFreeThreshold ? 0.00 : effectiveStandardFee;
   const totalAmount = Math.max(0, subtotal - couponDiscount + shippingFee);
 

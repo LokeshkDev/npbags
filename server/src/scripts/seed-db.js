@@ -569,12 +569,11 @@ async function seed() {
     // 6. Delivery Settings
     console.log('[DB Seed] Seeding delivery settings...');
     await pool.execute(
-      `INSERT INTO delivery_settings (id, free_delivery_threshold, standard_shipping_fee, express_shipping_fee, estimated_delivery_days, cod_enabled, return_window_days)
-       VALUES (1, 499.00, 49.00, 99.00, '2-4 business days', TRUE, 30)
+      `INSERT INTO delivery_settings (id, free_delivery_threshold, standard_shipping_fee, estimated_delivery_days, cod_enabled, return_window_days)
+       VALUES (1, 499.00, 49.00, '2-4 business days', TRUE, 30)
        ON DUPLICATE KEY UPDATE
          free_delivery_threshold = VALUES(free_delivery_threshold),
          standard_shipping_fee = VALUES(standard_shipping_fee),
-         express_shipping_fee = VALUES(express_shipping_fee),
          estimated_delivery_days = VALUES(estimated_delivery_days)`
     );
 

@@ -59,7 +59,13 @@ function resolveInitialProductState(p, requestedModel = null) {
 
 export default function ProductDetailClient({ slug, initialProduct = null, initialModel = null }) {
   const router = useRouter();
-  const { addToCart } = useCart();
+  const {
+    addToCart,
+    freeShippingThreshold,
+    standardShippingFee,
+    estimatedDeliveryDays,
+    returnWindowDays
+  } = useCart();
   const { toggleWishlist, isInWishlist } = useWishlist();
 
   const initState = resolveInitialProductState(initialProduct, initialModel);
@@ -733,10 +739,14 @@ export default function ProductDetailClient({ slug, initialProduct = null, initi
             <div className="pdp-perks">
               <div className="pdp-perk-item">
                 <strong>✦ Free Shipping</strong>
-                <span>On all orders over ₹499</span>
+                <span>
+                  {freeShippingThreshold <= 0
+                    ? 'Free delivery on all orders'
+                    : `On all orders over ₹${freeShippingThreshold}`}
+                </span>
               </div>
               <div className="pdp-perk-item">
-                <strong>⌁ 30-Day Returns</strong>
+                <strong>⌁ {returnWindowDays}-Day Returns</strong>
                 <span>Hassle-free exchange policy</span>
               </div>
               <div className="pdp-perk-item">
@@ -843,11 +853,14 @@ export default function ProductDetailClient({ slug, initialProduct = null, initi
               <div style={{ maxWidth: '760px' }}>
                 <h3 style={{ fontSize: '20px', marginBottom: '12px' }}>Shipping Information</h3>
                 <p style={{ fontSize: '14.5px', lineHeight: '1.7', marginBottom: '20px' }}>
-                  {product.shipping_info || 'Free standard insured shipping across India on all orders over ₹499. Orders placed before 2:00 PM IST are dispatched on the same business day from our automated fulfillment hubs.'}
+                  {product.shipping_info ||
+                    (freeShippingThreshold <= 0
+                      ? `Free standard insured shipping across India on all orders. Estimated delivery in ${estimatedDeliveryDays}. Orders placed before 2:00 PM IST are dispatched on the same business day from our fulfillment hubs.`
+                      : `Free standard insured shipping across India on all orders over ₹${freeShippingThreshold} (standard shipping ₹${standardShippingFee} below ₹${freeShippingThreshold}). Estimated delivery in ${estimatedDeliveryDays}.`)}
                 </p>
-                <h4 style={{ fontSize: '16px', marginBottom: '8px' }}>30-Day Easy Returns</h4>
+                <h4 style={{ fontSize: '16px', marginBottom: '8px' }}>{returnWindowDays}-Day Easy Returns</h4>
                 <p style={{ fontSize: '13.5px', lineHeight: '1.7' }}>
-                  If you are not completely delighted with your purchase, return it unused in its original packaging within 30 days for a full refund or exchange. Prepaid return labels provided for all domestic orders.
+                  If you are not completely delighted with your purchase, return it unused in its original packaging within {returnWindowDays} days for a full refund or exchange. Prepaid return labels provided for all domestic orders.
                 </p>
               </div>
             </div>

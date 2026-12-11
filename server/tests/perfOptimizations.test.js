@@ -135,7 +135,6 @@ test('delivery settings controller respects cod_enabled=0/false and legacy cod_a
     id: 1,
     free_delivery_threshold: 499,
     standard_shipping_fee: 49,
-    express_shipping_fee: 99,
     estimated_delivery_days: '2-4 business days',
     cod_enabled: 1,
     return_window_days: 30
@@ -143,12 +142,12 @@ test('delivery settings controller respects cod_enabled=0/false and legacy cod_a
 
   const mockQuery = async (sql, params = []) => {
     if (/INSERT INTO delivery_settings/i.test(sql)) {
+      assert.doesNotMatch(sql, /express_shipping_fee/i);
       deliveryRow.free_delivery_threshold = params[0];
       deliveryRow.standard_shipping_fee = params[1];
-      deliveryRow.express_shipping_fee = params[2];
-      deliveryRow.estimated_delivery_days = params[3];
-      deliveryRow.cod_enabled = params[4];
-      deliveryRow.return_window_days = params[5];
+      deliveryRow.estimated_delivery_days = params[2];
+      deliveryRow.cod_enabled = params[3];
+      deliveryRow.return_window_days = params[4];
       return { affectedRows: 1 };
     }
     if (/SELECT \* FROM delivery_settings/i.test(sql)) {
@@ -181,8 +180,15 @@ test('delivery settings controller respects cod_enabled=0/false and legacy cod_a
         handler({ body }, res, reject);
       });
 
-    await run(cmsController.updateDeliverySettings, { cod_enabled: 0 });
+    await run(cmsController.updateDeliverySettings, {
+      free_shipping_threshold: 999,
+      standard_shipping_fee: 75,
+      cod_enabled: 0
+    });
     const afterDisable = await run(cmsController.getDeliverySettings);
+    assert.equal(afterDisable.payload.data.free_delivery_threshold, 999);
+    assert.equal(afterDisable.payload.data.standard_shipping_fee, 75);
+    assert.equal('express_shipping_fee' in afterDisable.payload.data, false);
     assert.equal(afterDisable.payload.data.cod_enabled, false);
     assert.equal(afterDisable.payload.data.cod_available, false);
 
@@ -205,9 +211,15 @@ test('delivery settings controller respects cod_enabled=0/false and legacy cod_a
     assert.equal(codRejected?.statusCode, 400);
     assert.match(String(codRejected?.message || ''), /Cash on Delivery/i);
 
-    // Legacy cod_available=1 re-enables cleanly
-    await run(cmsController.updateDeliverySettings, { cod_available: 1 });
+    // Legacy cod_available=1 & explicit 0 fee updates cleanly
+    await run(cmsController.updateDeliverySettings, {
+      free_delivery_threshold: 0,
+      standard_shipping_fee: 0,
+      cod_available: 1
+    });
     const afterEnable = await run(cmsController.getDeliverySettings);
+    assert.equal(afterEnable.payload.data.free_delivery_threshold, 0);
+    assert.equal(afterEnable.payload.data.standard_shipping_fee, 0);
     assert.equal(afterEnable.payload.data.cod_enabled, true);
   } finally {
     delete require.cache[cmsCtrlPath];

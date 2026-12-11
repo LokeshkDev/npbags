@@ -671,14 +671,16 @@ async function getDeliverySettings(req, res, next) {
     const raw = rows[0] || {
       free_delivery_threshold: 499.00,
       standard_shipping_fee: 49.00,
-      express_shipping_fee: 99.00,
       estimated_delivery_days: '2-4 business days',
       cod_enabled: 1,
       return_window_days: 30
     };
     const codEnabled = parseDeliveryBool(raw.cod_enabled, true);
+    const { express_shipping_fee: _removedExpress, ...cleanRaw } = raw;
     const settings = {
-      ...raw,
+      ...cleanRaw,
+      free_delivery_threshold: Number(cleanRaw.free_delivery_threshold ?? 499),
+      standard_shipping_fee: Number(cleanRaw.standard_shipping_fee ?? 49),
       cod_enabled: codEnabled,
       cod_available: codEnabled
     };
@@ -693,44 +695,60 @@ async function updateDeliverySettings(req, res, next) {
   try {
     const {
       free_delivery_threshold,
+      free_shipping_threshold,
       standard_shipping_fee,
-      express_shipping_fee,
       estimated_delivery_days,
       cod_enabled,
       cod_available,
       return_window_days
     } = req.body;
 
+    const rawFreeThreshold = free_delivery_threshold !== undefined ? free_delivery_threshold : free_shipping_threshold;
+    const parsedFreeThreshold = rawFreeThreshold !== undefined && Number.isFinite(Number(rawFreeThreshold))
+      ? Math.max(0, parseFloat(rawFreeThreshold))
+      : 499.00;
+    const parsedStandardFee = standard_shipping_fee !== undefined && Number.isFinite(Number(standard_shipping_fee))
+      ? Math.max(0, parseFloat(standard_shipping_fee))
+      : 49.00;
+    const parsedReturnDays = return_window_days !== undefined && Number.isFinite(Number(return_window_days))
+      ? Math.max(0, parseInt(return_window_days, 10))
+      : 30;
+
     const rawCodFlag = cod_enabled !== undefined ? cod_enabled : cod_available;
     const codEnabledValue = rawCodFlag !== undefined ? (parseDeliveryBool(rawCodFlag, true) ? 1 : 0) : 1;
 
     await query(
-      `INSERT INTO delivery_settings (id, free_delivery_threshold, standard_shipping_fee, express_shipping_fee, estimated_delivery_days, cod_enabled, return_window_days)
-       VALUES (1, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO delivery_settings (id, free_delivery_threshold, standard_shipping_fee, estimated_delivery_days, cod_enabled, return_window_days)
+       VALUES (1, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          free_delivery_threshold = VALUES(free_delivery_threshold),
          standard_shipping_fee = VALUES(standard_shipping_fee),
-         express_shipping_fee = VALUES(express_shipping_fee),
          estimated_delivery_days = VALUES(estimated_delivery_days),
          cod_enabled = VALUES(cod_enabled),
          return_window_days = VALUES(return_window_days)`,
       [
-        free_delivery_threshold !== undefined ? parseFloat(free_delivery_threshold) : 499.00,
-        standard_shipping_fee !== undefined ? parseFloat(standard_shipping_fee) : 49.00,
-        express_shipping_fee !== undefined ? parseFloat(express_shipping_fee) : 99.00,
+        parsedFreeThreshold,
+        parsedStandardFee,
         estimated_delivery_days || '2-4 business days',
         codEnabledValue,
-        return_window_days !== undefined ? parseInt(return_window_days, 10) : 30
+        parsedReturnDays
       ]
     );
 
     invalidatePublicCache();
     const updated = await query(`SELECT * FROM delivery_settings WHERE id = 1`);
     const rawUpdated = updated[0] || {};
-    const codFlag = parseDeliveryBool(rawUpdated.cod_enabled, Boolean(codEnabledValue));
+    const { express_shipping_fee: _removedExpress, ...cleanUpdated } = rawUpdated;
+    const codFlag = parseDeliveryBool(cleanUpdated.cod_enabled, Boolean(codEnabledValue));
     return sendSuccess(
       res,
-      { ...rawUpdated, cod_enabled: codFlag, cod_available: codFlag },
+      {
+        ...cleanUpdated,
+        free_delivery_threshold: Number(cleanUpdated.free_delivery_threshold ?? parsedFreeThreshold),
+        standard_shipping_fee: Number(cleanUpdated.standard_shipping_fee ?? parsedStandardFee),
+        cod_enabled: codFlag,
+        cod_available: codFlag
+      },
       'Delivery settings updated successfully'
     );
   } catch (error) {

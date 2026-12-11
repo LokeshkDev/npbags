@@ -10,7 +10,6 @@ export const DEMO_SETTINGS = {
 export const DEMO_DELIVERY = {
   free_delivery_threshold: 499.00,
   standard_shipping_fee: 49.00,
-  express_shipping_fee: 99.00,
   estimated_delivery_days: '2-4 business days',
   cod_enabled: true,
   return_window_days: 30

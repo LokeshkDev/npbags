@@ -10,6 +10,32 @@ export function CartProvider({ children }) {
   const [isOpen, setIsOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [freeShippingThreshold, setFreeShippingThreshold] = useState(499);
+  const [standardShippingFee, setStandardShippingFee] = useState(49);
+  const [estimatedDeliveryDays, setEstimatedDeliveryDays] = useState('2-4 business days');
+  const [returnWindowDays, setReturnWindowDays] = useState(30);
+
+  const loadDeliverySettings = React.useCallback(() => {
+    getDeliverySettings({ cache: 'no-store' })
+      .then(data => {
+        if (!data) return;
+        if (data.free_delivery_threshold !== undefined && data.free_delivery_threshold !== null) {
+          const val = parseFloat(data.free_delivery_threshold);
+          if (Number.isFinite(val)) setFreeShippingThreshold(Math.max(0, val));
+        }
+        if (data.standard_shipping_fee !== undefined && data.standard_shipping_fee !== null) {
+          const fee = parseFloat(data.standard_shipping_fee);
+          if (Number.isFinite(fee)) setStandardShippingFee(Math.max(0, fee));
+        }
+        if (data.estimated_delivery_days) {
+          setEstimatedDeliveryDays(String(data.estimated_delivery_days));
+        }
+        if (data.return_window_days !== undefined && data.return_window_days !== null) {
+          const days = parseInt(data.return_window_days, 10);
+          if (Number.isFinite(days)) setReturnWindowDays(Math.max(0, days));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Initialize cart from localStorage and lazily hydrate delivery settings
   useEffect(() => {
@@ -25,30 +51,20 @@ export function CartProvider({ children }) {
       setCart([]);
     }
 
-    const loadDeliveryThreshold = () => {
-      getDeliverySettings()
-        .then(data => {
-          if (data && data.free_delivery_threshold) {
-            setFreeShippingThreshold(parseFloat(data.free_delivery_threshold));
-          }
-        })
-        .catch(() => {});
-    };
-
     // If cart already has items, fetch immediately; otherwise defer out of the critical first-paint window
     if (hasSavedItems) {
-      loadDeliveryThreshold();
+      loadDeliverySettings();
       return;
     }
 
     if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-      const idleId = window.requestIdleCallback(loadDeliveryThreshold, { timeout: 2500 });
+      const idleId = window.requestIdleCallback(loadDeliverySettings, { timeout: 2500 });
       return () => window.cancelIdleCallback(idleId);
     }
 
-    const timerId = setTimeout(loadDeliveryThreshold, 1500);
+    const timerId = setTimeout(loadDeliverySettings, 1500);
     return () => clearTimeout(timerId);
-  }, []);
+  }, [loadDeliverySettings]);
 
   const saveCart = (newCart) => {
     setCart(newCart);
@@ -143,7 +159,9 @@ export function CartProvider({ children }) {
   const count = cart.reduce((sum, item) => sum + item.qty, 0);
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
   const remainingForFreeShipping = Math.max(0, freeShippingThreshold - subtotal);
-  const freeShippingProgress = Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100));
+  const freeShippingProgress = freeShippingThreshold <= 0
+    ? 100
+    : Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100));
 
   return (
     <CartContext.Provider
@@ -152,8 +170,12 @@ export function CartProvider({ children }) {
         count,
         subtotal,
         freeShippingThreshold,
+        standardShippingFee,
+        estimatedDeliveryDays,
+        returnWindowDays,
         remainingForFreeShipping,
         freeShippingProgress,
+        refreshDeliverySettings: loadDeliverySettings,
         isOpen,
         openCart,
         closeCart,

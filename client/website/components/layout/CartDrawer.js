@@ -15,6 +15,11 @@ export function CartDrawer() {
     cart,
     count,
     subtotal,
+    freeShippingThreshold,
+    standardShippingFee,
+    remainingForFreeShipping,
+    freeShippingProgress,
+    refreshDeliverySettings,
     isOpen,
     closeCart,
     updateQty,
@@ -23,6 +28,7 @@ export function CartDrawer() {
 
   useEffect(() => {
     if (isOpen) {
+      refreshDeliverySettings();
       document.body.classList.add('drawer-open');
       const handleKeyDown = (e) => {
         if (e.key === 'Escape') closeCart();
@@ -35,7 +41,7 @@ export function CartDrawer() {
     } else {
       document.body.classList.remove('drawer-open');
     }
-  }, [isOpen, closeCart]);
+  }, [isOpen, closeCart, refreshDeliverySettings]);
 
   const handleCheckout = () => {
     closeCart();
@@ -152,10 +158,35 @@ export function CartDrawer() {
         </div>
 
         <div className="cart-foot">
+          {subtotal > 0 && (
+            <div style={{ marginBottom: '12px', padding: '10px 12px', background: '#f8faf8', border: '1px solid #e2ece5', borderRadius: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', fontWeight: 600, color: '#065935', marginBottom: '6px' }}>
+                <span>
+                  {remainingForFreeShipping <= 0
+                    ? '✓ Free standard shipping unlocked!'
+                    : `Add ₹${remainingForFreeShipping.toFixed(0)} more for FREE shipping`}
+                </span>
+                {remainingForFreeShipping > 0 && (
+                  <span style={{ color: '#475569', fontSize: '11.5px' }}>Fee: ₹{standardShippingFee}</span>
+                )}
+              </div>
+              <div style={{ height: '5px', width: '100%', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                <div style={{ height: '100%', width: `${freeShippingProgress}%`, background: '#065935', transition: 'width 0.3s ease' }} />
+              </div>
+            </div>
+          )}
           <div className="cart-total">
             <span>Subtotal</span>
             <span data-cart-total>₹{subtotal.toFixed(2)}</span>
           </div>
+          {subtotal > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px', color: 'var(--muted)', margin: '-6px 0 12px' }}>
+              <span>Standard Shipping</span>
+              <strong style={{ color: remainingForFreeShipping <= 0 ? '#065935' : 'var(--ink)' }}>
+                {remainingForFreeShipping <= 0 ? 'FREE' : `₹${Number(standardShippingFee || 0).toFixed(2)}`}
+              </strong>
+            </div>
+          )}
           <button
             type="button"
             className="btn"
@@ -166,7 +197,9 @@ export function CartDrawer() {
             Continue to checkout →
           </button>
           <p style={{ fontSize: '11px', textAlign: 'center', marginTop: '12px', color: 'var(--muted)' }}>
-            Shipping and taxes calculated at checkout.
+            {freeShippingThreshold <= 0
+              ? 'Free shipping on all orders.'
+              : `Free shipping on orders over ₹${freeShippingThreshold} · Standard shipping: ₹${standardShippingFee}`}
           </p>
         </div>
       </aside>
