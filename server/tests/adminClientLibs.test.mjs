@@ -235,8 +235,12 @@ test('buildJewelleryTspl emits TE244 80x12mm commands with Rupee BITMAP, human-r
   const mixedOut = jewellery.buildJewelleryTspl({ barcode: 'NP-ABC123', product_name: 'RING', mrp: 199 }, 1, { gapMm: 0.5 });
   assert.ok(mixedOut.tsplPreview.includes('BARCODE 10,12,"128",44,0,0,1,2,"NP-ABC123"'));
   assert.ok(mixedOut.tsplPreview.includes('GAP 0.5 mm, 0 mm'));
-  labelSettings.saveLabelSettings({ gapMm: 0 });
-  assert.equal(labelSettings.getLabelSettings().gapMm, 0);
+  const negGapOut = jewellery.buildJewelleryTspl({ barcode: 'NP-ABC123', product_name: 'RING', mrp: 199 }, 1, { gapMm: -1.5 });
+  assert.ok(negGapOut.tsplPreview.includes('GAP 0 mm, -1.5 mm'));
+  const negHtml = await label.buildStickerPrintHtml([{ barcode: 'NP-ABC123', mrp: 199 }], 1, { stickerType: 'jewellery_80x12', gapMm: -1.5 });
+  assert.ok(negHtml.includes('size: 80mm 10.5mm'));
+  labelSettings.saveLabelSettings({ gapMm: -1.5 });
+  assert.equal(labelSettings.getLabelSettings().gapMm, -1.5);
 
   // Negative X shift on normal 35x25 stickers applies via translateX in shared CSS
   const normalShiftHtml = await label.buildStickerPrintHtml([{ barcode: 'NP-9902', mrp: 105 }], 1, {

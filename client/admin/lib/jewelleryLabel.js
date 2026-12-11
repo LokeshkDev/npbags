@@ -303,6 +303,10 @@ export function buildJewelleryPrintHtml(items, copiesPerItem = 1, options = {}) 
     return '<!DOCTYPE html><html><body>No barcodes to print.</body></html>';
   }
 
+  const gapMm = clamp(options.gapMm, -6, 6, JEWELLERY.gapMm);
+  const pageHeightMm = gapMm < 0 ? Math.max(6, Number((JEWELLERY.heightMm + gapMm).toFixed(2))) : JEWELLERY.heightMm;
+  const innerHeightMm = Math.max(5.4, Number((pageHeightMm - 0.6).toFixed(2)));
+
   const pages = unit
     .map((item) => `<div class="npg-jewel-page">${renderJewelleryStickerHTML(item, options)}</div>`)
     .join('');
@@ -314,9 +318,9 @@ export function buildJewelleryPrintHtml(items, copiesPerItem = 1, options = {}) 
 <meta charset="utf-8">
 <title>${escapeHtml(options.title || `Jewellery Tags (${JEWELLERY.widthMm}x${JEWELLERY.heightMm}mm)`)}</title>
 <style>
-  @page { size: ${JEWELLERY.widthMm}mm ${JEWELLERY.heightMm}mm; margin: 0mm; }
+  @page { size: ${JEWELLERY.widthMm}mm ${pageHeightMm}mm; margin: 0mm; }
   @media print {
-    @page { size: ${JEWELLERY.widthMm}mm ${JEWELLERY.heightMm}mm; margin: 0mm; }
+    @page { size: ${JEWELLERY.widthMm}mm ${pageHeightMm}mm; margin: 0mm; }
     html, body { width: ${JEWELLERY.widthMm}mm !important; margin: 0 !important; padding: 0 !important; }
   }
   * { margin: 0; padding: 0; box-sizing: border-box; color: #000000 !important; -webkit-text-fill-color: #000000 !important; }
@@ -330,13 +334,13 @@ export function buildJewelleryPrintHtml(items, copiesPerItem = 1, options = {}) 
   }
   .npg-jewel-page {
     width: ${JEWELLERY.widthMm}mm;
-    height: ${JEWELLERY.heightMm - 0.6}mm;
+    height: ${innerHeightMm}mm;
     overflow: hidden;
     page-break-after: always;
     break-after: page;
   }
   .npg-jewel-page:last-child { page-break-after: auto; break-after: auto; }
-  .npg-jewel-page .npg-jewel-tag { height: ${JEWELLERY.heightMm - 0.6}mm; background: #ffffff; }
+  .npg-jewel-page .npg-jewel-tag { height: ${innerHeightMm}mm; background: #ffffff; }
   ${JEWELLERY_TAG_CSS}
 </style>
 </head>
@@ -447,7 +451,8 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
   const offsetXDots = Math.round(clamp(options.offsetX, -20, 20, 0) * DOTS_PER_MM);
   const offsetYDots = Math.round(clamp(options.offsetY, -6, 13, 0) * DOTS_PER_MM);
   const topMarginDots = Math.round(clamp(options.topMarginMm, 0, 3, JEWELLERY.defaultTopMarginMm) * DOTS_PER_MM);
-  const gapMm = clamp(options.gapMm, 0, 6, JEWELLERY.gapMm);
+  const gapMm = clamp(options.gapMm, -6, 6, JEWELLERY.gapMm);
+  const tsplGapCmd = gapMm < 0 ? `GAP 0 mm, ${gapMm} mm` : `GAP ${gapMm} mm, 0 mm`;
   const density = Math.round(clamp(options.density, 1, 15, 11));
   const speed = Math.round(clamp(options.speed, 1, 6, 2));
 
@@ -475,7 +480,7 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
   };
 
   pushText(`SIZE ${JEWELLERY.widthMm} mm, ${JEWELLERY.heightMm} mm`);
-  pushText(`GAP ${gapMm} mm, 0 mm`);
+  pushText(tsplGapCmd);
   pushText(`SPEED ${speed}`);
   pushText(`DENSITY ${density}`);
   pushText('DIRECTION 1');

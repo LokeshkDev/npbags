@@ -72,7 +72,7 @@ export function JewelleryStickerPreview({
   const offsetY = Number(settings?.offsetY || 0);
   const topMarginMm = settings?.topMarginMm !== undefined ? Number(settings.topMarginMm) : JEWELLERY.defaultTopMarginMm;
   const rawGap = settings?.gapMm !== undefined && settings?.gapMm !== null ? Number(settings.gapMm) : JEWELLERY.gapMm;
-  const gapMm = Math.max(0, Math.min(6, Number.isFinite(rawGap) ? rawGap : JEWELLERY.gapMm));
+  const gapMm = Math.max(-6, Math.min(6, Number.isFinite(rawGap) ? rawGap : JEWELLERY.gapMm));
 
   const maxCount = Math.max(1, Math.min(5, Number(previewCount) || 5));
   const rawList = Array.isArray(items) && items.length > 0 ? items.filter(Boolean) : [item || {}];
@@ -90,10 +90,12 @@ export function JewelleryStickerPreview({
   const linerPadXMm = 2;
   const linerPadYMm = 1.8;
   const linerWidthMm = JEWELLERY.widthMm + linerPadXMm * 2;
-  const linerHeightMm =
+  const linerHeightMm = Math.max(
+    linerPadYMm * 2 + JEWELLERY.heightMm,
     linerPadYMm * 2 +
-    JEWELLERY.heightMm * renderedStickers.length +
-    gapMm * Math.max(0, renderedStickers.length - 1);
+      JEWELLERY.heightMm * renderedStickers.length +
+      gapMm * Math.max(0, renderedStickers.length - 1)
+  );
 
   const isEdgeWarning =
     Math.abs(offsetX) > 2.5 ||
@@ -152,7 +154,8 @@ export function JewelleryStickerPreview({
                 style={{
                   position: 'relative',
                   width: `${JEWELLERY.widthMm}mm`,
-                  height: `${JEWELLERY.heightMm}mm`
+                  height: `${JEWELLERY.heightMm}mm`,
+                  marginTop: idx > 0 && gapMm < 0 ? `${gapMm}mm` : undefined
                 }}
               >
                 <div style={{ position: 'absolute', inset: 0 }}>

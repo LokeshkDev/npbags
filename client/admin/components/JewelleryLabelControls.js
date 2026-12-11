@@ -455,7 +455,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
             <StepControl
               label="Sticker Gap"
               value={draft.gapMm}
-              min={0}
+              min={-6}
               max={6}
               onChange={(val) => setDraft((prev) => ({ ...prev, gapMm: val }))}
             />

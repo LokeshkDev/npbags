@@ -20,7 +20,7 @@ function normalizeLabelSettingsPayload(raw = {}, base = {}) {
   const method = allowedMethods.includes(merged.printMethod) ? merged.printMethod : (base.printMethod || 'browser');
   return {
     topMarginMm: clampLabelSetting(merged.topMarginMm, 0, 3, 1.5),
-    gapMm: clampLabelSetting(merged.gapMm, 0, 6, 3),
+    gapMm: clampLabelSetting(merged.gapMm, -6, 6, 3),
     offsetX: clampLabelSetting(merged.offsetX, -20, 20, 0),
     offsetY: clampLabelSetting(merged.offsetY, -6, 13, 0),
     printMethod: method,
