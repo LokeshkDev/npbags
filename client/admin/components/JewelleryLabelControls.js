@@ -131,11 +131,12 @@ function StepControl({ label, value, min, max, step = 0.5, suffix = 'mm', onChan
  */
 export function JewelleryLabelControls({ style, previewItem = null, previewItems = null, showPreview = true }) {
   const [settings, updateSettings] = useLabelSettings();
+  const savedGap = settings.gapMm !== undefined && settings.gapMm !== null ? Number(settings.gapMm) : LABEL_SETTINGS_DEFAULTS.gapMm;
   const [draft, setDraft] = useState(() => ({
     offsetX: Number(settings.offsetX || 0),
     offsetY: Number(settings.offsetY || 0),
     topMarginMm: settings.topMarginMm !== undefined ? Number(settings.topMarginMm) : LABEL_SETTINGS_DEFAULTS.topMarginMm,
-    gapMm: Number(settings.gapMm || LABEL_SETTINGS_DEFAULTS.gapMm)
+    gapMm: savedGap
   }));
   const [savingPreview, setSavingPreview] = useState(false);
   const [saveBadge, setSaveBadge] = useState('');
@@ -150,15 +151,15 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       offsetX: Number(settings.offsetX || 0),
       offsetY: Number(settings.offsetY || 0),
       topMarginMm: settings.topMarginMm !== undefined ? Number(settings.topMarginMm) : LABEL_SETTINGS_DEFAULTS.topMarginMm,
-      gapMm: Number(settings.gapMm || LABEL_SETTINGS_DEFAULTS.gapMm)
+      gapMm: savedGap
     });
-  }, [settings.offsetX, settings.offsetY, settings.topMarginMm, settings.gapMm]);
+  }, [settings.offsetX, settings.offsetY, settings.topMarginMm, savedGap]);
 
   const isDirty =
     draft.offsetX !== Number(settings.offsetX || 0) ||
     draft.offsetY !== Number(settings.offsetY || 0) ||
     draft.topMarginMm !== Number(settings.topMarginMm ?? LABEL_SETTINGS_DEFAULTS.topMarginMm) ||
-    draft.gapMm !== Number(settings.gapMm || LABEL_SETTINGS_DEFAULTS.gapMm);
+    draft.gapMm !== savedGap;
 
   const mergedPreviewSettings = { ...settings, ...draft };
 
@@ -454,7 +455,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
             <StepControl
               label="Sticker Gap"
               value={draft.gapMm}
-              min={2}
+              min={0}
               max={6}
               onChange={(val) => setDraft((prev) => ({ ...prev, gapMm: val }))}
             />

@@ -71,7 +71,8 @@ export function JewelleryStickerPreview({
   const offsetX = Number(settings?.offsetX || 0);
   const offsetY = Number(settings?.offsetY || 0);
   const topMarginMm = settings?.topMarginMm !== undefined ? Number(settings.topMarginMm) : JEWELLERY.defaultTopMarginMm;
-  const gapMm = Math.max(2, Math.min(6, Number(settings?.gapMm || JEWELLERY.gapMm)));
+  const rawGap = settings?.gapMm !== undefined && settings?.gapMm !== null ? Number(settings.gapMm) : JEWELLERY.gapMm;
+  const gapMm = Math.max(0, Math.min(6, Number.isFinite(rawGap) ? rawGap : JEWELLERY.gapMm));
 
   const maxCount = Math.max(1, Math.min(5, Number(previewCount) || 5));
   const rawList = Array.isArray(items) && items.length > 0 ? items.filter(Boolean) : [item || {}];
@@ -128,7 +129,7 @@ export function JewelleryStickerPreview({
         >
           {renderedStickers.map((html, idx) => (
             <React.Fragment key={`jewel-prev-${idx}`}>
-              {idx > 0 && (
+              {idx > 0 && gapMm > 0 && (
                 <div
                   style={{
                     height: `${gapMm}mm`,
@@ -140,10 +141,11 @@ export function JewelleryStickerPreview({
                     fontWeight: 800,
                     color: '#475569',
                     lineHeight: 1,
-                    letterSpacing: '0.2px'
+                    letterSpacing: '0.2px',
+                    overflow: 'hidden'
                   }}
                 >
-                  ↕ {gapMm}mm gap
+                  {gapMm >= 1.8 ? `↕ ${gapMm}mm gap` : ''}
                 </div>
               )}
               <div

@@ -78,7 +78,7 @@ export function getLabelSettings() {
 
     return {
       topMarginMm: storedTop === null ? LABEL_SETTINGS_DEFAULTS.topMarginMm : clampNumber(storedTop, 0, 3, LABEL_SETTINGS_DEFAULTS.topMarginMm),
-      gapMm: storedGap === null ? LABEL_SETTINGS_DEFAULTS.gapMm : clampNumber(storedGap, 2, 6, LABEL_SETTINGS_DEFAULTS.gapMm),
+      gapMm: storedGap === null ? LABEL_SETTINGS_DEFAULTS.gapMm : clampNumber(storedGap, 0, 6, LABEL_SETTINGS_DEFAULTS.gapMm),
       offsetX: clampNumber(storedX, -20, 20, 0),
       offsetY: clampNumber(storedY, -6, 13, 0),
       printMethod: normalizePrintMethod(storedMethod),
@@ -100,7 +100,7 @@ export function saveLabelSettings(partial = {}) {
       window.localStorage.setItem(LABEL_SETTINGS_KEYS.topMarginMm, String(clampNumber(partial.topMarginMm, 0, 3, LABEL_SETTINGS_DEFAULTS.topMarginMm)));
     }
     if (partial.gapMm !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.gapMm, String(clampNumber(partial.gapMm, 2, 6, LABEL_SETTINGS_DEFAULTS.gapMm)));
+      window.localStorage.setItem(LABEL_SETTINGS_KEYS.gapMm, String(clampNumber(partial.gapMm, 0, 6, LABEL_SETTINGS_DEFAULTS.gapMm)));
     }
     if (partial.offsetX !== undefined) {
       window.localStorage.setItem(LABEL_SETTINGS_KEYS.offsetX, String(clampNumber(partial.offsetX, -20, 20, 0)));

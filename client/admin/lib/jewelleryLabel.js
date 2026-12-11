@@ -447,7 +447,7 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
   const offsetXDots = Math.round(clamp(options.offsetX, -20, 20, 0) * DOTS_PER_MM);
   const offsetYDots = Math.round(clamp(options.offsetY, -6, 13, 0) * DOTS_PER_MM);
   const topMarginDots = Math.round(clamp(options.topMarginMm, 0, 3, JEWELLERY.defaultTopMarginMm) * DOTS_PER_MM);
-  const gapMm = clamp(options.gapMm, 2, 6, JEWELLERY.gapMm);
+  const gapMm = clamp(options.gapMm, 0, 6, JEWELLERY.gapMm);
   const density = Math.round(clamp(options.density, 1, 15, 11));
   const speed = Math.round(clamp(options.speed, 1, 6, 2));
 
