@@ -448,8 +448,9 @@ const CMS_SECTIONS = [
         { label: 'Contact Us', url: '/contact' }
       ],
       socialLinks: [
-        { label: 'Instagram', url: 'https://instagram.com' },
-        { label: 'Facebook', url: 'https://facebook.com' }
+        { label: 'Instagram (Thiruvallur)', url: 'https://www.instagram.com/n_p_grand_thiruvallur/' },
+        { label: 'Instagram (Manali)', url: 'https://www.instagram.com/n_p_grandmanali/' },
+        { label: 'WhatsApp', url: 'https://wa.me/919480173737' }
       ],
       copyright: '© 2026 Your Brand. All rights reserved.'
     }
@@ -584,7 +585,7 @@ async function seed() {
     console.log('[DB Seed] Seeding store settings...');
     await pool.execute(
       `INSERT INTO store_settings (id, store_name, logo_url, email, phone, address, currency, announcement_text)
-       VALUES (1, 'Your Brand', '/assets/brand-logo.png', 'support@npgrand.com', '+91 98765 43210', 'Near Bus Stand, Thiruvallur & Manali', '₹', 'Complimentary delivery on qualifying orders over ₹499')
+       VALUES (1, 'Your Brand', '/assets/brand-logo.png', 'support@npgrand.com', '+91 94801 73737', 'Near Bus Stand, Thiruvallur & Manali', '₹', 'Complimentary delivery on qualifying orders over ₹499')
        ON DUPLICATE KEY UPDATE store_name = VALUES(store_name)`
     );
 

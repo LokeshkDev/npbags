@@ -2,7 +2,7 @@ export const DEMO_SETTINGS = {
   store_name: 'Your Brand',
   logo_url: '/assets/brand-logo.png',
   email: 'support@npgrand.com',
-  phone: '+91 98765 43210',
+  phone: '+91 94801 73737',
   currency: '₹',
   announcement_text: 'Complimentary delivery on qualifying orders over ₹499'
 };
@@ -181,8 +181,9 @@ export const DEMO_CMS_SECTIONS = {
       { label: 'Contact Us', url: '/contact' }
     ],
     socialLinks: [
-      { label: 'Instagram', url: 'https://instagram.com' },
-      { label: 'Facebook', url: 'https://facebook.com' }
+      { label: 'Instagram (Thiruvallur)', url: 'https://www.instagram.com/n_p_grand_thiruvallur/' },
+      { label: 'Instagram (Manali)', url: 'https://www.instagram.com/n_p_grandmanali/' },
+      { label: 'WhatsApp', url: 'https://wa.me/919480173737' }
     ],
     copyright: '© 2026 Your Brand. All rights reserved.'
   }

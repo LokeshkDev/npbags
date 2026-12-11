@@ -186,17 +186,15 @@ const SECTIONS_TO_SYNC = [
     content: {
       about: 'Your one-stop destination for bags, accessories, footwear, water bottles and more for women, men and kids.',
       logo_url: '/assets/brand-logo.png',
-      phone: '+91 98765 43210',
+      phone: '+91 94801 73737',
       email: 'support@npgrandshopping.com',
-      hours: 'Mon - Sat, 9:00 AM - 6:00 PM',
+      hours: '9:30 AM - 9:30 PM (All Days Open)',
       address: 'Near Bus Stand, Thiruvallur & Manali',
       copyright: '© 2026 NP Grand Shopping. All Rights Reserved.',
       socials: [
-        { platform: 'Facebook', url: 'https://facebook.com' },
-        { platform: 'Instagram', url: 'https://instagram.com' },
-        { platform: 'YouTube', url: 'https://youtube.com' },
-        { platform: 'Pinterest', url: 'https://pinterest.com' },
-        { platform: 'WhatsApp', url: 'https://wa.me/919876543210' }
+        { platform: 'Instagram (Thiruvallur)', url: 'https://www.instagram.com/n_p_grand_thiruvallur/' },
+        { platform: 'Instagram (Manali)', url: 'https://www.instagram.com/n_p_grandmanali/' },
+        { platform: 'WhatsApp', url: 'https://wa.me/919480173737' }
       ],
       payment_badges: ['VISA', 'Mastercard', 'RuPay', 'UPI', 'Paytm']
     }

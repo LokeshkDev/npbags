@@ -105,7 +105,7 @@ async function getStoreSettings(req, res, next) {
       store_name: 'Your Brand',
       logo_url: '/assets/brand-logo.png',
       email: 'support@npgrand.com',
-      phone: '+91 98765 43210',
+      phone: '+91 94801 73737',
       currency: '₹',
       announcement_text: 'Complimentary delivery on qualifying orders over ₹499'
     };
@@ -138,7 +138,7 @@ async function updateStoreSettings(req, res, next) {
         store_name || 'Your Brand',
         logo_url || '/assets/brand-logo.png',
         email || 'support@npgrand.com',
-        phone || '+91 98765 43210',
+        phone || '+91 94801 73737',
         address || '',
         currency || '₹',
         announcement_text || 'Complimentary delivery on qualifying orders over ₹499',
