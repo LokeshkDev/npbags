@@ -51,6 +51,14 @@ const JewelleryLabelControls = dynamic(
   () => import('../../components/JewelleryLabelControls').then((m) => m.JewelleryLabelControls),
   { ssr: false }
 );
+const JewelleryStickerPreview = dynamic(
+  () => import('../../components/JewelleryStickerPreview').then((m) => m.JewelleryStickerPreview),
+  { ssr: false }
+);
+const NormalLabelControls = dynamic(
+  () => import('../../components/NormalLabelControls').then((m) => m.NormalLabelControls),
+  { ssr: false }
+);
 
 const toDateInput = (value) => {
   if (!value) return '';
@@ -4198,7 +4206,7 @@ export default function AdminProductsPage() {
                     color: barcodeStickerFormat === 'jewellery_80x12' ? '#065935' : '#475569'
                   }}
                 >
-                  💍 Jewellery Tag (50×12mm)
+                  💍 Jewellery Tag (80×12mm)
                 </button>
               </div>
 
@@ -4231,8 +4239,16 @@ export default function AdminProductsPage() {
               )}
             </div>
 
-            {barcodeStickerFormat === 'jewellery_80x12' && (
-              <JewelleryLabelControls style={{ marginBottom: '14px' }} />
+            {barcodeStickerFormat === 'jewellery_80x12' ? (
+              <JewelleryLabelControls
+                style={{ marginBottom: '14px' }}
+                previewItems={popupBarcodes.slice(0, 5).map(buildProductThermalItem)}
+              />
+            ) : (
+              <NormalLabelControls
+                style={{ marginBottom: '14px' }}
+                previewItems={popupBarcodes.slice(0, 5).map(buildProductThermalItem)}
+              />
             )}
 
             {/* Barcode Cards List */}
@@ -4317,28 +4333,15 @@ export default function AdminProductsPage() {
                       {/* Left: Authentic Sticker Visual Preview */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
                         {barcodeStickerFormat === 'jewellery_80x12' ? (
-                          /* Jewellery Tag Preview: Left-aligned Barcode | Black Divider | MRP & Details */
-                          <div style={{ width: '220px', height: '52px', border: '1px solid #000', borderRadius: '3px', background: '#fff', display: 'flex', alignItems: 'stretch', boxSizing: 'border-box', flexShrink: 0, overflow: 'hidden' }}>
-                            {/* Flap 1: Left-aligned 1D Barcode */}
-                            <div style={{ width: '44%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', padding: '4px 5px', borderRight: '2px solid #000' }}>
-                              <div style={{ width: '100%', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }} dangerouslySetInnerHTML={{ __html: b.svg || '' }} />
-                            </div>
-
-                            {/* Flap 2: MRP + Name + Arrival Code */}
-                            <div style={{ width: '44%', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center', padding: '3px 5px', borderRight: '1px dashed #e2e8f0', textAlign: 'left', overflow: 'hidden' }}>
-                              <div style={{ fontSize: '10px', fontWeight: 900, lineHeight: 1.1, whiteSpace: 'nowrap' }}>
-                                MRP:₹{Number(mrpVal).toLocaleString('en-IN')}
-                              </div>
-                              <div style={{ fontSize: '7px', fontWeight: 800, color: '#000', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-                                {`${b.product_name || b.name || ''} ${arrivalCode || ''}`.trim() || b.barcode}
-                              </div>
-                            </div>
-
-                            {/* Tail (12%): Blank Stem */}
-                            <div style={{ width: '12%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa' }}>
-                              <span style={{ fontSize: '5.5px', color: '#94a3b8', fontWeight: 600 }}>tail</span>
-                            </div>
-                          </div>
+                          <JewelleryStickerPreview
+                            item={{
+                              ...b,
+                              mrp: mrpVal,
+                              product_name: b.product_name || barcodePopupProduct?.name || b.name || '',
+                              purchase_rate_alias: arrivalCode || b.purchase_rate_alias || b.rate_alias || ''
+                            }}
+                            style={{ flexShrink: 0 }}
+                          />
                         ) : (
                           /* Normal 35x25mm Sticker Preview Matching Physical Roll */
                           <div style={{
@@ -4413,7 +4416,7 @@ export default function AdminProductsPage() {
                             {b.sku && ` · SKU: ${b.sku}`}
                           </div>
                           <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '3px' }}>
-                            Specs: {barcodeStickerFormat === 'jewellery_80x12' ? '50×12mm Jewellery Dumbbell Tag' : '35×25mm 3-in-a-row · 4.8mm Top Logo Gap'}
+                            Specs: {barcodeStickerFormat === 'jewellery_80x12' ? '80×12mm W/O Folding · 3mm tail' : '35×25mm 3-in-a-row · 4.8mm Top Logo Gap'}
                           </div>
                         </div>
                       </div>

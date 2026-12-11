@@ -398,3 +398,64 @@ test('settingsController.updateCoupon updates existing promo codes and rejects d
     else delete require.cache[dbPath];
   }
 });
+
+test('getLabelSettingsAdmin and updateLabelSettingsAdmin persist and clamp saved preview settings', async () => {
+  const dbPath = require.resolve('../src/config/db');
+  const origCacheEntry = require.cache[dbPath];
+  let storedJson = null;
+
+  const mockQuery = async (sql, params = []) => {
+    if (sql.includes("SHOW COLUMNS FROM store_settings LIKE 'label_settings_json'")) {
+      return [{ Field: 'label_settings_json' }];
+    }
+    if (sql.includes('SELECT label_settings_json FROM store_settings')) {
+      return [{ label_settings_json: storedJson }];
+    }
+    if (sql.includes('UPDATE store_settings SET label_settings_json = ?')) {
+      storedJson = params[0];
+      return { affectedRows: 1 };
+    }
+    throw new Error(`Unexpected SQL in labelSettings test: ${sql}`);
+  };
+
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { query: mockQuery } };
+  const ctrlPath = require.resolve('../src/controllers/settingsController');
+  delete require.cache[ctrlPath];
+
+  try {
+    const settingsController = require('../src/controllers/settingsController');
+    const callCtrl = (fn, body = {}) =>
+      new Promise((resolve, reject) => {
+        const res = {
+          statusCode: 200,
+          status(code) { this.statusCode = code; return this; },
+          json(payload) { resolve({ statusCode: this.statusCode, payload }); }
+        };
+        fn({ body }, res, reject);
+      });
+
+    const putRes = await callCtrl(settingsController.updateLabelSettingsAdmin, {
+      offsetX: -2.5,
+      offsetY: 1,
+      gapMm: 4,
+      printMethod: 'cloud_queue',
+      normalOffsetX: 2,
+      normalOffsetY: 7.5,
+      normalGapMm: 3,
+      normalHeaderPreset: 'preprinted'
+    });
+    assert.equal(putRes.statusCode, 200);
+    assert.equal(putRes.payload.data.offsetX, -2.5);
+    assert.equal(putRes.payload.data.normalGapMm, 3);
+
+    const getRes = await callCtrl(settingsController.getLabelSettingsAdmin);
+    assert.equal(getRes.statusCode, 200);
+    assert.equal(getRes.payload.data.offsetX, -2.5);
+    assert.equal(getRes.payload.data.printMethod, 'cloud_queue');
+    assert.equal(getRes.payload.data.normalOffsetY, 7.5);
+  } finally {
+    delete require.cache[ctrlPath];
+    if (origCacheEntry) require.cache[dbPath] = origCacheEntry;
+    else delete require.cache[dbPath];
+  }
+});

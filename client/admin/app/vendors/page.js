@@ -11,6 +11,7 @@ import { useAdminAuth } from '../../lib/auth';
 import useScannerInput from '../../hooks/useScannerInput';
 import { printBarcodeLabels } from '../../lib/barcodeLabel';
 import { JewelleryLabelControls } from '../../components/JewelleryLabelControls';
+import { JewelleryStickerPreview } from '../../components/JewelleryStickerPreview';
 import { NormalLabelControls } from '../../components/NormalLabelControls';
 import { extractScanCode } from '../../lib/scanCodeUtils';
 import {
@@ -3857,7 +3858,7 @@ export default function AdminVendorsPage() {
                       fontSize: '11px',
                       fontWeight: 800
                     }}>
-                      {barcodeStickerFormat === 'jewellery_80x12' ? '💍 Jewellery 50×12mm (1-Up Barcode Tag W/O Folding)' : '🏷️ Normal 35×25mm (3-in-a-row roll)'}
+                      {barcodeStickerFormat === 'jewellery_80x12' ? '💍 Jewellery 80×12mm (1-Up · W/O folding · 3mm tail)' : '🏷️ Normal 35×25mm (3-in-a-row roll)'}
                     </span>
                   </div>
 
@@ -3894,7 +3895,7 @@ export default function AdminVendorsPage() {
                         cursor: 'pointer'
                       }}
                     >
-                      <div style={{ fontWeight: 800, fontSize: '12px' }}>💍 Jewellery Tag (50×12mm · 1-Up)</div>
+                      <div style={{ fontWeight: 800, fontSize: '12px' }}>💍 Jewellery Tag (80×12mm · 1-Up)</div>
                       <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
                         NT W/O Folding tag with 3mm tail. 1D Barcode, MRP, Barcode & Arrival Code.
                       </div>
@@ -3902,10 +3903,16 @@ export default function AdminVendorsPage() {
                   </div>
 
                   {barcodeStickerFormat === 'jewellery_80x12' && (
-                    <JewelleryLabelControls style={{ marginTop: '10px' }} />
+                    <JewelleryLabelControls
+                      style={{ marginTop: '10px' }}
+                      previewItems={barcodePrintItems.filter(item => item.barcode).slice(0, 5)}
+                    />
                   )}
                   {barcodeStickerFormat === 'normal_35x25' && (
-                    <NormalLabelControls style={{ marginTop: '10px' }} />
+                    <NormalLabelControls
+                      style={{ marginTop: '10px' }}
+                      previewItems={barcodePrintItems.filter(item => item.barcode).slice(0, 5)}
+                    />
                   )}
                 </div>
 

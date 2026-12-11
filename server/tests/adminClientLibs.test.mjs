@@ -30,7 +30,7 @@ globalThis.fetch = async (url, opts = {}) => {
 const api = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/api.js');
 const label = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/barcodeLabel.js');
 const labelSettings = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/labelSettings.js');
-const tsplLabel = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/tsplLabel.js');
+const jewellery = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/jewelleryLabel.js');
 const colorFromImage = await import('file:///c:/Users/Lokesh/Desktop/E-commerce/NPGrand/client/admin/lib/colorFromImage.js');
 
 test('api.js deduplicates in-flight GETs, caches reference data, invalidates on mutation, and passes view=summary & signal', async () => {
@@ -61,20 +61,20 @@ test('api.js deduplicates in-flight GETs, caches reference data, invalidates on 
   assert.equal(lastSignal, ac.signal);
 });
 
-test('barcodeLabel.js supports 48/50/52/80mm jewellery layouts and normal/toy stickers', async () => {
-  const sample = { barcode: '00041234', product_name: 'NP BAND', purchase_rate_alias: 'C111N47', mrp: 10 };
+test('barcodeLabel.js renders the 80x12mm jewellery tag with barcode, human-readable code, MRP and tail', async () => {
+  const sample = { barcode: '00041234', product_name: 'NP BAND', purchase_rate_alias: 'C111N47', mrp: 349 };
 
-  for (const w of [48, 50, 52, 80]) {
-    const html = await label.buildStickerPrintHtml([sample], 1, {
-      stickerType: 'jewellery_50x12',
-      jewelWidthMm: w,
-      jewelPitchMm: 14.5
-    });
-    assert.ok(html.includes(`size: ${w}mm 14.50mm`));
-    assert.ok(html.includes('preserveAspectRatio="xMinYMid meet"'));
-    assert.ok(html.includes('border-right:0.35mm solid #000000'));
-    assert.ok(html.includes('MRP:&#8377;10'));
-  }
+  const html = await label.buildStickerPrintHtml([sample], 1, { stickerType: 'jewellery_80x12' });
+  assert.ok(html.includes('size: 80mm 12mm'));
+  assert.ok(html.includes('class="npg-jewel-tag"'));
+  assert.ok(html.includes('npg-jewel-bars'));
+  assert.ok(html.includes('npg-jewel-human'));
+  assert.ok(html.includes('00041234'));
+  assert.ok(html.includes('MRP:&#8377;349'));
+  assert.ok(html.includes('npg-jewel-tail'));
+  assert.ok(html.includes('npg-jewel-info-row'));
+  assert.ok(html.includes('<span class="npg-jewel-alias">C111N47</span>'));
+  assert.ok(html.includes('<div class="npg-jewel-meta">NP BAND</div>'));
 
   const normalHtml = await label.buildStickerPrintHtml([sample], 3, { stickerType: 'normal_35x25' });
   assert.ok(normalHtml.includes('size: 110mm 25mm'));
@@ -112,32 +112,40 @@ test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidat
   assert.equal(api.resolveAdminImageUrl('/uploads/cms/test.png'), 'http://localhost:5000/uploads/cms/test.png');
 });
 
-test('multi-copy jewellery tags default to per-tag gap pages without shrinking or blank page overflow', async () => {
+test('multi-copy jewellery tags render one fixed 80x12mm page per copy without shrinking', async () => {
   const sample = { barcode: '00041234', product_name: 'NP BAND', purchase_rate_alias: 'HB2281102', mrp: 349 };
-  const html = await label.buildStickerPrintHtml([sample], 4, { stickerType: 'jewellery_50x12' });
+  const html = await label.buildStickerPrintHtml([sample], 4, { stickerType: 'jewellery_80x12' });
 
-  // Fixed single-tag page height so N copies never shrink onto 1 tag or trigger continuous scaling
-  assert.ok(html.includes('size: 50mm 12.40mm;'));
-  // Per-page wrapper height (12.00mm) stays strictly below @page height (12.40mm) to avoid blank overflow pages
-  assert.ok(html.includes('height:12.00mm;'));
-  assert.ok(html.includes('.jewel-sticker-wrapper:not(:last-child) { page-break-after:always;'));
-  assert.equal((html.match(/class="jewel-sticker-wrapper"/g) || []).length, 4);
+  assert.ok(html.includes('size: 80mm 12mm;'));
+  assert.ok(html.includes('.npg-jewel-page'));
+  assert.ok(html.includes('page-break-after: always'));
+  assert.equal((html.match(/class="npg-jewel-page"/g) || []).length, 4);
+  assert.equal((html.match(/class="npg-jewel-tag"/g) || []).length, 4);
 
-  const calib = label.buildJewelleryCalibrationHtml({ count: 5, continuous: false, pitchMm: 12.4 });
-  assert.ok(calib.includes('size: 50mm 12.40mm;'));
-  assert.ok(calib.includes('height: 12.00mm;'));
+  const calib = await jewellery.buildJewelleryCalibrationHtml({ count: 5 });
+  assert.ok(calib.includes('size: 80mm 12mm;'));
+  assert.ok(calib.includes('80×12mm · tail 3mm'));
 });
 
-test('jewellery copies never merge onto one tall page, even if continuous mode is requested', async () => {
-  const sample = { barcode: '00041234', product_name: 'NP BAND', mrp: 349 };
-  const html = await label.buildStickerPrintHtml([sample], 3, { stickerType: 'jewellery_50x12', jewelContinuous: true });
-  const calib = label.buildJewelleryCalibrationHtml({ count: 3, continuous: true, pitchMm: 12.4 });
+test('getJewelleryFields resolves barcode, MRP, product name and arrival alias with fallbacks', async () => {
+  const fields = jewellery.getJewelleryFields({
+    sku: '00041234',
+    variant_mrp: 349,
+    title: 'NP BAND',
+    alias: 'C111N47'
+  });
+  assert.deepEqual(fields, {
+    barcode: '00041234',
+    mrp: '349',
+    productName: 'NP BAND',
+    arrivalCode: 'C111N47'
+  });
 
-  for (const out of [html, calib]) {
-    assert.ok(out.includes('size: 50mm 12.40mm'));
-    assert.ok(!out.includes('37.20mm'));
-    assert.ok(!out.includes('position:absolute; top:'));
-  }
+  const html = jewellery.renderJewelleryStickerHTML(
+    { barcode: '00041234', mrp: 349, product_name: 'NP' },
+    { offsetY: 0.5 }
+  );
+  assert.ok(html.includes('transform:translate(0mm,0.5mm)'));
 });
 
 test('colorFromImage converts RGB, suggests color names, and extracts separated dominant colors', () => {
@@ -178,15 +186,15 @@ test('fetchAdminMediaBlobUrl passes inline blobs through and stops retrying if p
   globalThis.fetch = origFetch;
 });
 
-test('tsplLabel builds TE244 80x12mm commands with Rupee BITMAP, 2-flap coordinates, and PRINT N,1', async () => {
-  const rupee = tsplLabel.getRupeeBitmapBytes();
+test('buildJewelleryTspl emits TE244 80x12mm commands with Rupee BITMAP, human-readable code, and PRINT N,1', async () => {
+  const rupee = jewellery.getRupeeBitmapBytes();
   assert.equal(rupee.length, 36); // 2 bytes/row * 18 rows
   // Row 0 all white in active-low TSPL (0xFF), Row 1 bar contains black 0 bits (< 0xFF)
   assert.equal(rupee[0], 0xFF);
   assert.equal(rupee[1], 0xFF);
   assert.ok(rupee[2] < 0xFF);
 
-  const out = tsplLabel.buildTE244JewelleryTSPL(
+  const out = jewellery.buildJewelleryTspl(
     { barcode: '00041234', product_name: 'TANDAM CLIP', purchase_rate_alias: 'HB2281102', mrp: 349 },
     5,
     { offsetX: 0.5, offsetY: -0.5 }
@@ -199,16 +207,31 @@ test('tsplLabel builds TE244 80x12mm commands with Rupee BITMAP, 2-flap coordina
   assert.ok(out.tsplPreview.includes('GAP 3 mm, 0 mm'));
   assert.ok(out.tsplPreview.includes('SPEED 2'));
   assert.ok(out.tsplPreview.includes('DENSITY 11'));
-  // OffsetX +0.5mm = +4 dots, OffsetY -0.5mm = -4 dots
-  assert.ok(out.tsplPreview.includes('BARCODE 16,10,"128",52,0,0,1,2,"00041234"'));
-  assert.ok(out.tsplPreview.includes('BAR 204,2,2,84'));
-  assert.ok(out.tsplPreview.includes('TEXT 212,14,"2",0,1,1,"MRP:"'));
-  assert.ok(out.tsplPreview.includes('BITMAP 262,14,2,18,0,'));
-  assert.ok(out.tsplPreview.includes('TEXT 278,14,"2",0,1,1,"349"'));
+  assert.ok(out.tsplPreview.includes('DIRECTION 1'));
+  // OffsetX +0.5mm = +4 dots; OffsetY -0.5mm pulls the 1.5mm (12-dot) top margin up to 8 dots
+  assert.ok(out.tsplPreview.includes('BARCODE 14,8,"128",44,0,0,2,4,"00041234"'));
+  assert.ok(out.tsplPreview.includes('TEXT 14,56,"1",0,1,1,"00041234"'));
+  assert.ok(out.tsplPreview.includes('TEXT 170,56,"1",0,1,1,"HB2281102"'));
+  assert.ok(out.tsplPreview.includes('BAR 248,8,2,60'));
+  assert.ok(out.tsplPreview.includes('TEXT 254,8,"2",0,1,1,"MRP:"'));
+  assert.ok(out.tsplPreview.includes('BITMAP 302,8,2,18,0,<RUPEE_BITMAP>'));
+  assert.ok(out.tsplPreview.includes('TEXT 320,8,"2",0,1,1,"349"'));
+  assert.ok(out.tsplPreview.includes('TEXT 254,34,"1",0,1,1,"TANDAM CLIP"'));
   assert.ok(out.tsplPreview.includes('PRINT 5,1'));
 
   // Raw bytes round-trip exact length matches decoded Base64
   assert.equal(Buffer.from(out.bytesBase64, 'base64').length, out.bytes.length);
+
+  // Mixed alphanumeric 9-char barcode drops to narrow=1 so it stays inside the 50mm divider
+  const mixedOut = jewellery.buildJewelleryTspl({ barcode: 'NP-ABC123', product_name: 'RING', mrp: 199 }, 1);
+  assert.ok(mixedOut.tsplPreview.includes('BARCODE 10,12,"128",44,0,0,1,2,"NP-ABC123"'));
+
+  // Negative X shift on normal 35x25 stickers applies via translateX in shared CSS
+  const normalShiftHtml = await label.buildStickerPrintHtml([{ barcode: 'NP-9902', mrp: 105 }], 1, {
+    stickerType: 'normal_35x25',
+    normalOffsetX: -2
+  });
+  assert.ok(normalShiftHtml.includes('translateX(-2.00mm)'));
 
   // printBarcodeLabels routes jewellery_80x12 directly to USB agent when printMethod is te244_usb
   const events = [];
@@ -270,5 +293,123 @@ test('printBarcodeLabels routes cloud_queue jewellery print jobs through backend
   assert.ok(calls.some((c) => c.url.endsWith('/admin/print-jobs/42')));
   assert.equal(events[0]?.detail?.mode, 'cloud_queue');
   assert.equal(events[0]?.detail?.status, 'printed');
+  globalThis.fetch = prevFetch;
+});
+
+test('printBarcodeLabels handles offline cloud_queue fallback, calibration offsets in browser print, and auto preference tracking', async () => {
+  // 1) Auto-enabled printMethod should NOT lock out future re-evaluation; manual choice should.
+  labelSettings.saveLabelSettings({ printMethod: 'cloud_queue', _printMethodAuto: true });
+  assert.equal(labelSettings.hasExplicitPrintMethodPreference(), false);
+  labelSettings.saveLabelSettings({ printMethod: 'cloud_queue' });
+  assert.equal(labelSettings.hasExplicitPrintMethodPreference(), true);
+
+  // Reset to browser with calibration offsets
+  labelSettings.saveLabelSettings({ printMethod: 'browser', offsetX: 1.5, offsetY: -1 });
+
+  // 2) Browser print forwards stored offsets and works cleanly when window.open returns a popup
+  let popupHtml = '';
+  let printed = false;
+  globalThis.window.open = () => ({
+    closed: false,
+    document: {
+      readyState: 'complete',
+      open: () => {},
+      write: (h) => { popupHtml = h; },
+      close: () => {}
+    },
+    addEventListener: () => {},
+    focus: () => {},
+    print: () => { printed = true; },
+    close: () => {}
+  });
+  globalThis.window.alert = () => {};
+
+  const okBrowser = await label.printBarcodeLabels(
+    { barcode: '00041234', product_name: 'NP RING', mrp: 299 },
+    1,
+    { stickerType: 'jewellery_80x12' }
+  );
+  assert.equal(okBrowser, true);
+  assert.ok(popupHtml.includes('translate(1.5mm,-1mm)'));
+
+  // 3) Offline cloud_queue triggers confirm and falls back to browser popup/iframe without throwing
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/admin/print-jobs')) {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ success: true, data: { job: { id: 99, status: 'pending' }, agent: { online: false } } })
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { id: 99, status: 'pending' } })
+    };
+  };
+  let confirmCalls = 0;
+  let alertCalls = 0;
+  globalThis.window.confirm = () => {
+    confirmCalls++;
+    return true;
+  };
+  globalThis.window.alert = () => {
+    alertCalls++;
+  };
+  popupHtml = '';
+  const okFallback = await label.printBarcodeLabels(
+    { barcode: '00041234', product_name: 'NP RING', mrp: 299 },
+    1,
+    { stickerType: 'jewellery_80x12', printMethod: 'cloud_queue' }
+  );
+  assert.equal(confirmCalls, 0);
+  assert.equal(alertCalls, 0);
+  assert.equal(okFallback, true);
+  assert.ok(popupHtml.includes('NP RING'));
+  labelSettings.saveLabelSettings({ normalGapMm: 4 });
+  assert.equal(labelSettings.getLabelSettings().normalGapMm, 4);
+
+  // 4) persistLabelSettings writes to backend and syncLabelSettingsFromServer hydrates print settings on fresh clients
+  store.set('npgrand_admin_token', 'tok-label');
+  let savedServerPayload = null;
+  globalThis.fetch = async (url, opts = {}) => {
+    if (String(url).endsWith('/admin/label-settings') && opts.method === 'PUT') {
+      savedServerPayload = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ success: true, data: savedServerPayload }) };
+    }
+    if (String(url).endsWith('/admin/label-settings')) {
+      return { ok: true, status: 200, json: async () => ({ success: true, data: savedServerPayload || {} }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+  };
+
+  const persisted = await labelSettings.persistLabelSettings({
+    offsetX: -1.5,
+    offsetY: 2.0,
+    gapMm: 4,
+    normalOffsetX: 1.5,
+    normalOffsetY: 5.5,
+    normalGapMm: 3,
+    printMethod: 'browser'
+  });
+  assert.equal(persisted.syncedToServer, true);
+  assert.equal(savedServerPayload.offsetX, -1.5);
+  assert.equal(savedServerPayload.normalOffsetY, 5.5);
+
+  // Simulate another device clearing localStorage and syncing from server before printing
+  store.delete('npgrand_jewel_offset_x');
+  store.delete('npgrand_normal_offset_y');
+  const hydrated = await labelSettings.syncLabelSettingsFromServer(true);
+  assert.equal(hydrated.offsetX, -1.5);
+  assert.equal(hydrated.normalOffsetY, 5.5);
+
+  popupHtml = '';
+  await label.printBarcodeLabels(
+    { barcode: '00041234', product_name: 'NP SAVED', mrp: 299 },
+    1,
+    { stickerType: 'jewellery_80x12' }
+  );
+  assert.ok(popupHtml.includes('translate(-1.5mm,2mm)'));
   globalThis.fetch = prevFetch;
 });

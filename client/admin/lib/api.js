@@ -994,6 +994,18 @@ export async function rotateCloudPrintAgentKey(agentCode = 'shop-te244') {
   });
 }
 
+// Barcode Label Print & Alignment Settings
+export async function getAdminLabelSettings() {
+  return adminFetch('/admin/label-settings', { bypassCache: true });
+}
+
+export async function updateAdminLabelSettings(payload) {
+  return adminFetch('/admin/label-settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload || {})
+  });
+}
+
 // Storefront Grand Launch Screen Control
 export async function getAdminLaunchScreen() {
   return adminFetch('/admin/launch-screen', { bypassCache: true });

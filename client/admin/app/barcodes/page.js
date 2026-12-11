@@ -15,6 +15,18 @@ const JewelleryLabelControls = dynamic(
   () => import('../../components/JewelleryLabelControls').then((m) => m.JewelleryLabelControls),
   { ssr: false }
 );
+const JewelleryStickerPreview = dynamic(
+  () => import('../../components/JewelleryStickerPreview').then((m) => m.JewelleryStickerPreview),
+  { ssr: false }
+);
+const NormalLabelControls = dynamic(
+  () => import('../../components/NormalLabelControls').then((m) => m.NormalLabelControls),
+  { ssr: false }
+);
+const NormalStickerPreview = dynamic(
+  () => import('../../components/NormalStickerPreview').then((m) => m.NormalStickerPreview),
+  { ssr: false }
+);
 
 export default function AdminBarcodesPage() {
   const [searchInput, setSearchInput] = useState('');
@@ -282,12 +294,28 @@ export default function AdminBarcodesPage() {
                 }}
               >
                 <span>💍</span>
-                <span>Jewellery Tag (50×12mm · 1-Up Dumbbell)</span>
+                <span>Jewellery Tag (80×12mm · W/O folding)</span>
               </button>
             </div>
 
-            {stickerFormat === 'jewellery_80x12' && (
-              <JewelleryLabelControls style={{ marginTop: '10px' }} />
+            {stickerFormat === 'jewellery_80x12' ? (
+              <JewelleryLabelControls
+                style={{ marginTop: '10px' }}
+                previewItems={
+                  selectedBarcodeIds.size > 0
+                    ? allGeneratedBarcodes.filter(b => selectedBarcodeIds.has(b.id)).slice(0, 5)
+                    : [lookupResult, ...productBarcodes, ...allGeneratedBarcodes].filter(Boolean).slice(0, 5)
+                }
+              />
+            ) : (
+              <NormalLabelControls
+                style={{ marginTop: '10px' }}
+                previewItems={
+                  selectedBarcodeIds.size > 0
+                    ? allGeneratedBarcodes.filter(b => selectedBarcodeIds.has(b.id)).slice(0, 5)
+                    : [lookupResult, ...productBarcodes, ...allGeneratedBarcodes].filter(Boolean).slice(0, 5)
+                }
+              />
             )}
           </div>
 
@@ -555,10 +583,11 @@ export default function AdminBarcodesPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                const p = products.find(prod => prod.id === selectedProductId);
+                                const p = products.find(prod => String(prod.id) === String(selectedProductId));
                                 printStickers({
                                   ...b,
                                   product_name: p?.name,
+                                  mrp: b.mrp ?? p?.mrp ?? p?.sale_price ?? p?.price,
                                   price: p?.sale_price || p?.price
                                 }, stickerFormat === 'jewellery_80x12' ? 1 : 3, stickerFormat);
                               }}
@@ -674,7 +703,7 @@ export default function AdminBarcodesPage() {
                     {selectedBarcodeIds.size} SELECTED
                   </span>
                   <span style={{ fontSize: '13px', color: '#166534', fontWeight: 700 }}>
-                    Ready for batch printing ({stickerFormat === 'jewellery_80x12' ? '💍 Jewellery 50×12mm 1-Up' : '🏷️ Normal 35×25mm 3-Up'})
+                    Ready for batch printing ({stickerFormat === 'jewellery_80x12' ? '💍 Jewellery 80×12mm 1-Up' : '🏷️ Normal 35×25mm 3-Up'})
                   </span>
                 </div>
 
@@ -1024,7 +1053,7 @@ export default function AdminBarcodesPage() {
                   }}
                 >
                   💍 Jewellery Tag
-                  <div style={{ fontSize: '10px', fontWeight: 500, color: '#64748b' }}>80×12mm · 1-Up dumbbell</div>
+                  <div style={{ fontSize: '10px', fontWeight: 500, color: '#64748b' }}>80×12mm · W/O folding · 3mm tail</div>
                 </button>
               </div>
             </div>
@@ -1032,51 +1061,19 @@ export default function AdminBarcodesPage() {
             {/* LIVE PREVIEW BOX */}
             <div style={{ marginBottom: '14px', background: '#f8fafc', border: '1px dashed #cbd5e1', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748b', marginBottom: '8px' }}>
-                LIVE PREVIEW ({customPrintFormat === 'jewellery_80x12' ? 'Jewellery Tag (Barcode | Line | MRP & Details)' : '35×25mm Sticker'})
+                LIVE PREVIEW ({customPrintFormat === 'jewellery_80x12' ? 'Physical Roll · Up to 5 Tags' : 'Physical Roll · 3-Up 35×25mm'})
               </div>
               {customPrintFormat === 'jewellery_80x12' ? (
-                /* Unfolded Jewellery dumbbell tag: Left Barcode | Center Black Divider | Right MRP + Name + Arrival */
-                <div style={{ width: '100%', height: '52px', border: '1px solid #000', borderRadius: '4px', background: '#fff', display: 'flex', alignItems: 'stretch', padding: '0', boxSizing: 'border-box', overflow: 'hidden' }}>
-                  {/* Flap 1: Left-aligned 1D Barcode */}
-                  <div style={{ width: '44%', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', borderRight: '2px solid #000', padding: '4px 5px' }}>
-                    <div style={{ width: '100%', height: '34px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || getCleanBarcodeSVG(customPrintItem, { height: 28, quietZone: 5, preserveAspectRatio: 'xMinYMid meet' }) || '' }} />
-                  </div>
-
-                  {/* Flap 2: MRP + Product Name + Arrival Code */}
-                  <div style={{ width: '44%', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center', borderRight: '1px dashed #e2e8f0', padding: '3px 6px', textAlign: 'left', overflow: 'hidden' }}>
-                    <div style={{ fontSize: '11px', fontWeight: 900, lineHeight: 1.1, whiteSpace: 'nowrap' }}>
-                      MRP:₹{Number(customPrintItem.mrp || customPrintItem.price || 0).toLocaleString('en-IN')}
-                    </div>
-                    <div style={{ fontSize: '7.5px', fontWeight: 800, color: '#000', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-                      {`${customPrintItem.product_name || customPrintItem.name || ''} ${customPrintItem.purchase_rate_alias || customPrintItem.rate_alias || customPrintItem.alias || ''}`.trim() || customPrintItem.barcode}
-                    </div>
-                  </div>
-
-                  {/* Tail stem */}
-                  <div style={{ width: '12%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa' }}>
-                    <span style={{ fontSize: '6px', color: '#94a3b8', fontWeight: 700 }}>tail</span>
-                  </div>
-                </div>
+                <JewelleryStickerPreview item={customPrintItem} previewCount={Math.min(5, Math.max(1, customPrintCopies))} style={{ margin: '0 auto' }} />
               ) : (
-                /* Normal 35x25mm single sticker */
-                <div style={{ width: '130px', height: '94px', border: '1px solid #000', borderRadius: '4px', background: '#fff', padding: '2px 4px', display: 'flex', flexDirection: 'column', justifyContent: 'flex-start', alignItems: 'center', textAlign: 'center' }}>
-                  <div style={{ height: '18px', width: '100%', border: '1px dashed #93c5fd', background: '#eff6ff', borderRadius: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '6px', fontWeight: 800, color: '#1d4ed8' }}>
-                    PRE-PRINTED LOGO (4.8mm)
-                  </div>
-                  <div style={{ height: '26px', width: '100%', marginTop: '3px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} dangerouslySetInnerHTML={{ __html: customPrintItem.svg || getCleanBarcodeSVG(customPrintItem, { height: 28, quietZone: 8 }) || '' }} />
-                  <div style={{ width: '100%', marginTop: '3px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '7px', fontWeight: 700, padding: '0 2px' }}>
-                    <span style={{ fontFamily: 'monospace', fontWeight: 800 }}>{customPrintItem.barcode}</span>
-                    <span style={{ maxWidth: '58%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>{customPrintItem.product_name || customPrintItem.name || customPrintItem.purchase_rate_alias || ''}</span>
-                  </div>
-                  <div style={{ fontSize: '10px', fontWeight: 900, lineHeight: 1, marginTop: '4px' }}>
-                    MRP ₹{customPrintItem.mrp || customPrintItem.price || '—'}
-                  </div>
-                </div>
+                <NormalStickerPreview item={customPrintItem} previewCount={Math.min(5, Math.max(1, customPrintCopies))} zoom={0.68} style={{ margin: '0 auto' }} />
               )}
             </div>
 
-            {customPrintFormat === 'jewellery_80x12' && (
-              <JewelleryLabelControls style={{ marginBottom: '12px' }} showCalibration={false} />
+            {customPrintFormat === 'jewellery_80x12' ? (
+              <JewelleryLabelControls style={{ marginBottom: '12px' }} showPreview={false} />
+            ) : (
+              <NormalLabelControls style={{ marginBottom: '12px' }} showPreview={false} />
             )}
 
             <div style={{ marginBottom: '18px' }}>
@@ -1221,7 +1218,7 @@ export default function AdminBarcodesPage() {
                   }}
                 >
                   💍 Jewellery Tag
-                  <div style={{ fontSize: '10px', fontWeight: 500, color: '#64748b' }}>80×12mm · 1-Up dumbbell</div>
+                  <div style={{ fontSize: '10px', fontWeight: 500, color: '#64748b' }}>80×12mm · W/O folding · 3mm tail</div>
                 </button>
               </div>
             </div>
@@ -1264,8 +1261,16 @@ export default function AdminBarcodesPage() {
               </div>
             </div>
 
-            {batchModalFormat === 'jewellery_80x12' && (
-              <JewelleryLabelControls style={{ marginBottom: '14px' }} showCalibration={false} />
+            {batchModalFormat === 'jewellery_80x12' ? (
+              <JewelleryLabelControls
+                style={{ marginBottom: '14px' }}
+                previewItems={allGeneratedBarcodes.filter(b => selectedBarcodeIds.has(b.id)).slice(0, 5)}
+              />
+            ) : (
+              <NormalLabelControls
+                style={{ marginBottom: '14px' }}
+                previewItems={allGeneratedBarcodes.filter(b => selectedBarcodeIds.has(b.id)).slice(0, 5)}
+              />
             )}
 
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>

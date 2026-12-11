@@ -5,6 +5,55 @@ const { invalidatePublicCache } = require('../utils/publicCache');
 
 let launchScreenColsEnsured = false;
 let ensureLaunchColsPromise = null;
+let labelSettingsColEnsured = false;
+let ensureLabelSettingsColPromise = null;
+
+function clampLabelSetting(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function normalizeLabelSettingsPayload(raw = {}, base = {}) {
+  const allowedMethods = ['browser', 'te244_usb', 'cloud_queue'];
+  const merged = { ...base, ...(raw && typeof raw === 'object' ? raw : {}) };
+  const method = allowedMethods.includes(merged.printMethod) ? merged.printMethod : (base.printMethod || 'browser');
+  return {
+    topMarginMm: clampLabelSetting(merged.topMarginMm, 0, 3, 1.5),
+    gapMm: clampLabelSetting(merged.gapMm, 2, 6, 3),
+    offsetX: clampLabelSetting(merged.offsetX, -20, 20, 0),
+    offsetY: clampLabelSetting(merged.offsetY, -6, 13, 0),
+    printMethod: method,
+    normalOffsetY: clampLabelSetting(merged.normalOffsetY, 0, 15, 7.0),
+    normalOffsetX: clampLabelSetting(merged.normalOffsetX, -5, 5, 0),
+    normalGapMm: clampLabelSetting(merged.normalGapMm, 0, 8, 2),
+    normalHeaderPreset: merged.normalHeaderPreset === 'plain' ? 'plain' : 'preprinted'
+  };
+}
+
+async function ensureLabelSettingsColumn(queryFn = query) {
+  if (labelSettingsColEnsured && queryFn === query) return;
+  const runEnsure = async () => {
+    const cols = await queryFn("SHOW COLUMNS FROM store_settings LIKE 'label_settings_json'");
+    if (!Array.isArray(cols) || cols.length === 0) {
+      try {
+        await queryFn('ALTER TABLE store_settings ADD COLUMN label_settings_json TEXT NULL');
+      } catch (err) {
+        if (err?.code !== 'ER_DUP_FIELDNAME') throw err;
+      }
+    }
+  };
+  if (queryFn !== query) {
+    await runEnsure();
+    return;
+  }
+  if (!ensureLabelSettingsColPromise) {
+    ensureLabelSettingsColPromise = runEnsure()
+      .then(() => { labelSettingsColEnsured = true; })
+      .finally(() => { ensureLabelSettingsColPromise = null; });
+  }
+  await ensureLabelSettingsColPromise;
+}
 
 async function ensureLaunchScreenColumns(queryFn = query) {
   if (launchScreenColsEnsured && queryFn === query) return;
@@ -1109,6 +1158,49 @@ async function completeLaunchScreen(req, res, next) {
   }
 }
 
+async function getLabelSettingsAdmin(req, res, next) {
+  try {
+    const db = require('../config/db');
+    await ensureLabelSettingsColumn(db.query);
+    const rows = await db.query('SELECT label_settings_json FROM store_settings WHERE id = 1 LIMIT 1');
+    let parsed = {};
+    try {
+      if (rows[0]?.label_settings_json) parsed = JSON.parse(rows[0].label_settings_json);
+    } catch {}
+    return sendSuccess(res, normalizeLabelSettingsPayload(parsed));
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateLabelSettingsAdmin(req, res, next) {
+  try {
+    const db = require('../config/db');
+    await ensureLabelSettingsColumn(db.query);
+    const rows = await db.query('SELECT label_settings_json FROM store_settings WHERE id = 1 LIMIT 1');
+    let existing = {};
+    try {
+      if (rows[0]?.label_settings_json) existing = JSON.parse(rows[0].label_settings_json);
+    } catch {}
+
+    const nextSettings = normalizeLabelSettingsPayload(req.body || {}, existing);
+    const jsonVal = JSON.stringify(nextSettings);
+    const result = await db.query(
+      'UPDATE store_settings SET label_settings_json = ? WHERE id = 1',
+      [jsonVal]
+    );
+    if (!result || Number(result.affectedRows || 0) === 0) {
+      await db.query(
+        'INSERT INTO store_settings (id, label_settings_json) VALUES (1, ?) ON DUPLICATE KEY UPDATE label_settings_json = VALUES(label_settings_json)',
+        [jsonVal]
+      );
+    }
+    return sendSuccess(res, nextSettings, 'Label print & alignment settings saved.');
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getStoreSettings,
   updateStoreSettings,
@@ -1122,6 +1214,9 @@ module.exports = {
   ensureLaunchScreenColumns,
   getLaunchScreenStatus,
   updateLaunchScreenStatus,
-  completeLaunchScreen
+  completeLaunchScreen,
+  ensureLabelSettingsColumn,
+  getLabelSettingsAdmin,
+  updateLabelSettingsAdmin
 };
 

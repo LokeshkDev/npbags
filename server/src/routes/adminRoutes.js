@@ -82,6 +82,10 @@ router.post('/print-jobs/rotate-key', printQueueController.rotatePrintAgentKey);
 router.get('/print-jobs/:id', printQueueController.getCloudPrintJobById);
 router.post('/print-jobs', printQueueController.enqueueCloudPrintJob);
 
+// Barcode Label Print & Alignment Settings
+router.get('/label-settings', settingsController.getLabelSettingsAdmin);
+router.put('/label-settings', settingsController.updateLabelSettingsAdmin);
+
 // Inventory
 router.get('/inventory/transactions', inventoryController.getInventoryTransactions);
 router.get('/inventory/variants', inventoryController.getVariantStockSummary);

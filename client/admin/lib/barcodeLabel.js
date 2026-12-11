@@ -1,119 +1,13 @@
 // Canonical ISO/IEC 15417 Code 128 Symbol Widths (Indices 0 to 106)
 import { getLabelSettings } from './labelSettings.js';
-import { buildTE244JewelleryTSPL } from './tsplLabel.js';
+import { generateCode128SVG } from './code128.js';
+import {
+  buildJewelleryPrintHtml,
+  buildJewelleryTspl,
+  buildJewelleryCalibrationHtml
+} from './jewelleryLabel.js';
 
-const CODE128_WIDTHS = [
-  '212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213',
-  '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132',
-  '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211',
-  '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313',
-  '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331',
-  '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111',
-  '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214',
-  '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111',
-  '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141',
-  '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141',
-  '114131', '311141', '411131', '211412', '211214', '211232', '2331112'
-];
-
-const CODE128_PATTERNS = CODE128_WIDTHS.map((w) => {
-  let res = '';
-  let isBar = true;
-  for (const digit of w) {
-    res += (isBar ? '1' : '0').repeat(parseInt(digit, 10));
-    isBar = !isBar;
-  }
-  return res;
-});
-
-/**
- * Generates an ISO/IEC 15417 compliant Code 128 Auto SVG barcode.
- * Uses Code Set C for digits to compress bar density by up to 40% for laser/CCD scanners.
- * Includes a pure white quiet-zone background and crispEdges styling for instant hardware scanner recognition.
- */
-export function generateCode128SVG(text, options = {}) {
-  if (!text) return '';
-  const clean = String(text).trim();
-  const tokens = [];
-
-  // Code 128 Auto: Start with Code C (105) if beginning with 4+ digits, else Code B (104)
-  const startsWith4Digits = /^\d{4,}/.test(clean);
-  let mode = startsWith4Digits ? 'C' : 'B';
-  tokens.push(mode === 'C' ? 105 : 104);
-
-  let i = 0;
-  while (i < clean.length) {
-    if (mode === 'B') {
-      const remainingDigitsMatch = clean.slice(i).match(/^\d{4,}/);
-      if (remainingDigitsMatch) {
-        mode = 'C';
-        tokens.push(99); // Switch to Code C
-        continue;
-      }
-      const charCode = clean.charCodeAt(i);
-      const val = charCode - 32;
-      if (val >= 0 && val <= 95) {
-        tokens.push(val);
-      }
-      i++;
-    } else {
-      // Mode C: encode pairs of digits
-      if (i + 1 < clean.length && /^\d{2}$/.test(clean.slice(i, i + 2))) {
-        const val = parseInt(clean.slice(i, i + 2), 10);
-        tokens.push(val);
-        i += 2;
-      } else {
-        mode = 'B';
-        tokens.push(100); // Switch to Code B
-      }
-    }
-  }
-
-  // Check digit calculation
-  let check = tokens[0];
-  for (let idx = 1; idx < tokens.length; idx++) {
-    check = (check + idx * tokens[idx]) % 103;
-  }
-  tokens.push(check);
-  tokens.push(106); // STOP
-
-  let encoding = '';
-  for (const token of tokens) {
-    encoding += CODE128_PATTERNS[token];
-  }
-
-  const height = options.height || 50;
-  const quietZone = options.quietZone !== undefined ? options.quietZone : 12;
-  const totalModules = encoding.length + (quietZone * 2);
-
-  let rects = `<rect width="${totalModules}" height="${height}" fill="#ffffff" />`;
-  let currentX = quietZone;
-  let inBar = false;
-  let barStart = 0;
-
-  for (let i = 0; i < encoding.length; i++) {
-    if (encoding[i] === '1') {
-      if (!inBar) {
-        inBar = true;
-        barStart = currentX;
-      }
-    } else {
-      if (inBar) {
-        const barW = currentX - barStart;
-        rects += `<rect x="${barStart}" y="0" width="${barW}" height="${height}" fill="#000000" stroke="none" shape-rendering="crispEdges" />`;
-        inBar = false;
-      }
-    }
-    currentX += 1;
-  }
-  if (inBar) {
-    const barW = currentX - barStart;
-    rects += `<rect x="${barStart}" y="0" width="${barW}" height="${height}" fill="#000000" stroke="none" shape-rendering="crispEdges" />`;
-  }
-
-  const preserveAspectRatio = options.preserveAspectRatio || 'xMidYMid meet';
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalModules} ${height}" width="100%" height="100%" preserveAspectRatio="${preserveAspectRatio}" shape-rendering="crispEdges">${rects}</svg>`;
-}
+export { generateCode128SVG };
 
 export function getCleanBarcodeSVG(item, options = {}) {
   if (item?.barcode) {
@@ -301,49 +195,209 @@ export function renderNormalSticker(item, options = {}) {
   `;
 }
 
-export function renderJewellerySticker(item, options = {}) {
-  const label = getLabelDetails(item, options);
+function mergeJewelleryOptions(options = {}, settings = getLabelSettings()) {
+  const offsetX = options.jewelOffsetX !== undefined
+    ? Number(options.jewelOffsetX)
+    : (options.offsetX !== undefined ? Number(options.offsetX) : settings.offsetX);
+  const offsetY = options.jewelOffsetY !== undefined
+    ? Number(options.jewelOffsetY)
+    : (options.offsetY !== undefined ? Number(options.offsetY) : settings.offsetY);
+  const topMarginMm = options.jewelTopMarginMm !== undefined
+    ? Number(options.jewelTopMarginMm)
+    : (options.topMarginMm !== undefined ? Number(options.topMarginMm) : settings.topMarginMm);
+  const gapMm = options.jewelGapMm !== undefined
+    ? Number(options.jewelGapMm)
+    : (options.gapMm !== undefined ? Number(options.gapMm) : settings.gapMm);
 
-  // 1D Code-128 barcode SVG with compact valid quiet zone, left-aligned inside Flap 1
-  const svgHtml = getCleanBarcodeSVG(item, { height: 26, quietZone: 5, preserveAspectRatio: 'xMinYMid meet' });
+  return {
+    ...options,
+    offsetX: Number.isFinite(offsetX) ? offsetX : settings.offsetX,
+    offsetY: Number.isFinite(offsetY) ? offsetY : settings.offsetY,
+    topMarginMm: Number.isFinite(topMarginMm) ? topMarginMm : settings.topMarginMm,
+    gapMm: Number.isFinite(gapMm) ? gapMm : settings.gapMm
+  };
+}
 
-  // Arrival code — only if explicitly entered
-  const arrivalHtml = label.hasArrivalCode
-    ? `<span class="jewel-arrival">${label.arrivalCode}</span>`
-    : '';
+function showFloatingPrintStatus(text, isError = false, autoHideMs = 4500) {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function' || !document.body) {
+    return () => {};
+  }
+  try {
+    const existing = document.getElementById('npgrand-print-status-toast');
+    if (existing) existing.remove();
+    const toast = document.createElement('div');
+    toast.id = 'npgrand-print-status-toast';
+    toast.textContent = text;
+    toast.style.position = 'fixed';
+    toast.style.right = '20px';
+    toast.style.bottom = '20px';
+    toast.style.zIndex = '2147483646';
+    toast.style.background = isError ? '#991b1b' : '#065935';
+    toast.style.color = '#ffffff';
+    toast.style.font = '700 12.5px system-ui, sans-serif';
+    toast.style.padding = '10px 14px';
+    toast.style.borderRadius = '8px';
+    toast.style.boxShadow = '0 10px 25px rgba(15, 23, 42, 0.28)';
+    document.body.appendChild(toast);
+    let timer = null;
+    if (autoHideMs > 0) {
+      timer = setTimeout(() => {
+        try { toast.remove(); } catch {}
+      }, autoHideMs);
+    }
+    return () => {
+      if (timer) clearTimeout(timer);
+      try { toast.remove(); } catch {}
+    };
+  } catch {
+    return () => {};
+  }
+}
 
-  // Product name (truncated to fit safely inside Flap 2 before the tail)
-  const nameHtml = label.productName
-    ? `<span class="jewel-name">${label.productName.length > 13 ? label.productName.slice(0, 13) : label.productName}</span>`
-    : '';
-
-  const offsetY = Number.isFinite(Number(options.offsetY)) ? Number(options.offsetY) : 0;
-  const offsetX = Number.isFinite(Number(options.offsetX)) ? Number(options.offsetX) : 0;
-  const nudgeStyle = offsetY !== 0 || offsetX !== 0
-    ? ` style="transform:translate(${offsetX}mm, ${offsetY}mm);"`
-    : '';
-
+export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' } = {}) {
+  const s = scope ? `${scope.trim()} ` : '';
+  const safeY = Number.isFinite(Number(offsetY)) ? Number(offsetY) : 7.0;
+  const safeX = Number.isFinite(Number(offsetX)) ? Number(offsetX) : 0;
   return `
-    <div class="jewel-sticker-wrapper">
-      <div class="jewel-sticker"${nudgeStyle}>
-        <!-- LEFT FLAP: left-aligned 1D barcode graphic up to center divider -->
-        <div class="jewel-flap jewel-flap-1">
-          <div class="jewel-barcode-box">${svgHtml}</div>
-        </div>
-
-        <!-- RIGHT FLAP: MRP + product name + arrival code -->
-        <div class="jewel-flap jewel-flap-2">
-          <div class="jewel-mrp-row">MRP:&#8377;${label.mrp}</div>
-          <div class="jewel-info-row">
-            ${nameHtml}${arrivalHtml ? `<span class="jewel-sep">&nbsp;</span>${arrivalHtml}` : ''}
-          </div>
-        </div>
-
-        <!-- TAIL: blank folding stem (used in 80mm full-roll mode) -->
-        <div class="jewel-tail-zone"></div>
-      </div>
-    </div>
-  `;
+  ${s}.barcode-sticker {
+    width: 34.5mm;
+    height: 25mm;
+    max-height: 25mm;
+    border: none !important;
+    padding-top: ${safeY.toFixed(2)}mm;
+    padding-bottom: 0.6mm;
+    padding-left: 1mm;
+    padding-right: 1mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+    text-align: center;
+    page-break-inside: avoid;
+    break-inside: avoid;
+    overflow: hidden;
+    background: #ffffff !important;
+    box-sizing: border-box;
+  }
+  ${s}.barcode-sticker > * {
+    transform: ${safeX !== 0 ? `translateX(${safeX.toFixed(2)}mm)` : 'none'};
+  }
+  ${s}.product-name {
+    width: 100%;
+    font-size: 6.5pt;
+    font-weight: 800;
+    line-height: 1.1;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #000000 !important;
+    padding: 0 0.5mm;
+    margin-bottom: 0.2mm;
+  }
+  ${s}.barcode-bars-block {
+    width: 29mm;
+    margin: 0 auto;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    box-sizing: border-box;
+  }
+  ${s}.barcode-svg-container {
+    width: 100%;
+    height: 7.2mm;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #ffffff !important;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+  }
+  ${s}.barcode-svg-container svg {
+    width: 100% !important;
+    height: 100% !important;
+    display: block;
+    background: #ffffff !important;
+  }
+  ${s}.barcode-svg-container svg rect {
+    stroke: none !important;
+    stroke-width: 0 !important;
+    shape-rendering: crispEdges !important;
+  }
+  ${s}.info-row {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1mm;
+    padding: 0;
+    line-height: 1;
+    margin-top: 0.3mm;
+    box-sizing: border-box;
+  }
+  ${s}.code-text {
+    font-size: 5.8pt;
+    font-weight: 700;
+    font-family: monospace;
+    letter-spacing: -0.1px;
+    text-align: left;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #000000 !important;
+    padding: 0;
+    margin: 0;
+    line-height: 1;
+  }
+  ${s}.variant-text {
+    font-size: 5.6pt;
+    font-weight: 800;
+    font-family: Arial, Helvetica, sans-serif;
+    letter-spacing: 0;
+    line-height: 1;
+    max-width: 50%;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+    color: #000000 !important;
+    -webkit-text-fill-color: #000000 !important;
+    padding: 0;
+    margin: 0;
+  }
+  ${s}.mrp-text {
+    width: 100%;
+    font-size: 9.5pt;
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: -0.2px;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1.5mm;
+    margin-top: 0.2mm;
+    position: relative;
+    top: -2px;
+  }
+  ${s}.mrp-text .mrp-label {
+    font-size: 6.8pt;
+    font-weight: 900;
+    letter-spacing: 0;
+  }
+  ${s}.size-badge {
+    font-size: 7.5pt;
+    font-weight: 900;
+    border: 0.8px solid #000000;
+    padding: 0.2mm 1.2mm;
+    border-radius: 0.5mm;
+    letter-spacing: 0.2px;
+    line-height: 1;
+    display: inline-block;
+  }`;
 }
 
 export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = {}) {
@@ -351,16 +405,12 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   const stickerType = options.stickerType || options.type || 'normal_35x25';
   const isJewellery = stickerType === 'jewellery_80x12' || stickerType === 'jewellery_50x12' || stickerType === 'jewellery';
   const isToy = stickerType === 'toy';
-  const settings = getLabelSettings();
-  const rawOffsetY = options.jewelOffsetY !== undefined ? Number(options.jewelOffsetY) : settings.offsetY;
-  const rawOffsetX = options.jewelOffsetX !== undefined ? Number(options.jewelOffsetX) : settings.offsetX;
-  const offsetY = Number.isFinite(rawOffsetY) ? Math.max(-6, Math.min(6, rawOffsetY)) : 0;
-  const offsetX = Number.isFinite(rawOffsetX) ? Math.max(-20, Math.min(20, rawOffsetX)) : 0;
-  const rawWidth = options.jewelWidthMm !== undefined ? Number(options.jewelWidthMm) : Number(settings.tagWidthMm);
-  const tagWidthMm = [48, 50, 52, 80].includes(rawWidth) ? rawWidth : 50;
-  const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
-  const flapWidthMm = Number((activeBodyWidthMm / 2).toFixed(2));
 
+  if (isJewellery) {
+    return buildJewelleryPrintHtml(list, copiesPerItem, mergeJewelleryOptions(options));
+  }
+
+  const settings = getLabelSettings();
   const normalOffsetY = options.normalOffsetY !== undefined
     ? Number(options.normalOffsetY)
     : (settings.normalOffsetY !== undefined ? Number(settings.normalOffsetY) : 7.0);
@@ -368,116 +418,16 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     ? Number(options.normalOffsetX)
     : (settings.normalOffsetX !== undefined ? Number(settings.normalOffsetX) : 0);
 
-  const rawPitch = options.jewelPitchMm !== undefined ? options.jewelPitchMm : settings.pitchMm;
-  const parsedPitch = Number(rawPitch);
-  const jewelleryPageHeightMm = Number.isFinite(parsedPitch) && parsedPitch >= 12 && parsedPitch <= 30
-    ? parsedPitch
-    : 12.4;
   const stickerCards = [];
 
   list.forEach(item => {
     const requested = parseInt(item?.copies ?? copiesPerItem, 10);
     const copies = Math.max(1, Number.isFinite(requested) ? requested : 1);
-    const renderFn = (() => {
-      if (isToy) return renderToySticker;
-      if (isJewellery) return renderJewellerySticker;
-      return renderNormalSticker;
-    })();
+    const renderFn = isToy ? renderToySticker : renderNormalSticker;
     for (let c = 0; c < copies; c++) {
-      const html = renderFn(item, {
-        ...options,
-        offsetY,
-        offsetX
-      });
-      stickerCards.push(html);
+      stickerCards.push(renderFn(item, { ...options }));
     }
   });
-
-  if (isJewellery) {
-    const stickers = stickerCards.join('');
-    // Always one @page per tag: a single tall page gets shrunk by the printer
-    // driver so that several copies land on one physical label.
-    const singlePageHeightMm = jewelleryPageHeightMm.toFixed(2);
-    // Keep per-page wrapper slightly shorter than @page height so Chromium sub-pixel rounding never creates blank pages between tags.
-    const wrapperHeightMm = Math.max(11.6, Number((jewelleryPageHeightMm - 0.4).toFixed(2))).toFixed(2);
-    const jewelleryPageSize = `${tagWidthMm}mm ${singlePageHeightMm}mm`;
-
-    return `
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>${options.title || `Jewellery Barcode Tags (${tagWidthMm}x12mm)`}</title>
-<style>
-  @page {
-    size: ${jewelleryPageSize};
-    margin: 0mm;
-  }
-  @media print {
-    @page { size: ${jewelleryPageSize}; margin: 0mm; }
-    html, body { margin:0 !important; padding:0 !important; width:${tagWidthMm}mm !important; }
-  }
-  * { color:#000 !important; -webkit-text-fill-color:#000 !important; box-sizing:border-box; margin:0; padding:0; }
-  html, body {
-    margin:0 !important; padding:0 !important;
-    width:${tagWidthMm}mm;
-    font-family:Arial,Helvetica,sans-serif;
-    background:#ffffff;
-    -webkit-print-color-adjust:exact !important;
-    print-color-adjust:exact !important;
-    font-weight:700;
-  }
-  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; }
-  .jewel-sticker-wrapper {
-    display:block;
-    width:${tagWidthMm}mm;
-    height:${wrapperHeightMm}mm;
-    max-height:${wrapperHeightMm}mm;
-    overflow:hidden;
-    background:#ffffff;
-    margin:0; padding:0;
-    page-break-before:auto; page-break-inside:avoid; break-inside:avoid;
-  }
-  .jewel-sticker-wrapper:not(:last-child) { page-break-after:always; break-after:page; }
-  .jewel-sticker-wrapper:last-child {
-    page-break-after:auto;
-    break-after:auto;
-  }
-  .jewel-sticker {
-    display:flex; flex-direction:row; align-items:stretch;
-    width:${tagWidthMm}mm; height:${wrapperHeightMm}mm; overflow:hidden; margin:0; padding:0;
-  }
-  .jewel-flap-1 {
-    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:100%;
-    display:flex; align-items:center; justify-content:flex-start;
-    padding:0.7mm 1.2mm 0.7mm 1mm;
-    overflow:hidden; background:#ffffff; border-right:0.35mm solid #000000;
-  }
-  .jewel-barcode-box { width:100%; height:9mm; display:flex; align-items:center; justify-content:flex-start; }
-  .jewel-barcode-box svg { width:100% !important; height:100% !important; display:block; }
-  .jewel-barcode-box svg rect { stroke:none !important; shape-rendering:crispEdges !important; }
-  .jewel-flap-2 {
-    flex:0 0 ${flapWidthMm}mm; width:${flapWidthMm}mm; height:100%;
-    display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
-    padding:0.4mm 1.4mm 0.4mm 1.6mm; overflow:hidden; background:#ffffff;
-  }
-  .jewel-mrp-row { font-size:7.4pt; font-weight:900; line-height:1.08; white-space:nowrap; letter-spacing:-0.25px; }
-  .jewel-info-row {
-    font-size:5pt; font-weight:800; line-height:1.18; white-space:nowrap;
-    overflow:hidden; text-overflow:ellipsis; max-width:100%; margin-top:0.5mm;
-    display:flex; align-items:center; gap:0.7mm;
-  }
-  .jewel-name   { font-size:5pt; font-weight:900; }
-  .jewel-arrival{ font-size:5.1pt; font-weight:900; }
-  .jewel-tail-zone { ${tagWidthMm === 80 ? 'flex:1 1 auto; height:100%; background:#ffffff;' : 'display:none;'} }
-</style>
-</head>
-<body>
-<div class="jewel-sticker-list">${stickers}</div>
-</body>
-</html>
-`;
-  }
 
   // Normal 35x25mm (3-in-a-row / 3-Up roll: 110mm width x 25mm height)
   const rows = [];
@@ -560,142 +510,7 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     page-break-after: avoid;
     break-after: avoid;
   }
-  .barcode-sticker {
-    width: 34.5mm;
-    height: 25mm;
-    max-height: 25mm;
-    border: none !important;
-    padding-top: ${normalOffsetY.toFixed(2)}mm;
-    padding-bottom: 0.6mm;
-    padding-left: ${(1 + normalOffsetX).toFixed(2)}mm;
-    padding-right: ${(1 - normalOffsetX).toFixed(2)}mm;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    align-items: center;
-    text-align: center;
-    page-break-inside: avoid;
-    break-inside: avoid;
-    overflow: hidden;
-    background: #ffffff !important;
-    box-sizing: border-box;
-  }
-  .product-name {
-    width: 100%;
-    font-size: 6.5pt;
-    font-weight: 800;
-    line-height: 1.1;
-    text-align: center;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    color: #000000 !important;
-    padding: 0 0.5mm;
-    margin-bottom: 0.2mm;
-  }
-  .barcode-bars-block {
-    width: 29mm;
-    margin: 0 auto;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    box-sizing: border-box;
-  }
-  .barcode-svg-container {
-    width: 100%;
-    height: 7.2mm;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: #ffffff !important;
-    overflow: hidden;
-    margin: 0;
-    padding: 0;
-  }
-  .barcode-svg-container svg {
-    width: 100% !important;
-    height: 100% !important;
-    display: block;
-    background: #ffffff !important;
-  }
-  .barcode-svg-container svg rect {
-    stroke: none !important;
-    stroke-width: 0 !important;
-    shape-rendering: crispEdges !important;
-  }
-  .info-row {
-    width: 100%;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 1mm;
-    padding: 0;
-    line-height: 1;
-    margin-top: 0.3mm;
-    box-sizing: border-box;
-  }
-  .code-text {
-    font-size: 5.8pt;
-    font-weight: 700;
-    font-family: monospace;
-    letter-spacing: -0.1px;
-    text-align: left;
-    max-width: 50%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: #000000 !important;
-    padding: 0;
-    margin: 0;
-    line-height: 1;
-  }
-  .variant-text {
-    font-size: 5.6pt;
-    font-weight: 800;
-    font-family: Arial, Helvetica, sans-serif;
-    letter-spacing: 0;
-    line-height: 1;
-    max-width: 50%;
-    text-align: right;
-    overflow: hidden;
-    text-overflow: clip;
-    white-space: nowrap;
-    color: #000000 !important;
-    -webkit-text-fill-color: #000000 !important;
-    padding: 0;
-    margin: 0;
-  }
-  .mrp-text {
-    width: 100%;
-    font-size: 9.5pt;
-    font-weight: 900;
-    line-height: 1;
-    letter-spacing: -0.2px;
-    white-space: nowrap;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 1.5mm;
-    margin-top: 0.2mm;
-    position: relative;
-    top: -2px;
-  }
-  .mrp-text .mrp-label {
-    font-size: 6.8pt;
-    font-weight: 900;
-    letter-spacing: 0;
-  }
-  .size-badge {
-    font-size: 7.5pt;
-    font-weight: 900;
-    border: 0.8px solid #000000;
-    padding: 0.2mm 1.2mm;
-    border-radius: 0.5mm;
-    letter-spacing: 0.2px;
-    line-height: 1;
-    display: inline-block;
-  }
+  ${buildNormalStickerCss({ offsetY: normalOffsetY, offsetX: normalOffsetX })}
 </style>
 </head>
 <body>
@@ -705,203 +520,181 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
 `;
 }
 
-function renderCalibrationSticker(index, options = {}) {
-  const pitch = Number.isFinite(Number(options.pitchMm)) ? Number(options.pitchMm) : 12;
-  const tagWidthMm = Number(options.tagWidthMm) || 50;
-  const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
-  const num = index + 1;
-
-  // Horizontal ruler every 10mm across active printable body width
-  let xTicks = '';
-  for (let mm = 0; mm <= activeBodyWidthMm - 10; mm += 10) {
-    xTicks += `<div class="calib-xtick" style="left:${mm}mm;"><span>${mm}</span></div>`;
-  }
-  // Vertical ruler every 3mm down the 12mm height — verifies the feed/length.
-  let yTicks = '';
-  for (let mm = 0; mm <= 9; mm += 3) {
-    yTicks += `<div class="calib-ytick" style="top:${mm}mm;"><span>${mm}</span></div>`;
-  }
-
-  return `
-    <div class="jewel-sticker-wrapper">
-      <div class="calib-sticker">
-        <div class="calib-frame"></div>
-        <div class="calib-xruler">${xTicks}</div>
-        <div class="calib-yruler">${yTicks}</div>
-        <div class="calib-vline"></div>
-        <div class="calib-center">
-          <div class="calib-num">${num}</div>
-          <div class="calib-sub">${tagWidthMm}×12mm · PITCH ${pitch}mm</div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-export function buildJewelleryCalibrationHtml(options = {}) {
-  const settings = getLabelSettings();
-  const count = Math.max(1, Math.min(30, parseInt(options.count ?? 10, 10) || 10));
-  const rawPitch = options.pitchMm !== undefined ? options.pitchMm : settings.pitchMm;
-  const parsedPitch = Number(rawPitch);
-  const pitch = Number.isFinite(parsedPitch) && parsedPitch >= 12 && parsedPitch <= 30 ? parsedPitch : 12;
-  const rawOffsetX = options.offsetX !== undefined ? options.offsetX : settings.offsetX;
-  const rawOffsetY = options.offsetY !== undefined ? options.offsetY : settings.offsetY;
-  const offsetX = Number.isFinite(Number(rawOffsetX)) ? Math.max(-20, Math.min(20, Number(rawOffsetX))) : 0;
-  const offsetY = Number.isFinite(Number(rawOffsetY)) ? Math.max(-6, Math.min(6, Number(rawOffsetY))) : 0;
-  const rawWidth = options.tagWidthMm !== undefined ? Number(options.tagWidthMm) : Number(settings.tagWidthMm);
-  const tagWidthMm = [48, 50, 52, 80].includes(rawWidth) ? rawWidth : 50;
-  const activeBodyWidthMm = tagWidthMm === 80 ? 50 : tagWidthMm;
-  const centerMm = Number((activeBodyWidthMm / 2).toFixed(2));
-
-  const stickers = Array.from({ length: count })
-    .map((_, index) => renderCalibrationSticker(index, { pitchMm: pitch, tagWidthMm }))
-    .join('');
-
-  const singlePitchHeight = pitch.toFixed(2);
-  const calibWrapperHeight = Math.max(11.6, Number((pitch - 0.4).toFixed(2))).toFixed(2);
-  const pageSize = `${tagWidthMm}mm ${singlePitchHeight}mm`;
-
-  return `
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>Jewellery Tag Calibration (${tagWidthMm}x12mm)</title>
-<style>
-  @page { size: ${pageSize}; margin: 0mm; }
-  @media print { @page { size: ${pageSize}; margin: 0mm; } }
-  * {
-    color: #000000 !important;
-    -webkit-text-fill-color: #000000 !important;
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-  }
-  html, body {
-    margin: 0 !important;
-    padding: 0 !important;
-    width: ${tagWidthMm}mm;
-    font-family: Arial, Helvetica, sans-serif;
-    background: #ffffff;
-  }
-  .jewel-sticker-list { display: block; width: ${tagWidthMm}mm; padding: 0; margin: 0; }
-  .jewel-sticker-wrapper {
-    display: block;
-    width: ${tagWidthMm}mm;
-    height: ${calibWrapperHeight}mm;
-    max-height: ${calibWrapperHeight}mm;
-    page-break-inside: avoid;
-    break-inside: avoid;
-    overflow: hidden;
-    background: #ffffff;
-  }
-  /* Hard break per tag so browser rounding can never accumulate into drift. */
-  .jewel-sticker-wrapper:not(:last-child) {
-    page-break-after: always;
-    break-after: page;
-  }
-  .calib-sticker {
-    position: relative;
-    width: ${activeBodyWidthMm}mm;
-    height: 12mm;
-    transform: translate(${offsetX}mm, ${offsetY}mm);
-    transform-origin: top left;
-    overflow: hidden;
-    background: #ffffff;
-  }
-  .calib-frame {
-    position: absolute;
-    left: 0; top: 0; right: 0; bottom: 0;
-    border: 0.25mm solid #000000;
-    pointer-events: none;
-  }
-  .calib-xruler {
-    position: absolute;
-    left: 0; top: 0;
-    width: ${activeBodyWidthMm}mm; height: 4.4mm;
-    border-bottom: 0.2mm solid #000000;
-  }
-  .calib-xtick {
-    position: absolute;
-    top: 0;
-    height: 4.4mm;
-    border-left: 0.2mm solid #000000;
-  }
-  .calib-xtick span {
-    position: absolute;
-    left: 0.4mm;
-    bottom: 0.15mm;
-    font-size: 4.6pt;
-    font-weight: 900;
-    line-height: 1;
-    background: #ffffff;
-    padding: 0 0.2mm;
-  }
-  .calib-yruler {
-    position: absolute;
-    left: 0; top: 0;
-    width: 7mm; height: 12mm;
-    border-right: 0.2mm solid #000000;
-  }
-  .calib-ytick {
-    position: absolute;
-    left: 0;
-    width: 7mm;
-    border-top: 0.2mm solid #000000;
-  }
-  .calib-ytick span {
-    position: absolute;
-    left: 1.1mm;
-    top: 0.2mm;
-    font-size: 4.6pt;
-    font-weight: 900;
-    line-height: 1;
-    background: #ffffff;
-    padding: 0 0.2mm;
-  }
-  .calib-center {
-    position: absolute;
-    left: 7mm; right: 0;
-    top: 4.4mm; bottom: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.3mm;
-    text-align: center;
-  }
-  .calib-num { font-size: 14pt; font-weight: 900; line-height: 1; }
-  .calib-sub { font-size: 4.8pt; font-weight: 800; line-height: 1; letter-spacing: 0.2px; }
-  .calib-vline {
-    position: absolute;
-    left: ${centerMm}mm; top: 4.4mm; bottom: 0;
-    border-left: 0.25mm solid #000000;
-  }
-</style>
-</head>
-<body>
-  <div class="jewel-sticker-list">${stickers}</div>
-</body>
-</html>
-  `;
-}
-
 function openAndPrintHtml(html, { width = 750, height = 600 } = {}) {
-  if (typeof window === 'undefined') return false;
-  const printWin = window.open('', '_blank', `width=${width},height=${height}`);
-  if (!printWin) {
-    window.alert('Please allow pop-ups to print labels.');
-    return false;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+
+  // 1) Popup window. It must be opened synchronously from the click handler so
+  //    the browser treats it as user-initiated and does not block it. We keep it
+  //    open until printing really finishes (closing it too early cancels the job).
+  let printWin = null;
+  try {
+    printWin = window.open('', '_blank', `width=${width},height=${height}`);
+  } catch (err) {
+    console.error('[print] window.open failed', err);
   }
-  printWin.document.open();
-  printWin.document.write(html);
-  printWin.document.close();
-  setTimeout(() => {
-    printWin.focus();
-    printWin.print();
-    printWin.close();
-  }, 400);
-  return true;
+
+  if (printWin && !printWin.closed) {
+    let popupReady = false;
+    try {
+      printWin.document.open();
+      printWin.document.write(html);
+      printWin.document.close();
+      popupReady = true;
+    } catch (err) {
+      console.error('[print] writing popup document failed', err);
+      try { printWin.close(); } catch {}
+    }
+
+    if (popupReady) {
+      let printed = false;
+      const closeLater = () => {
+        try {
+          if (printWin && !printWin.closed) printWin.close();
+        } catch {}
+      };
+      const doPrint = () => {
+        if (printed) return;
+        printed = true;
+        try {
+          printWin.addEventListener('afterprint', () => setTimeout(closeLater, 400), { once: true });
+        } catch {}
+        try {
+          printWin.focus();
+          printWin.print();
+        } catch (err) {
+          console.error('[print] popup print failed', err);
+        }
+      };
+
+      if (printWin.document.readyState === 'complete') {
+        setTimeout(doPrint, 300);
+      } else {
+        printWin.addEventListener('load', () => setTimeout(doPrint, 300), { once: true });
+        setTimeout(doPrint, 1000);
+      }
+      // Safety net: never leave an orphan print window open forever.
+      setTimeout(closeLater, 120000);
+      return true;
+    }
+  }
+
+  // 2) Popup blocked or unavailable → on-screen print overlay with direct Print & Close actions.
+  try {
+    const existing = document.getElementById('npgrand-print-frame');
+    if (existing) existing.remove();
+    const existingNote = document.getElementById('npgrand-print-note');
+    if (existingNote) existingNote.remove();
+
+    const note = document.createElement('div');
+    note.id = 'npgrand-print-note';
+    note.style.position = 'fixed';
+    note.style.left = '0';
+    note.style.right = '0';
+    note.style.top = '0';
+    note.style.zIndex = '2147483648';
+    note.style.background = '#0f172a';
+    note.style.color = '#ffffff';
+    note.style.font = '600 13px system-ui, sans-serif';
+    note.style.padding = '9px 14px';
+    note.style.display = 'flex';
+    note.style.alignItems = 'center';
+    note.style.justifyContent = 'center';
+    note.style.gap = '12px';
+
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = 'Label print preview ready — opening print dialog…';
+    note.appendChild(labelSpan);
+
+    const frame = document.createElement('iframe');
+    frame.id = 'npgrand-print-frame';
+    frame.setAttribute('title', 'NPGrand label print');
+    frame.style.position = 'fixed';
+    frame.style.left = '0';
+    frame.style.top = '42px';
+    frame.style.width = '100vw';
+    frame.style.height = 'calc(100vh - 42px)';
+    frame.style.border = '0';
+    frame.style.background = '#ffffff';
+    frame.style.zIndex = '2147483647';
+
+    let cleanupTimer = null;
+    const cleanup = () => {
+      if (cleanupTimer) clearTimeout(cleanupTimer);
+      try { frame.remove(); } catch {}
+      try { note.remove(); } catch {}
+    };
+
+    const printBtn = document.createElement('button');
+    printBtn.type = 'button';
+    printBtn.textContent = 'Print Now';
+    printBtn.style.background = '#16a34a';
+    printBtn.style.color = '#ffffff';
+    printBtn.style.border = 'none';
+    printBtn.style.borderRadius = '5px';
+    printBtn.style.padding = '4px 12px';
+    printBtn.style.fontWeight = '700';
+    printBtn.style.cursor = 'pointer';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = 'Close';
+    closeBtn.style.background = '#334155';
+    closeBtn.style.color = '#ffffff';
+    closeBtn.style.border = 'none';
+    closeBtn.style.borderRadius = '5px';
+    closeBtn.style.padding = '4px 10px';
+    closeBtn.style.fontWeight = '700';
+    closeBtn.style.cursor = 'pointer';
+    closeBtn.onclick = cleanup;
+
+    note.appendChild(printBtn);
+    note.appendChild(closeBtn);
+
+    document.body.appendChild(note);
+    document.body.appendChild(frame);
+
+    const frameDoc = frame.contentWindow.document;
+    frameDoc.open();
+    frameDoc.write(html);
+    frameDoc.close();
+
+    const invokeIframePrint = () => {
+      try {
+        const win = frame.contentWindow;
+        if (!win) return;
+        try {
+          win.addEventListener('afterprint', () => setTimeout(cleanup, 400), { once: true });
+        } catch {}
+        win.focus();
+        win.print();
+      } catch (err) {
+        console.error('[print] iframe print failed', err);
+      }
+    };
+
+    printBtn.onclick = invokeIframePrint;
+
+    let printed = false;
+    const triggerPrint = () => {
+      if (printed) return;
+      printed = true;
+      invokeIframePrint();
+      cleanupTimer = setTimeout(cleanup, 90000);
+    };
+
+    if (frame.contentWindow.document.readyState === 'complete') {
+      setTimeout(triggerPrint, 250);
+    } else {
+      frame.addEventListener('load', () => setTimeout(triggerPrint, 250), { once: true });
+      setTimeout(triggerPrint, 1000);
+    }
+    return true;
+  } catch (err) {
+    console.error('[print] iframe print unavailable', err);
+  }
+
+  window.alert('Could not open the print dialog. Please allow pop-ups for this site and try again.');
+  return false;
 }
 
 export function printJewelleryCalibration(options = {}) {
@@ -952,11 +745,13 @@ export async function sendTsplToCloudQueue(payload, options = {}) {
     throw new Error(queuedRes?.message || 'Could not queue print job on backend.');
   }
 
-  // Poll briefly so if the shop PC print-agent is running, the user sees live print confirmation
-  const deadline = Date.now() + 6500;
+  const agentOnline = Boolean(queued?.agent?.online);
+  // Poll briefly so if the shop PC print-agent is running, the user sees live print confirmation.
+  // When the shop agent is already known to be offline, do a quick single check instead of hanging 6.5s.
+  const deadline = Date.now() + (agentOnline ? 6500 : 900);
   let lastStatus = 'pending';
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 750));
+    await new Promise((r) => setTimeout(r, agentOnline ? 750 : 600));
     try {
       const jobRes = await getCloudPrintJob(jobId);
       const job = jobRes?.status ? jobRes : jobRes?.data;
@@ -977,11 +772,11 @@ export async function sendTsplToCloudQueue(payload, options = {}) {
   return {
     jobId,
     status: lastStatus,
-    agentOnline: Boolean(queued?.agent?.online)
+    agentOnline
   };
 }
 
-export async function printBarcodeLabels(items, copiesPerItem = 1, options = {}) {
+async function printBarcodeLabelsInner(items, copiesPerItem = 1, options = {}) {
   const list = Array.isArray(items) ? items.filter(Boolean) : (items ? [items] : []);
   if (list.length === 0) {
     if (typeof window !== 'undefined') window.alert('No barcodes to print.');
@@ -992,15 +787,18 @@ export async function printBarcodeLabels(items, copiesPerItem = 1, options = {})
   const isJewellery = options.stickerType === 'jewellery_80x12' || options.stickerType === 'jewellery_50x12' || options.stickerType === 'jewellery';
   const settings = getLabelSettings();
   const printMethod = options.printMethod || settings.printMethod || 'browser';
+  const jewelOptions = mergeJewelleryOptions(options, settings);
+
+  // Browser print for the jewellery tag: build the HTML synchronously and open
+  // the print window inside the click handler. If we await first, the browser
+  // no longer treats window.open() as user-initiated and blocks it.
+  if (isJewellery && printMethod === 'browser') {
+    const html = buildJewelleryPrintHtml(list, copiesPerItem, jewelOptions);
+    return openAndPrintHtml(html, { width: 700, height: 500 });
+  }
 
   if (isJewellery && (printMethod === 'te244_usb' || printMethod === 'cloud_queue')) {
-    const offsetX = options.jewelOffsetX !== undefined ? Number(options.jewelOffsetX) : settings.offsetX;
-    const offsetY = options.jewelOffsetY !== undefined ? Number(options.jewelOffsetY) : settings.offsetY;
-    const payload = buildTE244JewelleryTSPL(list, copiesPerItem, {
-      ...options,
-      offsetX,
-      offsetY
-    });
+    const payload = buildJewelleryTspl(list, copiesPerItem, jewelOptions);
 
     if (payload.totalLabels === 0) {
       window.alert('No valid barcode values found to send to TSC TE244.');
@@ -1008,61 +806,92 @@ export async function printBarcodeLabels(items, copiesPerItem = 1, options = {})
     }
 
     if (printMethod === 'cloud_queue') {
+      const dismissPending = showFloatingPrintStatus(`Sending ${payload.totalLabels} jewellery tag(s) to Shop PC…`, false, 0);
       try {
         const result = await sendTsplToCloudQueue(payload, options);
-        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
-          detail: {
-            totalLabels: payload.totalLabels,
-            ok: true,
-            mode: 'cloud_queue',
-            jobId: result.jobId,
-            status: result.status,
-            agentOnline: result.agentOnline
+        dismissPending();
+        if (result.status !== 'printed' && result.agentOnline === false) {
+          if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+              detail: { ok: false, error: `Shop PC offline — opened Browser Print`, mode: 'cloud_queue' }
+            }));
           }
-        }));
-        return true;
-      } catch (err) {
-        const msg = err?.message || 'Unable to queue print job on cloud server.';
-        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
-          detail: { ok: false, error: msg, mode: 'cloud_queue' }
-        }));
-        const useBrowser = window.confirm(
-          `Cloud Shop Print failed (${msg}).\n\nClick OK to open the Browser Print dialog instead, or Cancel to download the raw .prn TSPL file.`
-        );
-        if (!useBrowser) {
-          downloadTsplPrnFile(payload.bytes);
-          return false;
+          showFloatingPrintStatus('Shop PC offline — opened Browser Print');
+        } else {
+          if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+              detail: {
+                totalLabels: payload.totalLabels,
+                ok: true,
+                mode: 'cloud_queue',
+                jobId: result.jobId,
+                status: result.status,
+                agentOnline: result.agentOnline
+              }
+            }));
+          }
+          showFloatingPrintStatus(
+            result.status === 'printed'
+              ? `✓ Shop PC printed ${payload.totalLabels} tag(s)`
+              : `✓ Queued ${payload.totalLabels} tag(s) for Shop PC (Job #${result.jobId})`
+          );
+          return true;
         }
+      } catch (err) {
+        dismissPending();
+        const msg = err?.message || 'Unable to reach Shop PC.';
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+            detail: { ok: false, error: msg, mode: 'cloud_queue' }
+          }));
+        }
+        showFloatingPrintStatus('Cloud print unavailable — opened Browser Print');
       }
     } else {
+      const dismissPending = showFloatingPrintStatus(`Sending ${payload.totalLabels} jewellery tag(s) to TE244 USB…`, false, 0);
       try {
         const targetUrl = options.tscAgentUrl || settings.tscAgentUrl || 'http://127.0.0.1:9876/print-tag';
         await sendTsplToLocalAgent(payload, targetUrl);
-        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
-          detail: { totalLabels: payload.totalLabels, ok: true, mode: 'te244_usb' }
-        }));
+        dismissPending();
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+            detail: { totalLabels: payload.totalLabels, ok: true, mode: 'te244_usb' }
+          }));
+        }
+        showFloatingPrintStatus(`✓ Sent ${payload.totalLabels} jewellery tag(s) to TE244 USB`);
         return true;
       } catch (err) {
-        const msg = err?.message || 'Unable to reach TSC TE244 Print Agent on 127.0.0.1:9876.';
-        window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
-          detail: { ok: false, error: msg, mode: 'te244_usb' }
-        }));
-        const useBrowser = window.confirm(
-          `Local USB Print failed (${msg}).\nTip: If you are on another computer, switch Print mode to "Cloud Shop PC"!\n\nClick OK to open the Browser Print dialog instead, or Cancel to download the raw .prn TSPL file.`
-        );
-        if (!useBrowser) {
-          downloadTsplPrnFile(payload.bytes);
-          return false;
+        dismissPending();
+        const msg = err?.message || 'Local USB Print Agent offline.';
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('npgrand:tspl-printed', {
+            detail: { ok: false, error: msg, mode: 'te244_usb' }
+          }));
         }
+        showFloatingPrintStatus('USB print agent offline — opened Browser Print');
       }
     }
   }
 
-  const html = await buildStickerPrintHtml(list, copiesPerItem, options);
+  const html = isJewellery
+    ? buildJewelleryPrintHtml(list, copiesPerItem, jewelOptions)
+    : await buildStickerPrintHtml(list, copiesPerItem, options);
   return openAndPrintHtml(html, {
     width: isJewellery ? 700 : 750,
     height: isJewellery ? 500 : 600
   });
+}
+
+export async function printBarcodeLabels(items, copiesPerItem = 1, options = {}) {
+  try {
+    return await printBarcodeLabelsInner(items, copiesPerItem, options);
+  } catch (err) {
+    if (typeof console !== 'undefined') console.error('[printBarcodeLabels] failed', err);
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert(`Print failed: ${err?.message || err}`);
+    }
+    return false;
+  }
 }
 
 
