@@ -12,36 +12,81 @@ function generateToken(user) {
   );
 }
 
+function normalizePhoneForMatch(rawPhone) {
+  const trimmed = String(rawPhone || '').trim();
+  const digitsOnly = trimmed.replace(/\D/g, '');
+  const tail10 = digitsOnly.length >= 10 ? digitsOnly.slice(-10) : digitsOnly;
+  return { trimmed, digitsOnly, tail10 };
+}
+
 async function register(req, res, next) {
   try {
     const { name, email, password, phone } = req.body;
 
-    if (!name || !email || !password || !phone || !phone.trim()) {
+    if (!name || !email || !password || !phone || !String(phone).trim()) {
       return sendError(res, 'Name, email, phone number, and password are required.', 400);
     }
 
-    const existing = await query('SELECT id FROM users WHERE email = ?', [email]);
-    if (existing.length > 0) {
-      return sendError(res, 'An account with this email already exists.', 400);
+    const cleanName = String(name).trim();
+    const cleanEmail = String(email).toLowerCase().trim();
+    const { trimmed: cleanPhone, digitsOnly, tail10 } = normalizePhoneForMatch(phone);
+
+    const existingEmail = await query(
+      'SELECT id FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1',
+      [cleanEmail]
+    );
+    if (existingEmail.length > 0) {
+      return sendError(res, 'An account with this email already exists.', 409);
+    }
+
+    const phoneConditions = ['TRIM(phone) = ?'];
+    const phoneParams = [cleanPhone];
+    if (digitsOnly.length >= 7) {
+      const strippedExpr = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(phone), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
+      phoneConditions.push(`${strippedExpr} = ?`);
+      phoneParams.push(digitsOnly);
+      if (tail10.length === 10) {
+        phoneConditions.push(`RIGHT(${strippedExpr}, 10) = ?`);
+        phoneParams.push(tail10);
+      }
+    }
+
+    const existingPhone = await query(
+      `SELECT id FROM users WHERE phone IS NOT NULL AND TRIM(phone) <> '' AND (${phoneConditions.join(' OR ')}) LIMIT 1`,
+      phoneParams
+    );
+    if (existingPhone.length > 0) {
+      return sendError(
+        res,
+        'Phone number already exists. Please use a different number or sign in.',
+        409
+      );
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
     const result = await query(
       'INSERT INTO users (name, email, password, role, phone) VALUES (?, ?, ?, ?, ?)',
-      [name, email.toLowerCase().trim(), hashedPassword, 'customer', phone || null]
+      [cleanName, cleanEmail, hashedPassword, 'customer', cleanPhone]
     );
 
     const newUser = {
       id: result.insertId,
-      name,
-      email: email.toLowerCase().trim(),
+      name: cleanName,
+      email: cleanEmail,
       role: 'customer',
-      phone: phone || null
+      phone: cleanPhone
     };
 
     const token = generateToken(newUser);
     return sendSuccess(res, { user: newUser, token }, 'Registration successful', 201);
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      const msg = String(error.message || '');
+      if (/phone/i.test(msg)) {
+        return sendError(res, 'Phone number already exists. Please use a different number or sign in.', 409);
+      }
+      return sendError(res, 'An account with this email already exists.', 409);
+    }
     next(error);
   }
 }

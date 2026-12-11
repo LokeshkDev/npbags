@@ -8,7 +8,7 @@ import { expandProductsByModel } from '../../lib/variant-utils';
 export function BestSellingSection({ products: apiProducts = [] }) {
   const products = useMemo(() => {
     if (!Array.isArray(apiProducts) || apiProducts.length === 0) return [];
-    return expandProductsByModel(apiProducts);
+    return expandProductsByModel(apiProducts).slice(0, 16);
   }, [apiProducts]);
 
   if (products.length === 0) return null;

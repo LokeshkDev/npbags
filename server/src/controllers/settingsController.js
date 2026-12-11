@@ -944,7 +944,7 @@ async function updateLaunchScreenStatus(req, res, next) {
 
     const rawEnabled = req.body?.enabled;
     if (rawEnabled === undefined || rawEnabled === null) {
-      return sendError(res, 400, 'enabled boolean is required');
+      return sendError(res, 'enabled boolean is required', 400);
     }
 
     const nextEnabled =

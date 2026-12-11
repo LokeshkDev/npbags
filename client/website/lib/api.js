@@ -58,8 +58,8 @@ export const getCMSSections = cache(async () => {
   return safeFetch('/cms/sections', { revalidateSeconds: 300 }, DEMO_CMS_SECTIONS);
 });
 
-export async function getDeliverySettings() {
-  return safeFetch('/cms/delivery-settings', { revalidateSeconds: 300 }, DEMO_DELIVERY);
+export async function getDeliverySettings(options = {}) {
+  return safeFetch('/cms/delivery-settings', { cache: 'no-store', ...options }, DEMO_DELIVERY);
 }
 
 export async function getStoreSettings() {

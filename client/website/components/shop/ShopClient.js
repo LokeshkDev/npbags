@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import '../../styles/shop.css';
 import { ProductCard } from '../product/ProductCard';
+import { SmartImage } from '../common/SmartImage';
 import { StorePagination, DEFAULT_STORE_PAGE_SIZE, slicePaginatedItems } from '../common/StorePagination';
 import { Icon } from '../common/Icons';
 import { useCart } from '../../lib/cart-context';
@@ -495,14 +496,15 @@ function ShopContent({
           >
             {activeBannerLink ? (
               <Link href={activeBannerLink} style={{ display: 'block', width: '100%', height: '100%', cursor: 'pointer' }} title="Explore collection">
-                <img
+                <SmartImage
                   key={activeBannerImage}
                   className="shop-pure-banner__img"
                   src={activeBannerImage}
                   alt={bannerTitle}
-                  fetchPriority="high"
-                  decoding="async"
-                  loading="eager"
+                  width={1440}
+                  height={260}
+                  sizes="100vw"
+                  priority
                   style={{
                     width: '100%',
                     height: '100%',
@@ -513,14 +515,15 @@ function ShopContent({
                 />
               </Link>
             ) : (
-              <img
+              <SmartImage
                 key={activeBannerImage}
                 className="shop-pure-banner__img"
                 src={activeBannerImage}
                 alt={bannerTitle}
-                fetchPriority="high"
-                decoding="async"
-                loading="eager"
+                width={1440}
+                height={260}
+                sizes="100vw"
+                priority
                 style={{
                   width: '100%',
                   height: '100%',

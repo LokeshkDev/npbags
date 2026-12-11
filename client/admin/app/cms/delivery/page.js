@@ -6,13 +6,23 @@ import { Topbar } from '../../../components/Topbar';
 import { Icon } from '../../../components/Icons';
 import { getAdminDeliverySettings, updateAdminDeliverySettings } from '../../../lib/api';
 
+function parseBoolFlag(val, fallback = true) {
+  if (val === undefined || val === null) return fallback;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'no' || s === '') return false;
+  if (s === 'true' || s === '1' || s === 'yes') return true;
+  return Boolean(val);
+}
+
 export default function AdminDeliverySettingsPage() {
   const [settings, setSettings] = useState({
     free_shipping_threshold: 499,
     standard_shipping_fee: 49,
     express_shipping_fee: 99,
     estimated_delivery_days: '2-4 business days',
-    cod_available: true,
+    cod_enabled: true,
     return_window_days: 30
   });
   const [saving, setSaving] = useState(false);
@@ -22,12 +32,13 @@ export default function AdminDeliverySettingsPage() {
     getAdminDeliverySettings()
       .then(data => {
         if (data) {
+          const rawCod = data.cod_enabled !== undefined ? data.cod_enabled : data.cod_available;
           setSettings({
             free_shipping_threshold: Number(data.free_shipping_threshold ?? 499),
             standard_shipping_fee: Number(data.standard_shipping_fee ?? 49),
             express_shipping_fee: Number(data.express_shipping_fee ?? 99),
             estimated_delivery_days: data.estimated_delivery_days || '2-4 business days',
-            cod_available: Boolean(data.cod_available),
+            cod_enabled: parseBoolFlag(rawCod, true),
             return_window_days: Number(data.return_window_days ?? 30)
           });
         }
@@ -46,7 +57,8 @@ export default function AdminDeliverySettingsPage() {
         standard_shipping_fee: Number(settings.standard_shipping_fee),
         express_shipping_fee: Number(settings.express_shipping_fee),
         return_window_days: Number(settings.return_window_days),
-        cod_available: settings.cod_available ? 1 : 0
+        cod_enabled: settings.cod_enabled ? 1 : 0,
+        cod_available: settings.cod_enabled ? 1 : 0
       });
       setSaveMessage('Delivery rules and shipping rates updated successfully!');
       setTimeout(() => setSaveMessage(''), 4000);
@@ -183,8 +195,8 @@ export default function AdminDeliverySettingsPage() {
                 <label style={{ display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={settings.cod_available}
-                    onChange={(e) => setSettings({ ...settings, cod_available: e.target.checked })}
+                    checked={settings.cod_enabled}
+                    onChange={(e) => setSettings({ ...settings, cod_enabled: e.target.checked })}
                     style={{ width: '20px', height: '20px', accentColor: 'var(--brand-green)' }}
                   />
                   <div>

@@ -1,5 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
+import { SmartImage } from '../common/SmartImage';
 
 const defaultCards = [
   {
@@ -46,11 +47,13 @@ export function AudienceCards({ data }) {
       <div className="container audience-grid">
         {cards.map((card) => (
           <article key={card.id} className={`audience-card audience-card--${card.id}`}>
-            <img
+            <SmartImage
               src={card.image}
               alt={`${card.title} Fashion`}
+              fill
+              sizes="(max-width: 767px) 92vw, 33vw"
+              quality={72}
               className="audience-card__bg-img"
-              loading="lazy"
             />
             <div className="audience-card__content">
               <span className="audience-card__tag">{card.tag}</span>

@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useRef, useEffect } from 'react';
+import React, { useRef } from 'react';
 import Link from 'next/link';
+import { SmartImage } from '../common/SmartImage';
 
 const defaultCategories = [
   {
@@ -159,13 +160,14 @@ export function CategoryShortcuts({ data }) {
               >
                 {/* Natural unshaped image without circular framing */}
                 <div className="category-card__thumb">
-                  <img
+                  <SmartImage
                     src={cat.image}
                     alt={cat.name}
                     width={104}
                     height={104}
+                    sizes="104px"
+                    quality={75}
                     className="category-card__img"
-                    decoding="async"
                   />
                 </div>
                 <span className="category-card__name">{cat.name}</span>

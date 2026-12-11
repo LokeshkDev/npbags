@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { SmartImage } from '../common/SmartImage';
 
 export function SiteFooter({ data }) {
   const [openSections, setOpenSections] = useState({
@@ -32,7 +33,7 @@ export function SiteFooter({ data }) {
           {/* Col 1: Brand Info & Socials */}
           <div className="footer-brand">
             <Link href="/" aria-label="NP Grand Shopping Home">
-              <img src={logoUrl} alt="NP GRAND SHOPPING" className="footer-logo" />
+              <SmartImage src={logoUrl} alt="NP GRAND SHOPPING" width={140} height={48} sizes="140px" className="footer-logo" />
             </Link>
             <p className="footer-about">
               {aboutText}

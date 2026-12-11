@@ -4,6 +4,7 @@ const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { processUploadedFile } = require('../middleware/upload');
 const { listObjectsInR2, deleteFromR2, buildPublicUrl, isR2Configured, isR2Url, getObjectFromR2 } = require('../services/r2Service');
+const { invalidatePublicCache } = require('../utils/publicCache');
 
 const IMAGE_URL_EXT_REGEX = /\.(jpe?g|png|webp|gif|avif|svg|bmp)(\?.*)?$/i;
 const UPLOADS_ROOT = path.join(__dirname, '../../uploads');
@@ -653,17 +654,33 @@ async function proxyAdminMediaImage(req, res, next) {
   }
 }
 
+function parseDeliveryBool(value, fallback = true) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === '') return false;
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
+  return Boolean(value);
+}
+
 // Get delivery settings
 async function getDeliverySettings(req, res, next) {
   try {
     const rows = await query(`SELECT * FROM delivery_settings WHERE id = 1`);
-    const settings = rows[0] || {
+    const raw = rows[0] || {
       free_delivery_threshold: 499.00,
       standard_shipping_fee: 49.00,
       express_shipping_fee: 99.00,
       estimated_delivery_days: '2-4 business days',
-      cod_enabled: true,
+      cod_enabled: 1,
       return_window_days: 30
+    };
+    const codEnabled = parseDeliveryBool(raw.cod_enabled, true);
+    const settings = {
+      ...raw,
+      cod_enabled: codEnabled,
+      cod_available: codEnabled
     };
     return sendSuccess(res, settings);
   } catch (error) {
@@ -680,8 +697,12 @@ async function updateDeliverySettings(req, res, next) {
       express_shipping_fee,
       estimated_delivery_days,
       cod_enabled,
+      cod_available,
       return_window_days
     } = req.body;
+
+    const rawCodFlag = cod_enabled !== undefined ? cod_enabled : cod_available;
+    const codEnabledValue = rawCodFlag !== undefined ? (parseDeliveryBool(rawCodFlag, true) ? 1 : 0) : 1;
 
     await query(
       `INSERT INTO delivery_settings (id, free_delivery_threshold, standard_shipping_fee, express_shipping_fee, estimated_delivery_days, cod_enabled, return_window_days)
@@ -698,13 +719,20 @@ async function updateDeliverySettings(req, res, next) {
         standard_shipping_fee !== undefined ? parseFloat(standard_shipping_fee) : 49.00,
         express_shipping_fee !== undefined ? parseFloat(express_shipping_fee) : 99.00,
         estimated_delivery_days || '2-4 business days',
-        cod_enabled !== undefined ? Boolean(cod_enabled) : true,
+        codEnabledValue,
         return_window_days !== undefined ? parseInt(return_window_days, 10) : 30
       ]
     );
 
+    invalidatePublicCache();
     const updated = await query(`SELECT * FROM delivery_settings WHERE id = 1`);
-    return sendSuccess(res, updated[0], 'Delivery settings updated successfully');
+    const rawUpdated = updated[0] || {};
+    const codFlag = parseDeliveryBool(rawUpdated.cod_enabled, Boolean(codEnabledValue));
+    return sendSuccess(
+      res,
+      { ...rawUpdated, cod_enabled: codFlag, cod_available: codFlag },
+      'Delivery settings updated successfully'
+    );
   } catch (error) {
     next(error);
   }

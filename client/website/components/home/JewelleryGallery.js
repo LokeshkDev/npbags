@@ -1,5 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
+import { SmartImage } from '../common/SmartImage';
 
 const defaultJewelleryItems = [
   // Row 1
@@ -83,7 +84,7 @@ export function JewelleryGallery({ data }) {
                 {row1Items.map((item, idx) => (
                   <Link key={`r1-${idx}`} href={item.link || '/shop'} className="jewellery-item" role="listitem">
                     <div className="jewellery-circle">
-                      <img src={item.image} alt={item.name || 'Jewellery'} loading="lazy" />
+                      <SmartImage src={item.image} alt={item.name || 'Jewellery'} width={180} height={180} sizes="(max-width: 767px) 110px, 180px" quality={72} />
                     </div>
                     <span className="jewellery-label">{item.name}</span>
                   </Link>
@@ -91,7 +92,7 @@ export function JewelleryGallery({ data }) {
                 {row1Items.map((item, idx) => (
                   <Link key={`r1-dup-${idx}`} href={item.link || '/shop'} className="jewellery-item jewellery-item--dup" role="listitem" aria-hidden="true" tabIndex={-1}>
                     <div className="jewellery-circle">
-                      <img src={item.image} alt={item.name || 'Jewellery'} loading="lazy" />
+                      <SmartImage src={item.image} alt={item.name || 'Jewellery'} width={180} height={180} sizes="(max-width: 767px) 110px, 180px" quality={72} />
                     </div>
                     <span className="jewellery-label">{item.name}</span>
                   </Link>
@@ -105,7 +106,7 @@ export function JewelleryGallery({ data }) {
                 {row2Items.map((item, idx) => (
                   <Link key={`r2-${idx}`} href={item.link || '/shop'} className="jewellery-item" role="listitem">
                     <div className="jewellery-circle">
-                      <img src={item.image} alt={item.name || 'Jewellery'} loading="lazy" />
+                      <SmartImage src={item.image} alt={item.name || 'Jewellery'} width={180} height={180} sizes="(max-width: 767px) 110px, 180px" quality={72} />
                     </div>
                     <span className="jewellery-label">{item.name}</span>
                   </Link>
@@ -113,7 +114,7 @@ export function JewelleryGallery({ data }) {
                 {row2Items.map((item, idx) => (
                   <Link key={`r2-dup-${idx}`} href={item.link || '/shop'} className="jewellery-item jewellery-item--dup" role="listitem" aria-hidden="true" tabIndex={-1}>
                     <div className="jewellery-circle">
-                      <img src={item.image} alt={item.name || 'Jewellery'} loading="lazy" />
+                      <SmartImage src={item.image} alt={item.name || 'Jewellery'} width={180} height={180} sizes="(max-width: 767px) 110px, 180px" quality={72} />
                     </div>
                     <span className="jewellery-label">{item.name}</span>
                   </Link>

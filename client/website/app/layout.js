@@ -1,5 +1,5 @@
 import dynamic from 'next/dynamic';
-import { Fraunces, Outfit, Plus_Jakarta_Sans, Playfair_Display, Inter } from 'next/font/google';
+import { Fraunces, Outfit } from 'next/font/google';
 import '../styles/tokens.css';
 import '../styles/global.css';
 import '../styles/components.css';
@@ -31,42 +31,19 @@ const GrandLaunchOverlay = dynamic(
 
 const fraunces = Fraunces({
   subsets: ['latin'],
-  weight: ['500', '600', '700', '800'],
-  style: ['normal', 'italic'],
+  weight: ['600', '700'],
   display: 'swap',
   variable: '--font-fraunces'
 });
 
 const outfit = Outfit({
   subsets: ['latin'],
-  weight: ['400', '500', '600', '700', '800'],
+  weight: ['400', '500', '600', '700'],
   display: 'swap',
   variable: '--font-outfit'
 });
 
-const plusJakartaSans = Plus_Jakarta_Sans({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700', '800'],
-  display: 'swap',
-  variable: '--font-jakarta'
-});
-
-const playfairDisplay = Playfair_Display({
-  subsets: ['latin'],
-  weight: ['400', '600', '700'],
-  style: ['normal', 'italic'],
-  display: 'swap',
-  variable: '--font-playfair'
-});
-
-const inter = Inter({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  display: 'swap',
-  variable: '--font-inter'
-});
-
-const fontClasses = `${fraunces.variable} ${outfit.variable} ${plusJakartaSans.variable} ${playfairDisplay.variable} ${inter.variable}`;
+const fontClasses = `${fraunces.variable} ${outfit.variable}`;
 
 export const metadata = {
   title: 'NP Grand Shopping — Everyday, Elevated | Premium Bags, Jewellery & Essentials',

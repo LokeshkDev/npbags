@@ -15,13 +15,13 @@
 :root {
   /* Font Families */
   --font-cooper: 'Cooper BT', var(--font-fraunces, 'Fraunces'), 'Cooper Black', serif;
-  --font-audit: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-jakarta, 'Plus Jakarta Sans'), var(--font-inter, 'Inter'), sans-serif;
+  --font-audit: 'Audit Sans', var(--font-outfit, 'Outfit'), sans-serif;
   --font-serif: var(--font-cooper);
   --font-sans: var(--font-audit);
-  --font-playfair-stack: 'Cooper BT', var(--font-fraunces, 'Fraunces'), var(--font-playfair, 'Playfair Display'), Georgia, serif;
-  --font-jakarta-stack: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-jakarta, 'Plus Jakarta Sans'), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-inter-stack: 'Audit Sans', var(--font-outfit, 'Outfit'), var(--font-inter, 'Inter'), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-dm-sans: var(--font-inter, 'Inter'), sans-serif;
+  --font-playfair-stack: 'Cooper BT', var(--font-fraunces, 'Fraunces'), Georgia, serif;
+  --font-jakarta-stack: 'Audit Sans', var(--font-outfit, 'Outfit'), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-inter-stack: 'Audit Sans', var(--font-outfit, 'Outfit'), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-dm-sans: var(--font-outfit, 'Outfit'), sans-serif;
   --font-anybody: 'Anybody', sans-serif;
 
   /* NP Grand Brand Palette */

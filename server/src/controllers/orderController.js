@@ -229,9 +229,20 @@ async function buildOrderDraft({
     });
   }
 
-  // 2. Fetch delivery settings for shipping fee
+  // 2. Fetch delivery settings for shipping fee & COD availability
   const deliveryRows = await query(`SELECT * FROM delivery_settings WHERE id = 1`);
-  const delivery = deliveryRows[0] || { free_delivery_threshold: 499.00, standard_shipping_fee: 49.00 };
+  const delivery = deliveryRows[0] || { free_delivery_threshold: 499.00, standard_shipping_fee: 49.00, cod_enabled: 1 };
+
+  const codDisabled =
+    delivery.cod_enabled === false ||
+    delivery.cod_enabled === 0 ||
+    delivery.cod_enabled === '0' ||
+    String(delivery.cod_enabled || '').trim().toLowerCase() === 'false';
+  if (codDisabled && String(payment_method || '').trim().toLowerCase() === 'cod') {
+    const error = new Error('Cash on Delivery (COD) is currently disabled. Please choose online payment.');
+    error.statusCode = 400;
+    throw error;
+  }
 
   const shipping_fee = subtotal >= parseFloat(delivery.free_delivery_threshold) ? 0.00 : parseFloat(delivery.standard_shipping_fee);
 

@@ -27,6 +27,7 @@ const {
   getLaunchScreenStatus,
   completeLaunchScreen
 } = require('./src/controllers/settingsController');
+const cmsController = require('./src/controllers/cmsController');
 const brandController = require('./src/controllers/brandController');
 const { publicCacheMiddleware, invalidatePublicCache } = require('./src/utils/publicCache');
 
@@ -190,6 +191,7 @@ app.use('/api/products', publicCacheMiddleware(45, 300), productRoutes);
 app.use('/api/categories', publicCacheMiddleware(120, 600), categoryRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/wishlist', wishlistRoutes);
+app.get('/api/cms/delivery-settings', noStorePrivate, cmsController.getDeliverySettings);
 app.use('/api/cms', publicCacheMiddleware(120, 600), cmsRoutes);
 app.use('/api/banners', publicCacheMiddleware(120, 600), bannerRoutes);
 app.use('/api/blogs', publicCacheMiddleware(120, 600), blogRoutes);

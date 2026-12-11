@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
+import { SmartImage } from '../common/SmartImage';
 
 const DEFAULT_HERO_IMAGE = '/assets/banners/hero-banner.svg';
 
@@ -144,13 +145,15 @@ export function HeroBanner({ data }) {
     return (
       <section className="hero-banner" aria-label="Hero Banner">
         <Link href={single.link} className="hero-banner__link">
-          <img
+          <SmartImage
             src={single.image}
             alt={single.title}
+            width={1440}
+            height={420}
+            sizes="100vw"
+            quality={78}
+            priority
             className="hero-banner__img"
-            loading="eager"
-            fetchPriority="high"
-            decoding="async"
           />
         </Link>
       </section>
@@ -187,13 +190,15 @@ export function HeroBanner({ data }) {
               aria-hidden={!isActive}
             >
               <Link href={slide.link} className="hero-banner__link">
-                <img
+                <SmartImage
                   src={slide.image}
                   alt={slide.title}
+                  width={1440}
+                  height={420}
+                  sizes="100vw"
+                  quality={76}
+                  priority={idx === 0}
                   className="hero-banner__img"
-                  loading={idx === 0 ? 'eager' : 'lazy'}
-                  fetchPriority={idx === 0 ? 'high' : undefined}
-                  decoding="async"
                 />
               </Link>
             </div>

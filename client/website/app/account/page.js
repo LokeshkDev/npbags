@@ -1309,7 +1309,10 @@ function AccountContent() {
                 required
                 placeholder="customer@npgrand.com"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (authError) setAuthError('');
+                }}
                 style={{ width: '100%', padding: '12px 14px', borderRadius: '8px', border: '1px solid #dcd7ce', fontSize: '14px', boxSizing: 'border-box' }}
               />
             </div>
@@ -1338,17 +1341,114 @@ function AccountContent() {
                   required
                   placeholder="+91 98765 43210"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  style={{ width: '100%', padding: '12px 14px', borderRadius: '8px', border: '1px solid #dcd7ce', fontSize: '14px', boxSizing: 'border-box' }}
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                  aria-invalid={/phone|number/i.test(authError) ? 'true' : undefined}
+                  style={{
+                    width: '100%',
+                    padding: '12px 14px',
+                    borderRadius: '8px',
+                    border: /phone|number/i.test(authError) ? '1.5px solid #c8102e' : '1px solid #dcd7ce',
+                    boxShadow: /phone|number/i.test(authError) ? '0 0 0 3px rgba(200, 16, 46, 0.1)' : 'none',
+                    fontSize: '14px',
+                    boxSizing: 'border-box',
+                    transition: 'border-color 0.2s ease, box-shadow 0.2s ease'
+                  }}
                 />
               </div>
             )}
 
-            {authError && (
-              <div style={{ color: 'var(--brand-red)', fontSize: '13px', background: 'rgba(200, 16, 46, 0.08)', padding: '10px 14px', borderRadius: '8px', border: '1px solid rgba(200, 16, 46, 0.2)' }}>
-                {authError}
-              </div>
-            )}
+            {authError && (() => {
+              const isPhoneDuplicate = /phone|number/i.test(authError) && /already|exists/i.test(authError);
+              const isEmailDuplicate = /email/i.test(authError) && /already|exists/i.test(authError);
+              const isDuplicate = isPhoneDuplicate || isEmailDuplicate;
+              const alertTitle = isPhoneDuplicate
+                ? 'Phone Number Already Exists'
+                : isEmailDuplicate
+                  ? 'Email Address Already Registered'
+                  : 'Authentication Notice';
+
+              return (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  style={{
+                    background: 'linear-gradient(135deg, #fff5f6 0%, #fbf7f2 100%)',
+                    border: '1px solid rgba(200, 16, 46, 0.25)',
+                    borderLeft: '4px solid #c8102e',
+                    borderRadius: '10px',
+                    padding: '12px 14px',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '12px',
+                    boxShadow: '0 4px 14px rgba(200, 16, 46, 0.08)'
+                  }}
+                >
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      width: '24px',
+                      height: '24px',
+                      borderRadius: '50%',
+                      background: '#c8102e',
+                      color: '#ffffff',
+                      fontSize: '13px',
+                      fontWeight: 800,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                      marginTop: '1px'
+                    }}
+                  >
+                    !
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: '13.5px',
+                        fontWeight: 800,
+                        color: '#9e0b22',
+                        marginBottom: '3px',
+                        letterSpacing: '-0.01em'
+                      }}
+                    >
+                      {alertTitle}
+                    </div>
+                    <div style={{ fontSize: '12.5px', color: '#4b5563', lineHeight: 1.45 }}>
+                      {authError}
+                    </div>
+                    {isDuplicate && mode === 'register' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('login');
+                          setAuthError('');
+                        }}
+                        style={{
+                          marginTop: '9px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '5px 12px',
+                          borderRadius: '999px',
+                          border: '1px solid #065935',
+                          background: '#065935',
+                          color: '#ffffff',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Sign In Instead &rarr;
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             <button
               type="submit"

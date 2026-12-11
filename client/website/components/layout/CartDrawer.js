@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Icon } from '../common/Icons';
 import { useCart } from '../../lib/cart-context';
+import { SmartImage } from '../common/SmartImage';
 import { useAuth } from '../../lib/auth-context';
 
 export function CartDrawer() {
@@ -78,10 +79,13 @@ export function CartDrawer() {
           ) : (
             cart.map((item, i) => (
               <div className="cart-line" key={`${item.id}-${item.variant_id || item.model_name || ''}-${item.size}-${item.color}-${i}`}>
-                <img
+                <SmartImage
                   src={item.image || '/assets/brand-logo.png'}
                   alt={item.name}
-                  onError={(e) => { e.currentTarget.src = '/assets/brand-logo.png'; }}
+                  width={68}
+                  height={82}
+                  sizes="80px"
+                  quality={72}
                   style={{ width: '68px', height: '82px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #ebe6df', background: '#f8f8f8', flexShrink: 0 }}
                 />
                 <div>

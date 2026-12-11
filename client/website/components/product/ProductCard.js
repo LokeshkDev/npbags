@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, memo } from 'react';
 import Link from 'next/link';
+import { SmartImage } from '../common/SmartImage';
 import { useCart } from '../../lib/cart-context';
 import { useWishlist } from '../../lib/wishlist-context';
 import { useQuickView } from '../../lib/quickview-context';
@@ -13,7 +14,7 @@ import {
   getVariantPricing
 } from '../../lib/variant-utils';
 
-export function ProductCard({
+export const ProductCard = memo(function ProductCard({
   product,
   index = 0,
   showRating = true,
@@ -117,16 +118,14 @@ export function ProductCard({
       >
         <Link href={detailHref} className="product-card__img-link" aria-label={`View details for ${product.name}`}>
           {mainImg ? (
-            <img
+            <SmartImage
               src={mainImg}
               alt={product.name}
-              loading="lazy"
-              decoding="async"
+              width={360}
+              height={360}
+              sizes="(max-width: 767px) 46vw, 24vw"
+              quality={74}
               style={fullImage || isShop ? { objectFit: 'contain', width: '100%', height: '100%' } : undefined}
-              onError={(e) => {
-                e.currentTarget.onerror = null;
-                e.currentTarget.src = '/assets/brand-logo.png';
-              }}
             />
           ) : (
             <div style={{ width: '100%', height: '100%', background: '#f5f5f5' }} />
@@ -159,13 +158,13 @@ export function ProductCard({
                   }}
                   title={vLabel}
                 >
-                  <img
+                  <SmartImage
                     src={vImg}
                     alt={vLabel}
-                    onError={(e) => {
-                      e.currentTarget.onerror = null;
-                      e.currentTarget.src = '/assets/brand-logo.png';
-                    }}
+                    width={24}
+                    height={24}
+                    sizes="24px"
+                    quality={68}
                   />
                   <span>{vLabel}</span>
                 </button>
@@ -225,4 +224,4 @@ export function ProductCard({
       </div>
     </article>
   );
-}
+});

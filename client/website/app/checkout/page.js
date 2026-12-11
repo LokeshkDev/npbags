@@ -12,7 +12,8 @@ import {
   cancelRazorpayPayment,
   validateCoupon,
   getUserAddresses,
-  saveUserAddress
+  saveUserAddress,
+  getDeliverySettings
 } from '../../lib/api';
 
 const RAZORPAY_SCRIPT_URL = 'https://checkout.razorpay.com/v1/checkout.js';
@@ -58,9 +59,45 @@ export default function CheckoutPage() {
     city: '',
     state: '',
     postal_code: '',
-    payment_method: 'cod',
+    payment_method: 'card',
     notes: ''
   });
+  const [codEnabled, setCodEnabled] = useState(null);
+  const [deliveryRules, setDeliveryRules] = useState({
+    free_delivery_threshold: freeShippingThreshold || 499,
+    standard_shipping_fee: 49
+  });
+
+  // Fetch live delivery rules & COD availability from Admin settings
+  React.useEffect(() => {
+    let active = true;
+    getDeliverySettings({ cache: 'no-store' })
+      .then((data) => {
+        if (!active || !data) return;
+        const rawCod = data.cod_enabled !== undefined ? data.cod_enabled : data.cod_available;
+        const isCodOn = !(
+          rawCod === false ||
+          rawCod === 0 ||
+          rawCod === '0' ||
+          String(rawCod || '').trim().toLowerCase() === 'false'
+        );
+        setCodEnabled(isCodOn);
+        setDeliveryRules({
+          free_delivery_threshold: Number(data.free_delivery_threshold ?? freeShippingThreshold ?? 499),
+          standard_shipping_fee: Number(data.standard_shipping_fee ?? 49)
+        });
+        setFormData((prev) => ({
+          ...prev,
+          payment_method: isCodOn ? prev.payment_method : 'card'
+        }));
+      })
+      .catch(() => {
+        if (!active) return;
+        setCodEnabled(false);
+        setFormData((prev) => ({ ...prev, payment_method: 'card' }));
+      });
+    return () => { active = false; };
+  }, [freeShippingThreshold]);
 
   React.useEffect(() => {
     if (!authLoading && !user) {
@@ -248,7 +285,9 @@ export default function CheckoutPage() {
     );
   }
 
-  const shippingFee = subtotal >= freeShippingThreshold ? 0.00 : 49.00;
+  const effectiveFreeThreshold = deliveryRules.free_delivery_threshold ?? freeShippingThreshold ?? 499;
+  const effectiveStandardFee = deliveryRules.standard_shipping_fee ?? 49;
+  const shippingFee = subtotal >= effectiveFreeThreshold ? 0.00 : effectiveStandardFee;
   const totalAmount = Math.max(0, subtotal - couponDiscount + shippingFee);
 
   const handleApplyCoupon = async (e) => {
@@ -276,6 +315,12 @@ export default function CheckoutPage() {
 
     if (!formData.name || !formData.email || !formData.phone || !formData.address_line1 || !formData.city || !formData.postal_code) {
       setOrderError('Please fill in all required shipping address fields.');
+      return;
+    }
+
+    if (formData.payment_method === 'cod' && codEnabled !== true) {
+      setOrderError('Cash on Delivery is currently disabled. Please complete your order via online payment.');
+      setFormData(prev => ({ ...prev, payment_method: 'card' }));
       return;
     }
 
@@ -685,26 +730,34 @@ export default function CheckoutPage() {
             </h2>
 
             <div style={{ display: 'grid', gap: '10px' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px', border: '1px solid var(--line)', borderRadius: '8px', cursor: 'pointer' }}>
-                <input
-                  type="radio"
-                  name="payment_method"
-                  value="cod"
-                  checked={formData.payment_method === 'cod'}
-                  onChange={() => setFormData({ ...formData, payment_method: 'cod' })}
-                />
-                <div>
-                  <strong>Cash on Delivery (COD)</strong>
-                  <div style={{ fontSize: '12px', color: 'var(--muted)' }}>Pay comfortably when your package arrives at your door.</div>
+              {codEnabled === null && (
+                <div style={{ fontSize: '12.5px', color: 'var(--muted)', padding: '8px 12px', background: '#f8fafc', borderRadius: '8px', border: '1px solid var(--line)' }}>
+                  Checking Cash on Delivery availability...
                 </div>
-              </label>
+              )}
+
+              {codEnabled === true && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px', border: '1px solid var(--line)', borderRadius: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="radio"
+                    name="payment_method"
+                    value="cod"
+                    checked={formData.payment_method === 'cod'}
+                    onChange={() => setFormData({ ...formData, payment_method: 'cod' })}
+                  />
+                  <div>
+                    <strong>Cash on Delivery (COD)</strong>
+                    <div style={{ fontSize: '12px', color: 'var(--muted)' }}>Pay comfortably when your package arrives at your door.</div>
+                  </div>
+                </label>
+              )}
 
               <label style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px', border: '1px solid var(--line)', borderRadius: '8px', cursor: 'pointer' }}>
                 <input
                   type="radio"
                   name="payment_method"
                   value="card"
-                  checked={formData.payment_method === 'card'}
+                  checked={formData.payment_method === 'card' || codEnabled !== true}
                   onChange={() => setFormData({ ...formData, payment_method: 'card' })}
                 />
                 <div>

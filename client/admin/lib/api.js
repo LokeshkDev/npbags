@@ -370,7 +370,7 @@ export async function uploadCMSMedia(formData) {
 
 // Delivery Settings (NEW)
 export async function getAdminDeliverySettings() {
-  return adminFetch('/admin/cms/delivery-settings');
+  return adminFetch('/admin/cms/delivery-settings', { bypassCache: true });
 }
 
 export async function updateAdminDeliverySettings(data) {

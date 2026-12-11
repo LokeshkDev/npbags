@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import '../../styles/categories.css';
 import '../../styles/shop.css';
 import { ProductCard } from '../product/ProductCard';
+import { SmartImage } from '../common/SmartImage';
 import { StorePagination, DEFAULT_STORE_PAGE_SIZE, slicePaginatedItems } from '../common/StorePagination';
 import { expandProductsByModel } from '../../lib/variant-utils';
 
@@ -292,19 +293,25 @@ export function DepartmentHubContent({
         >
           {activeBannerLink ? (
             <Link href={activeBannerLink} style={{ display: 'block', width: '100%', height: '100%', cursor: 'pointer' }} title="Click to explore banner collection">
-              <img
+              <SmartImage
                 src={activeBannerImage}
                 alt={selectedCategorySlug && activeCategory ? `${activeCategory.name} — ${title}` : title}
+                width={1440}
+                height={260}
+                sizes="100vw"
+                priority
                 className="department-pure-banner__img"
-                loading="eager"
               />
             </Link>
           ) : (
-            <img
+            <SmartImage
               src={activeBannerImage}
               alt={selectedCategorySlug && activeCategory ? `${activeCategory.name} — ${title}` : title}
+              width={1440}
+              height={260}
+              sizes="100vw"
+              priority
               className="department-pure-banner__img"
-              loading="eager"
             />
           )}
         </section>
@@ -577,11 +584,12 @@ export function DepartmentHubContent({
                           onKeyDown={(e) => { if (e.key === 'Enter') handleSelectCategory(cat.slug); }}
                           title={`Explore ${cat.name}`}
                         >
-                          <img
+                          <SmartImage
                             src={coverImg}
                             alt={cat.name}
+                            fill
+                            sizes="(max-width: 767px) 92vw, 32vw"
                             className="ajio-promo-card__bg"
-                            loading="lazy"
                           />
                           <div className="ajio-promo-card__gradient" />
 

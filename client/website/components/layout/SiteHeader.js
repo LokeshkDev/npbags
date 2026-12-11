@@ -4,7 +4,19 @@ import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCart } from '../../lib/cart-context';
-import { useWishlist } from '../../lib/wishlist-context';
+import { SmartImage } from '../common/SmartImage';
+
+function CartCountBadge({ count }) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+  return (
+    <span className="cart-count-badge" suppressHydrationWarning>
+      {mounted ? (count || 0) : 0}
+    </span>
+  );
+}
 
 const defaultNavItems = [
   {
@@ -252,16 +264,10 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
   const pathname = usePathname();
   const router = useRouter();
   const { count: cartCount, openCart } = useCart();
-  const { wishlistCount } = useWishlist();
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [expandedMobileItem, setExpandedMobileItem] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   // Close drawers on route change
   useEffect(() => {
@@ -318,7 +324,7 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
             {/* Center: Brand Logo Lockup */}
             <div className="brand-wrap">
               <Link href="/" className="brand-link" aria-label="NP Grand Shopping Home">
-                <img src={brandLogoUrl} alt="NP GRAND SHOPPING" className="brand-logo-img" />
+                <SmartImage src={brandLogoUrl} alt="NP GRAND SHOPPING" width={120} height={48} sizes="120px" priority className="brand-logo-img" />
                 <span className="brand-title-wrap">
                   <span className="brand-title-grand">GRAND</span>
                   <span className="brand-title-shopping">SHOPPING</span>
@@ -351,7 +357,7 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
                     <circle cx="20" cy="21" r="1" />
                     <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
                   </svg>
-                  <span className="cart-count-badge" suppressHydrationWarning>{mounted ? (cartCount || 0) : 0}</span>
+                  <CartCountBadge count={cartCount} />
                 </div>
                 <span className="header-util-label">Cart</span>
               </button>
@@ -456,7 +462,7 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
       <div className={`mobile-side-drawer ${mobileDrawerOpen ? 'is-open' : ''}`} aria-hidden={!mobileDrawerOpen}>
         <div className="mobile-drawer-header">
           <Link href="/" className="mobile-drawer-brand" onClick={() => setMobileDrawerOpen(false)}>
-            <img src={brandLogoUrl} alt="NP GRAND SHOPPING" className="brand-logo-img" style={{ height: '38px' }} />
+            <SmartImage src={brandLogoUrl} alt="NP GRAND SHOPPING" width={100} height={38} sizes="100px" className="brand-logo-img" style={{ height: '38px' }} />
             <span className="brand-title-wrap">
               <span className="brand-title-grand">GRAND</span>
               <span className="brand-title-shopping">SHOPPING</span>

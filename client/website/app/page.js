@@ -1,4 +1,4 @@
-import { getCMSSections, getProducts, getCategories } from '../lib/api';
+import { getCMSSections, getProducts } from '../lib/api';
 import { HeroBanner } from '../components/home/HeroBanner';
 import { CategoryShortcuts } from '../components/home/CategoryShortcuts';
 import { AudienceCards } from '../components/home/AudienceCards';
@@ -12,17 +12,16 @@ import { NewsletterSection } from '../components/home/NewsletterSection';
 export const revalidate = 60;
 
 export default async function HomePage() {
-  const [sections, bestSellingData, allProductsData, categoriesData] = await Promise.all([
+  const [sections, bestSellingData] = await Promise.all([
     getCMSSections(),
-    getProducts({ is_best_selling: '1', view: 'summary' }),
-    getProducts({ limit: 12, view: 'summary' }),
-    getCategories()
+    getProducts({ is_best_selling: '1', limit: 12, view: 'summary' })
   ]);
 
-  const bestSellers = (Array.isArray(bestSellingData?.products) && bestSellingData.products.length > 0)
-    ? bestSellingData.products
-    : (allProductsData?.products || []);
-  const categories = categoriesData || [];
+  let bestSellers = Array.isArray(bestSellingData?.products) ? bestSellingData.products : [];
+  if (bestSellers.length === 0) {
+    const fallbackData = await getProducts({ limit: 12, view: 'summary' });
+    bestSellers = Array.isArray(fallbackData?.products) ? fallbackData.products : [];
+  }
 
   // Default fallback order if _order is not defined in DB (Desktop: Hero Banner first, Category Strip second)
   const defaultBodyOrder = [
@@ -53,7 +52,7 @@ export default async function HomePage() {
       case 'hero_carousel':
         return <HeroBanner key="hero_carousel" data={sections?.hero_carousel} />;
       case 'category_strip':
-        return <CategoryShortcuts key="category_strip" data={sections?.category_strip} categories={categories} />;
+        return <CategoryShortcuts key="category_strip" data={sections?.category_strip} />;
       case 'audience_cards':
         return <AudienceCards key="audience_cards" data={sections?.audience_cards} />;
       case 'jewellery_gallery':

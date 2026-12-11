@@ -279,10 +279,12 @@ export function GrandLaunchOverlay() {
     }
 
     let forcedReplay = false;
+    let cachedActive = false;
     try {
       const params = new URLSearchParams(window.location.search);
       forcedReplay = params.get('launch') === '1' || params.get('relaunch') === '1';
       forcedReplayRef.current = forcedReplay;
+      cachedActive = window.localStorage.getItem(LAUNCH_ACTIVE_HINT_KEY) === '1';
     } catch (_) {}
 
     if (forcedReplay) {
@@ -293,55 +295,77 @@ export function GrandLaunchOverlay() {
       };
     }
 
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+    let controller = null;
+    let timer = null;
+    let idleTimer = null;
 
-    fetch(`${API_BASE}/settings/launch-screen`, {
-      method: 'GET',
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {})
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((payload) => {
-        if (cancelled) return;
-        const data = payload?.data || payload || {};
-        const enabled = Boolean(data.enabled);
-        const version = String(data.version || '1');
-        launchVersionRef.current = version;
+    const checkLaunchStatus = () => {
+      if (cancelled) return;
+      controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
 
-        let seenVersion = '';
-        try {
-          seenVersion = window.localStorage.getItem(LAUNCH_SEEN_VERSION_KEY) || '';
-        } catch (_) {}
+      fetch(`${API_BASE}/settings/launch-screen`, {
+        method: 'GET',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {})
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((payload) => {
+          if (cancelled) return;
+          const data = payload?.data || payload || {};
+          const enabled = Boolean(data.enabled);
+          const version = String(data.version || '1');
+          launchVersionRef.current = version;
 
-        if (enabled && seenVersion !== version) {
+          let seenVersion = '';
           try {
-            window.localStorage.setItem(LAUNCH_ACTIVE_HINT_KEY, '1');
+            seenVersion = window.localStorage.getItem(LAUNCH_SEEN_VERSION_KEY) || '';
           } catch (_) {}
-          clearPending();
-          setStage('ready');
-        } else {
+
+          if (enabled && seenVersion !== version) {
+            try {
+              window.localStorage.setItem(LAUNCH_ACTIVE_HINT_KEY, '1');
+            } catch (_) {}
+            clearPending();
+            setStage('ready');
+          } else {
+            try {
+              window.localStorage.removeItem(LAUNCH_ACTIVE_HINT_KEY);
+            } catch (_) {}
+            clearPending();
+            setStage('hidden');
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
           try {
             window.localStorage.removeItem(LAUNCH_ACTIVE_HINT_KEY);
           } catch (_) {}
           clearPending();
           setStage('hidden');
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        try {
-          window.localStorage.removeItem(LAUNCH_ACTIVE_HINT_KEY);
-        } catch (_) {}
-        clearPending();
-        setStage('hidden');
-      })
-      .finally(() => {
+        })
+        .finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+    };
+
+    if (cachedActive) {
+      checkLaunchStatus();
+    } else if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const idleId = window.requestIdleCallback(checkLaunchStatus, { timeout: 1200 });
+      return () => {
+        cancelled = true;
+        window.cancelIdleCallback(idleId);
         if (timer) clearTimeout(timer);
-      });
+        if (controller) controller.abort();
+      };
+    } else {
+      idleTimer = setTimeout(checkLaunchStatus, 600);
+    }
 
     return () => {
       cancelled = true;
+      if (idleTimer) clearTimeout(idleTimer);
       if (timer) clearTimeout(timer);
       if (controller) controller.abort();
     };

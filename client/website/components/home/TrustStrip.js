@@ -1,4 +1,5 @@
 import React from 'react';
+import { SmartImage } from '../common/SmartImage';
 
 const defaultTrustItems = [
   {
@@ -37,7 +38,15 @@ export function TrustStrip({ data }) {
           {trustItems.map((item, idx) => (
             <div key={idx} className="trust-item">
               <div className="trust-icon-bubble" aria-hidden="true">
-                <img src={item.image} alt={item.title} className="trust-icon-img" />
+                <SmartImage
+                  src={item.image}
+                  alt={item.title}
+                  width={44}
+                  height={44}
+                  sizes="48px"
+                  quality={75}
+                  className="trust-icon-img"
+                />
               </div>
               <div>
                 <strong className="trust-title">{item.title}</strong>

@@ -161,6 +161,19 @@ p { margin: 0; color: var(--muted); }
   .btn { padding: 13px 19px; min-height: 44px; font-size: 12px; }
 }
 
+/* Below-the-fold layout/paint skip for fast mobile FCP, LCP & low main-thread work */
+.audience-section,
+.jewellery-section,
+.price-section,
+.bestsellers-section,
+.trust-strip,
+.campaign-section,
+.newsletter-section,
+.site-footer {
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 420px;
+}
+
 /* Pre-hydration veil for first-time launch visitors (never applied once launched) */
 html.np-launch-pending body {
   background: #022416;

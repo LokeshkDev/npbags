@@ -1,5 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
+import { SmartImage } from '../common/SmartImage';
 
 const defaultBanners = [
   {
@@ -40,11 +41,13 @@ export function CampaignBanners({ data }) {
 
           return (
             <article key={banner.id || idx} className={`campaign-card ${cardThemeClass}`}>
-              <img
+              <SmartImage
                 src={banner.image || (isGreen ? '/assets/banners/banner-new-arrivals.png' : '/assets/banners/banner-special-offers.png')}
                 alt={banner.title}
+                fill
+                sizes="(max-width: 767px) 94vw, 48vw"
+                quality={74}
                 className="campaign-card__bg-img"
-                loading="lazy"
               />
               <div className="campaign-card__content">
                 <h3 className="campaign-card__title" style={{ whiteSpace: 'pre-line' }}>

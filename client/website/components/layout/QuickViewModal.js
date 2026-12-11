@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Icon } from '../common/Icons';
+import { SmartImage } from '../common/SmartImage';
 import { useQuickView } from '../../lib/quickview-context';
 import { useCart } from '../../lib/cart-context';
 import { useWishlist } from '../../lib/wishlist-context';
@@ -217,7 +218,15 @@ export function QuickViewModal() {
           <div className="qv-grid">
             <div className="qv-gallery">
               <div className="qv-image-main">
-                <img id="qv-main-img" src={activeImage} alt={product.name} />
+                <SmartImage
+                  src={activeImage}
+                  alt={product.name}
+                  width={460}
+                  height={460}
+                  sizes="(max-width: 767px) 92vw, 440px"
+                  quality={78}
+                  priority
+                />
               </div>
               {gallery.length > 1 && (
                 <div className="qv-thumbs">
@@ -229,7 +238,7 @@ export function QuickViewModal() {
                       onClick={() => handleThumbnailClick(imgUrl)}
                       aria-label={`View photo ${i + 1}`}
                     >
-                      <img src={imgUrl} alt={`${product.name} preview ${i + 1}`} />
+                      <SmartImage src={imgUrl} alt={`${product.name} preview ${i + 1}`} width={54} height={54} sizes="60px" quality={68} />
                     </button>
                   ))}
                 </div>
@@ -283,13 +292,13 @@ export function QuickViewModal() {
                           onClick={() => handleVariantSelect(v)}
                           title={`${vLabel}${vSub ? ` (${vSub})` : ''}`}
                         >
-                          <img
+                          <SmartImage
                             src={vImg}
                             alt={vLabel}
-                            onError={(e) => {
-                              e.currentTarget.onerror = null;
-                              e.currentTarget.src = '/assets/brand-logo.png';
-                            }}
+                            width={84}
+                            height={84}
+                            sizes="90px"
+                            quality={68}
                           />
                           <span className="qv-model-card__name">{vLabel}</span>
                         </button>

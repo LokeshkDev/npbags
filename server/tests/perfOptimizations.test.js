@@ -127,3 +127,144 @@ test('launch screen controllers enable with bumped version, complete once, and r
     db.query = origQuery;
   }
 });
+
+test('delivery settings controller respects cod_enabled=0/false and legacy cod_available=0', async () => {
+  const dbPath = require.resolve('../src/config/db');
+  const origCacheEntry = require.cache[dbPath];
+  const deliveryRow = {
+    id: 1,
+    free_delivery_threshold: 499,
+    standard_shipping_fee: 49,
+    express_shipping_fee: 99,
+    estimated_delivery_days: '2-4 business days',
+    cod_enabled: 1,
+    return_window_days: 30
+  };
+
+  const mockQuery = async (sql, params = []) => {
+    if (/INSERT INTO delivery_settings/i.test(sql)) {
+      deliveryRow.free_delivery_threshold = params[0];
+      deliveryRow.standard_shipping_fee = params[1];
+      deliveryRow.express_shipping_fee = params[2];
+      deliveryRow.estimated_delivery_days = params[3];
+      deliveryRow.cod_enabled = params[4];
+      deliveryRow.return_window_days = params[5];
+      return { affectedRows: 1 };
+    }
+    if (/SELECT \* FROM delivery_settings/i.test(sql)) {
+      return [{ ...deliveryRow }];
+    }
+    if (/SELECT id, name, price, sale_price FROM products/i.test(sql)) {
+      return [{ id: 1, name: 'Test Bag', price: 200, sale_price: 0 }];
+    }
+    if (/SELECT id, color_name.*FROM product_variants/i.test(sql)) return [];
+    if (/SELECT image_url FROM product_images/i.test(sql)) return [];
+    throw new Error(`Unexpected SQL in delivery test: ${sql}`);
+  };
+
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { query: mockQuery } };
+  const cmsCtrlPath = require.resolve('../src/controllers/cmsController');
+  const orderCtrlPath = require.resolve('../src/controllers/orderController');
+  delete require.cache[cmsCtrlPath];
+  delete require.cache[orderCtrlPath];
+
+  try {
+    const cmsController = require('../src/controllers/cmsController');
+    const orderController = require('../src/controllers/orderController');
+    const run = (handler, body = {}) =>
+      new Promise((resolve, reject) => {
+        const res = {
+          statusCode: 200,
+          status(code) { this.statusCode = code; return this; },
+          json(payload) { resolve({ statusCode: this.statusCode, payload }); }
+        };
+        handler({ body }, res, reject);
+      });
+
+    await run(cmsController.updateDeliverySettings, { cod_enabled: 0 });
+    const afterDisable = await run(cmsController.getDeliverySettings);
+    assert.equal(afterDisable.payload.data.cod_enabled, false);
+    assert.equal(afterDisable.payload.data.cod_available, false);
+
+    // Order placement with payment_method='cod' must fail with 400 when COD is disabled
+    let codRejected = null;
+    await orderController.createOrder(
+      {
+        body: {
+          customer_name: 'Test',
+          customer_email: 'test@example.com',
+          customer_phone: '9876543210',
+          shipping_address: { line1: 'Street 1', city: 'Chennai', state: 'TN', postal_code: '600001' },
+          items: [{ id: 1, qty: 1 }],
+          payment_method: 'cod'
+        }
+      },
+      { status() { return this; }, json() {} },
+      (err) => { codRejected = err; }
+    );
+    assert.equal(codRejected?.statusCode, 400);
+    assert.match(String(codRejected?.message || ''), /Cash on Delivery/i);
+
+    // Legacy cod_available=1 re-enables cleanly
+    await run(cmsController.updateDeliverySettings, { cod_available: 1 });
+    const afterEnable = await run(cmsController.getDeliverySettings);
+    assert.equal(afterEnable.payload.data.cod_enabled, true);
+  } finally {
+    delete require.cache[cmsCtrlPath];
+    delete require.cache[orderCtrlPath];
+    if (origCacheEntry) require.cache[dbPath] = origCacheEntry;
+    else delete require.cache[dbPath];
+  }
+});
+
+test('authController.register rejects duplicate phone number including +91 formatted variations', async () => {
+  const dbPath = require.resolve('../src/config/db');
+  const origCacheEntry = require.cache[dbPath];
+
+  const mockQuery = async (sql, params = []) => {
+    if (/SELECT id FROM users WHERE LOWER\(TRIM\(email\)\)/i.test(sql)) {
+      return [];
+    }
+    if (/SELECT id FROM users WHERE phone IS NOT NULL/i.test(sql)) {
+      // Simulate formatted or 10-digit match on 9876543210
+      const hasMatch = params.some((p) => String(p).endsWith('9876543210'));
+      return hasMatch ? [{ id: 42 }] : [];
+    }
+    throw new Error(`Unexpected SQL in register test: ${sql}`);
+  };
+
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { query: mockQuery } };
+  const authCtrlPath = require.resolve('../src/controllers/authController');
+  delete require.cache[authCtrlPath];
+
+  try {
+    const authController = require('../src/controllers/authController');
+    const result = await new Promise((resolve, reject) => {
+      const res = {
+        statusCode: 200,
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { resolve({ statusCode: this.statusCode, payload }); }
+      };
+      authController.register(
+        {
+          body: {
+            name: 'New User',
+            email: 'newuser@example.com',
+            password: 'Password123',
+            phone: '+91 98765-43210'
+          }
+        },
+        res,
+        reject
+      );
+    });
+
+    assert.equal(result.statusCode, 409);
+    assert.equal(result.payload.success, false);
+    assert.match(result.payload.message, /Phone number already exists/i);
+  } finally {
+    delete require.cache[authCtrlPath];
+    if (origCacheEntry) require.cache[dbPath] = origCacheEntry;
+    else delete require.cache[dbPath];
+  }
+});

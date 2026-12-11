@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import '../../styles/categories.css';
+import { SmartImage } from '../common/SmartImage';
 import { DEMO_CATEGORIES, DEMO_PRODUCTS } from '../../lib/demo-data';
 
 export default function CategoriesClient({
@@ -94,11 +95,14 @@ export default function CategoriesClient({
 
         {/* Hero Section */}
         <section className="categories-hero" aria-label="Categories Directory">
-          <img
+          <SmartImage
             className="categories-hero__bg"
-            src="https://images.unsplash.com/photo-1548036328-c9fa89d128fa?auto=format&fit=crop&w=1800&q=85"
+            src="https://images.unsplash.com/photo-1548036328-c9fa89d128fa?auto=format&fit=crop&w=1600&q=80"
             alt="Handcrafted leather bags and everyday essentials"
-            loading="eager"
+            width={1440}
+            height={360}
+            sizes="100vw"
+            priority
           />
           <div className="categories-hero__overlay" />
           <div className="categories-hero__content">
@@ -187,11 +191,14 @@ export default function CategoriesClient({
             return (
               <article key={cat.id} className="category-card-creative">
                 <Link href={`/shop?category=${cat.slug}`} className="category-card-creative__media" aria-label={`Browse ${cat.name}`}>
-                  <img
+                  <SmartImage
                     className="category-card-creative__img"
                     src={catImage}
                     alt={cat.name}
-                    loading={idx < 2 ? 'eager' : 'lazy'}
+                    width={480}
+                    height={340}
+                    sizes="(max-width: 767px) 92vw, 32vw"
+                    priority={idx < 2}
                   />
                   <div className="category-card-creative__badges">
                     <span className="category-badge-pill">
