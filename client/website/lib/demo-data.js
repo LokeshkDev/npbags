@@ -173,9 +173,12 @@ export const DEMO_CMS_SECTIONS = {
       { label: 'Why us', url: '/#benefits' }
     ],
     supportLinks: [
-      { label: 'Contact us', url: '/contact' },
-      { label: 'Shipping information', url: '/about' },
-      { label: 'Returns & exchanges', url: '/about' }
+      { label: 'Shipping & Delivery', url: '/shipping-delivery' },
+      { label: 'Returns & Refunds', url: '/returns-refunds' },
+      { label: 'FAQs', url: '/faqs' },
+      { label: 'Terms & Conditions', url: '/terms-and-conditions' },
+      { label: 'Privacy Policy', url: '/privacy-policy' },
+      { label: 'Contact Us', url: '/contact' }
     ],
     socialLinks: [
       { label: 'Instagram', url: 'https://instagram.com' },

@@ -189,7 +189,7 @@ const SECTIONS_TO_SYNC = [
       phone: '+91 98765 43210',
       email: 'support@npgrandshopping.com',
       hours: 'Mon - Sat, 9:00 AM - 6:00 PM',
-      address: 'Ambattur, Chennai - 600053, Tamil Nadu, India',
+      address: 'Near Bus Stand, Thiruvallur & Manali',
       copyright: '© 2026 NP Grand Shopping. All Rights Reserved.',
       socials: [
         { platform: 'Facebook', url: 'https://facebook.com' },

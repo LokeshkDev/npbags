@@ -1,4 +1,5 @@
 import dynamic from 'next/dynamic';
+import Script from 'next/script';
 import { Fraunces, Outfit } from 'next/font/google';
 import '../styles/tokens.css';
 import '../styles/global.css';
@@ -15,6 +16,7 @@ import { SiteHeader } from '../components/layout/SiteHeader';
 import { SiteFooter } from '../components/layout/SiteFooter';
 import { Toast } from '../components/layout/Toast';
 import { getCMSSections } from '../lib/api';
+import { getSiteBaseUrl } from '../lib/store-info';
 
 const CartDrawer = dynamic(
   () => import('../components/layout/CartDrawer').then((m) => m.CartDrawer),
@@ -46,6 +48,7 @@ const outfit = Outfit({
 const fontClasses = `${fraunces.variable} ${outfit.variable}`;
 
 export const metadata = {
+  metadataBase: getSiteBaseUrl(),
   title: 'NP Grand Shopping — Everyday, Elevated | Premium Bags, Jewellery & Essentials',
   description: 'Shop curated handbags, jewellery, footwear, water bottles, and lifestyle essentials for women, men, and kids with premium craftsmanship and complimentary delivery over ₹499.',
   icons: {
@@ -55,6 +58,7 @@ export const metadata = {
 };
 
 const R2_ORIGIN = 'https://pub-0ab0409617d644dc89e6a794ae514f56.r2.dev';
+const GTM_TRACKING_ID = 'GTM-WTHC32SR';
 let API_ORIGIN = '';
 try {
   const parsed = new URL(process.env.NEXT_PUBLIC_API_URL || '');
@@ -100,6 +104,17 @@ export default async function RootLayout({ children }) {
             </WishlistProvider>
           </CartProvider>
         </AuthProvider>
+        <Script id="gtm-gtag-init" strategy="afterInteractive">
+          {`window.dataLayer = window.dataLayer || [];
+function gtag(){window.dataLayer.push(arguments);}
+window.gtag = window.gtag || gtag;
+window.gtag('js', new Date());`}
+        </Script>
+        <Script
+          id="gtm-gtag-loader"
+          src={`https://www.googletagmanager.com/gtm.js?id=${GTM_TRACKING_ID}`}
+          strategy="afterInteractive"
+        />
       </body>
     </html>
   );

@@ -1,153 +1,116 @@
-'use client';
-
-import React, { useState } from 'react';
+import React from 'react';
 import Link from 'next/link';
-import { submitContact } from '../../lib/api';
+import '../../styles/policy.css';
+import { ContactFormClient } from '../../components/contact/ContactFormClient';
+import { getCMSSections } from '../../lib/api';
+import { buildSeoMetadata, resolveStoreAddress, STORE_INFO } from '../../lib/store-info';
 
-export default function ContactPage() {
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    subject: '',
-    message: ''
-  });
-  const [status, setStatus] = useState({ state: 'idle', message: '' });
+export const metadata = buildSeoMetadata({
+  title: 'Contact Us — Thiruvallur & Manali Showrooms',
+  description: 'Contact NP Grand Shopping concierge by phone, email, or visit our retail stores near Bus Stand in Thiruvallur & Manali for bags, jewellery, footwear, and gifts.',
+  path: '/contact',
+  keywords: ['contact NP Grand', 'NP Grand Thiruvallur', 'NP Grand Manali', 'customer support']
+});
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setStatus({ state: 'loading', message: '' });
-    try {
-      await submitContact(formData);
-      setStatus({ state: 'success', message: 'Thank you! Your message has been sent. We will respond within 24 hours.' });
-      setFormData({ name: '', email: '', subject: '', message: '' });
-    } catch (err) {
-      setStatus({ state: 'error', message: err.message || 'Failed to send message. Please try again.' });
+export default async function ContactPage() {
+  const sections = await getCMSSections();
+  const footerData = sections?.footer_section || {};
+  const contactPhone = footerData.phone || STORE_INFO.phone;
+  const contactEmail = footerData.email || STORE_INFO.email;
+  const workingHours = footerData.hours || STORE_INFO.hours;
+  const shopAddress = resolveStoreAddress(footerData.address);
+
+  const contactJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Store',
+    name: STORE_INFO.brandName,
+    telephone: contactPhone,
+    email: contactEmail,
+    openingHours: workingHours,
+    address: {
+      '@type': 'PostalAddress',
+      streetAddress: shopAddress,
+      addressRegion: 'Tamil Nadu',
+      addressCountry: 'IN'
     }
   };
 
   return (
-    <div className="contact-page" style={{ padding: '60px 0 100px' }}>
-      <div className="container" style={{ maxWidth: '960px' }}>
-        <nav className="breadcrumbs" aria-label="Breadcrumb" style={{ marginBottom: '32px' }}>
+    <div className="contact-page" style={{ padding: '48px 0 96px' }}>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(contactJsonLd) }}
+      />
+
+      <div className="container" style={{ maxWidth: '1020px' }}>
+        <nav className="breadcrumbs" aria-label="Breadcrumb" style={{ marginBottom: '28px' }}>
           <Link href="/">Home</Link>
           <span className="breadcrumbs-sep" aria-hidden="true">/</span>
           <span className="breadcrumbs-current">Contact Us</span>
         </nav>
 
         <div className="eyebrow">Here for you</div>
-        <h1 style={{ marginBottom: '16px' }}>Get in touch</h1>
-        <p style={{ color: 'var(--muted)', fontSize: '16px', marginBottom: '48px', maxWidth: '600px' }}>
-          Have a question regarding an order, material specifications, or custom gifting? Our concierge team is happy to assist.
+        <h1 style={{ fontSize: 'clamp(30px, 4vw, 44px)', marginBottom: '14px' }}>Get in touch</h1>
+        <p style={{ color: 'var(--muted)', fontSize: '16px', marginBottom: '40px', maxWidth: '640px', lineHeight: 1.7 }}>
+          Have a question regarding an order, delivery status, or product availability? Message our concierge team or visit our Thiruvallur &amp; Manali showrooms.
         </p>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '48px', alignItems: 'start' }}>
-          {/* Contact Form */}
-          <form onSubmit={handleSubmit} style={{ display: 'grid', gap: '18px' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
-                Your Name *
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="Lokesh Sharma"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                style={{ width: '100%', padding: '12px 14px', borderRadius: '8px', border: '1px solid var(--line)' }}
-              />
-            </div>
+        <div className="contact-grid">
+          <ContactFormClient />
 
-            <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
-                Email Address *
-              </label>
-              <input
-                type="email"
-                required
-                placeholder="you@domain.com"
-                value={formData.email}
-                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                style={{ width: '100%', padding: '12px 14px', borderRadius: '8px', border: '1px solid var(--line)' }}
-              />
-            </div>
+          <aside className="contact-info-card" aria-label="Direct Contact and Store Locations">
+            <h2 style={{ fontSize: '22px' }}>Direct Inquiries &amp; Store Address</h2>
 
-            <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
-                Subject (optional)
-              </label>
-              <input
-                type="text"
-                placeholder="Order tracking, product inquiry, etc."
-                value={formData.subject}
-                onChange={(e) => setFormData({ ...formData, subject: e.target.value })}
-                style={{ width: '100%', padding: '12px 14px', borderRadius: '8px', border: '1px solid var(--line)' }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
-                Your Message *
-              </label>
-              <textarea
-                required
-                rows={5}
-                placeholder="How can we help you today?"
-                value={formData.message}
-                onChange={(e) => setFormData({ ...formData, message: e.target.value })}
-                style={{ width: '100%', padding: '12px 14px', borderRadius: '8px', border: '1px solid var(--line)', fontFamily: 'inherit' }}
-              />
-            </div>
-
-            {status.state === 'success' && (
-              <div style={{ color: 'var(--brand-green)', fontWeight: 600, fontSize: '14px', background: 'rgba(8, 166, 83, 0.08)', padding: '12px', borderRadius: '6px' }}>
-                {status.message}
-              </div>
-            )}
-            {status.state === 'error' && (
-              <div style={{ color: 'var(--brand-red)', fontWeight: 600, fontSize: '14px', background: 'rgba(237, 28, 42, 0.08)', padding: '12px', borderRadius: '6px' }}>
-                {status.message}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="btn"
-              disabled={status.state === 'loading'}
-              style={{ width: '100%', padding: '14px' }}
-            >
-              {status.state === 'loading' ? 'Sending message...' : 'Send Message →'}
-            </button>
-          </form>
-
-          {/* Contact Information Cards */}
-          <div style={{ background: 'var(--surface-soft)', padding: '36px', borderRadius: '12px', border: '1px solid var(--line)' }}>
-            <h3 style={{ fontSize: '20px', marginBottom: '20px' }}>Direct Inquiries</h3>
-
-            <div style={{ display: 'grid', gap: '20px', fontSize: '14px', lineHeight: 1.6 }}>
+            <div style={{ display: 'grid', gap: '16px', fontSize: '14.5px', lineHeight: 1.65 }}>
               <div>
                 <strong>Customer Support Email:</strong>
-                <div>support@npgrand.com</div>
+                <div>
+                  <a href={`mailto:${contactEmail}`} style={{ color: 'var(--brand-green)', fontWeight: 600 }}>
+                    {contactEmail}
+                  </a>
+                </div>
               </div>
 
               <div>
                 <strong>Phone Concierge:</strong>
-                <div>+91 98765 43210 (Mon–Fri, 10am – 6pm IST)</div>
+                <div>
+                  <a href={`tel:${contactPhone.replace(/[^+\d]/g, '')}`} style={{ fontWeight: 600 }}>
+                    {contactPhone}
+                  </a>{' '}
+                  <span style={{ color: 'var(--muted)' }}>({workingHours})</span>
+                </div>
               </div>
 
               <div>
-                <strong>Design Studio & Headquarters:</strong>
-                <div>Plot 42, Creative District, Indiranagar, Bengaluru, KA, India</div>
+                <strong>Shop Address:</strong>
+                <div style={{ fontWeight: 600, color: 'var(--ink)' }}>{shopAddress}</div>
               </div>
 
-              <div style={{ borderTop: '1px solid var(--line)', paddingTop: '16px', marginTop: '8px' }}>
-                <strong>Average Response SLA:</strong>
-                <div style={{ color: 'var(--muted)', fontSize: '13px' }}>Within 2 business hours during weekday hours.</div>
+              <div style={{ display: 'grid', gap: '10px', marginTop: '4px' }}>
+                {STORE_INFO.branches.map((branch) => (
+                  <div key={branch.name} className="contact-branch-card">
+                    <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--brand-green-dark)' }}>
+                      {branch.name}
+                    </div>
+                    <div style={{ fontSize: '13.5px', color: '#374151' }}>{branch.address}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--line)', paddingTop: '14px', marginTop: '4px' }}>
+                <strong>Quick Customer Care Links:</strong>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+                  <Link href="/shipping-delivery" className="text-link">Shipping &amp; Delivery</Link>
+                  <span aria-hidden="true">·</span>
+                  <Link href="/returns-refunds" className="text-link">Returns &amp; Refunds</Link>
+                  <span aria-hidden="true">·</span>
+                  <Link href="/faqs" className="text-link">FAQs</Link>
+                </div>
               </div>
             </div>
-          </div>
+          </aside>
         </div>
       </div>
     </div>
   );
 }
-

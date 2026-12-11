@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { SmartImage } from '../common/SmartImage';
+import { CUSTOMER_CARE_LINKS, resolveStoreAddress, STORE_INFO } from '../../lib/store-info';
 
 export function SiteFooter({ data }) {
   const [openSections, setOpenSections] = useState({
@@ -21,10 +22,10 @@ export function SiteFooter({ data }) {
   const currentYear = new Date().getFullYear();
   const logoUrl = data?.logo_url || '/assets/brand-logo.png';
   const aboutText = data?.about || 'Your one-stop destination for bags, accessories, footwear, water bottles and more for women, men and kids.';
-  const contactPhone = data?.phone || '+91 98765 43210';
-  const contactEmail = data?.email || 'support@npgrandshopping.com';
-  const workingHours = data?.hours || 'Mon - Sat, 9:00 AM - 6:00 PM';
-  const contactAddress = data?.address || 'Ambattur, Chennai - 600053, Tamil Nadu, India';
+  const contactPhone = data?.phone || STORE_INFO.phone;
+  const contactEmail = data?.email || STORE_INFO.email;
+  const workingHours = data?.hours || STORE_INFO.hours;
+  const contactAddress = resolveStoreAddress(data?.address);
 
   return (
     <footer className="site-footer" id="footer" aria-label="Footer">
@@ -125,12 +126,11 @@ export function SiteFooter({ data }) {
                 <li><Link href="/account">Track Order</Link></li>
                 <li><Link href="/account">My Account</Link></li>
                 <li><Link href="/wishlist">Wishlist</Link></li>
-                <li><Link href="/contact">Shipping &amp; Delivery</Link></li>
-                <li><Link href="/contact">Returns &amp; Refunds</Link></li>
-                <li><Link href="/contact">FAQs</Link></li>
-                <li><Link href="/contact">Terms &amp; Conditions</Link></li>
-                <li><Link href="/contact">Privacy Policy</Link></li>
-                <li><Link href="/contact">Contact Us</Link></li>
+                {CUSTOMER_CARE_LINKS.map((item) => (
+                  <li key={item.href}>
+                    <Link href={item.href}>{item.label}</Link>
+                  </li>
+                ))}
               </ul>
             </div>
           </div>

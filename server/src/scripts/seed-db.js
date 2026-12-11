@@ -440,9 +440,12 @@ const CMS_SECTIONS = [
         { label: 'Why us', url: '/#benefits' }
       ],
       supportLinks: [
-        { label: 'Contact us', url: '/contact' },
-        { label: 'Shipping information', url: '/about' },
-        { label: 'Returns & exchanges', url: '/about' }
+        { label: 'Shipping & Delivery', url: '/shipping-delivery' },
+        { label: 'Returns & Refunds', url: '/returns-refunds' },
+        { label: 'FAQs', url: '/faqs' },
+        { label: 'Terms & Conditions', url: '/terms-and-conditions' },
+        { label: 'Privacy Policy', url: '/privacy-policy' },
+        { label: 'Contact Us', url: '/contact' }
       ],
       socialLinks: [
         { label: 'Instagram', url: 'https://instagram.com' },
@@ -581,7 +584,7 @@ async function seed() {
     console.log('[DB Seed] Seeding store settings...');
     await pool.execute(
       `INSERT INTO store_settings (id, store_name, logo_url, email, phone, address, currency, announcement_text)
-       VALUES (1, 'Your Brand', '/assets/brand-logo.png', 'support@npgrand.com', '+91 98765 43210', 'Plot 42, Design District, Bengaluru, India', '₹', 'Complimentary delivery on qualifying orders over ₹499')
+       VALUES (1, 'Your Brand', '/assets/brand-logo.png', 'support@npgrand.com', '+91 98765 43210', 'Near Bus Stand, Thiruvallur & Manali', '₹', 'Complimentary delivery on qualifying orders over ₹499')
        ON DUPLICATE KEY UPDATE store_name = VALUES(store_name)`
     );
 
