@@ -438,6 +438,9 @@ test('getLabelSettingsAdmin and updateLabelSettingsAdmin persist and clamp saved
       offsetX: -2.5,
       offsetY: 1,
       gapMm: 4,
+      driverOffsetX: 13,
+      rollFeedMode: 'strip',
+      tsplPitchMode: 'continuous',
       printMethod: 'cloud_queue',
       normalOffsetX: 2,
       normalOffsetY: 7.5,
@@ -446,11 +449,17 @@ test('getLabelSettingsAdmin and updateLabelSettingsAdmin persist and clamp saved
     });
     assert.equal(putRes.statusCode, 200);
     assert.equal(putRes.payload.data.offsetX, -2.5);
+    assert.equal(putRes.payload.data.driverOffsetX, 13);
+    assert.equal(putRes.payload.data.rollFeedMode, 'strip');
+    assert.equal(putRes.payload.data.tsplPitchMode, 'continuous');
     assert.equal(putRes.payload.data.normalGapMm, 3);
 
     const getRes = await callCtrl(settingsController.getLabelSettingsAdmin);
     assert.equal(getRes.statusCode, 200);
     assert.equal(getRes.payload.data.offsetX, -2.5);
+    assert.equal(getRes.payload.data.driverOffsetX, 13);
+    assert.equal(getRes.payload.data.rollFeedMode, 'strip');
+    assert.equal(getRes.payload.data.tsplPitchMode, 'continuous');
     assert.equal(getRes.payload.data.printMethod, 'cloud_queue');
     assert.equal(getRes.payload.data.normalOffsetY, 7.5);
   } finally {

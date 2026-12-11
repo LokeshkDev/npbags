@@ -8,7 +8,7 @@ import {
   persistLabelSettings,
   LABEL_SETTINGS_DEFAULTS
 } from '../lib/labelSettings';
-import { printBarcodeLabels } from '../lib/barcodeLabel';
+import { printBarcodeLabels, calibrateJewellerySensor } from '../lib/barcodeLabel';
 import { getJewelleryFields, JEWELLERY } from '../lib/jewelleryLabel';
 import { JewelleryStickerPreview } from './JewelleryStickerPreview';
 import {
@@ -132,13 +132,21 @@ function StepControl({ label, value, min, max, step = 0.5, suffix = 'mm', onChan
 export function JewelleryLabelControls({ style, previewItem = null, previewItems = null, showPreview = true }) {
   const [settings, updateSettings] = useLabelSettings();
   const savedGap = settings.gapMm !== undefined && settings.gapMm !== null ? Number(settings.gapMm) : LABEL_SETTINGS_DEFAULTS.gapMm;
+  const savedDriverX = settings.driverOffsetX !== undefined && settings.driverOffsetX !== null ? Number(settings.driverOffsetX) : LABEL_SETTINGS_DEFAULTS.driverOffsetX;
+  const savedRollMode = settings.rollFeedMode || LABEL_SETTINGS_DEFAULTS.rollFeedMode;
+  const savedPitchMode = settings.tsplPitchMode || LABEL_SETTINGS_DEFAULTS.tsplPitchMode;
+
   const [draft, setDraft] = useState(() => ({
     offsetX: Number(settings.offsetX || 0),
     offsetY: Number(settings.offsetY || 0),
     topMarginMm: settings.topMarginMm !== undefined ? Number(settings.topMarginMm) : LABEL_SETTINGS_DEFAULTS.topMarginMm,
-    gapMm: savedGap
+    gapMm: savedGap,
+    driverOffsetX: savedDriverX,
+    rollFeedMode: savedRollMode,
+    tsplPitchMode: savedPitchMode
   }));
   const [savingPreview, setSavingPreview] = useState(false);
+  const [calibrating, setCalibrating] = useState(false);
   const [saveBadge, setSaveBadge] = useState('');
   const [agentStatus, setAgentStatus] = useState('idle');
   const [cloudStatus, setCloudStatus] = useState({ loading: false, online: false, machineName: '', agentKey: '' });
@@ -151,15 +159,21 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       offsetX: Number(settings.offsetX || 0),
       offsetY: Number(settings.offsetY || 0),
       topMarginMm: settings.topMarginMm !== undefined ? Number(settings.topMarginMm) : LABEL_SETTINGS_DEFAULTS.topMarginMm,
-      gapMm: savedGap
+      gapMm: savedGap,
+      driverOffsetX: savedDriverX,
+      rollFeedMode: savedRollMode,
+      tsplPitchMode: savedPitchMode
     });
-  }, [settings.offsetX, settings.offsetY, settings.topMarginMm, savedGap]);
+  }, [settings.offsetX, settings.offsetY, settings.topMarginMm, savedGap, savedDriverX, savedRollMode, savedPitchMode]);
 
   const isDirty =
     draft.offsetX !== Number(settings.offsetX || 0) ||
     draft.offsetY !== Number(settings.offsetY || 0) ||
     draft.topMarginMm !== Number(settings.topMarginMm ?? LABEL_SETTINGS_DEFAULTS.topMarginMm) ||
-    draft.gapMm !== savedGap;
+    draft.gapMm !== savedGap ||
+    draft.driverOffsetX !== savedDriverX ||
+    draft.rollFeedMode !== savedRollMode ||
+    draft.tsplPitchMode !== savedPitchMode;
 
   const mergedPreviewSettings = { ...settings, ...draft };
 
@@ -264,7 +278,10 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       jewelOffsetX: draft.offsetX,
       jewelOffsetY: draft.offsetY,
       jewelTopMarginMm: draft.topMarginMm,
-      jewelGapMm: draft.gapMm
+      jewelGapMm: draft.gapMm,
+      jewelDriverOffsetX: draft.driverOffsetX,
+      jewelRollFeedMode: draft.rollFeedMode,
+      jewelTsplPitchMode: draft.tsplPitchMode
     });
   };
 
@@ -276,6 +293,9 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
         offsetY: draft.offsetY,
         topMarginMm: draft.topMarginMm,
         gapMm: draft.gapMm,
+        driverOffsetX: draft.driverOffsetX,
+        rollFeedMode: draft.rollFeedMode,
+        tsplPitchMode: draft.tsplPitchMode,
         printMethod
       });
       setSaveBadge(res?.syncedToServer ? '✓ Saved for Print' : '✓ Saved locally');
@@ -290,12 +310,24 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       topMarginMm: LABEL_SETTINGS_DEFAULTS.topMarginMm,
       offsetX: LABEL_SETTINGS_DEFAULTS.offsetX,
       offsetY: LABEL_SETTINGS_DEFAULTS.offsetY,
-      gapMm: LABEL_SETTINGS_DEFAULTS.gapMm
+      gapMm: LABEL_SETTINGS_DEFAULTS.gapMm,
+      driverOffsetX: LABEL_SETTINGS_DEFAULTS.driverOffsetX,
+      rollFeedMode: LABEL_SETTINGS_DEFAULTS.rollFeedMode,
+      tsplPitchMode: LABEL_SETTINGS_DEFAULTS.tsplPitchMode
     };
     setDraft(defaults);
     await persistLabelSettings(defaults);
     setSaveBadge('✓ Reset & Saved');
     setTimeout(() => setSaveBadge(''), 2500);
+  };
+
+  const handleCalibrateSensor = async () => {
+    setCalibrating(true);
+    try {
+      await calibrateJewellerySensor({ printMethod });
+    } finally {
+      setCalibrating(false);
+    }
   };
 
   const cloudSetupCommand = `node print-agent.js --cloud=${getAdminApiBase()} --key=${cloudStatus.agentKey || '<AGENT_KEY>'} --save`;
@@ -459,6 +491,67 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
               max={6}
               onChange={(val) => setDraft((prev) => ({ ...prev, gapMm: val }))}
             />
+            {printMethod === 'browser' && (
+              <StepControl
+                label="Browser X Origin"
+                value={draft.driverOffsetX}
+                min={-20}
+                max={25}
+                onChange={(val) => setDraft((prev) => ({ ...prev, driverOffsetX: val }))}
+              />
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '10.5px', fontWeight: 800 }}>Feed mode:</span>
+            {printMethod === 'browser' ? (
+              <>
+                <ModePill
+                  active={draft.rollFeedMode === 'strip'}
+                  onClick={() => setDraft((prev) => ({ ...prev, rollFeedMode: 'strip' }))}
+                >
+                  Continuous Strip
+                </ModePill>
+                <ModePill
+                  active={draft.rollFeedMode === 'per_label'}
+                  onClick={() => setDraft((prev) => ({ ...prev, rollFeedMode: 'per_label' }))}
+                >
+                  Per-Label Page
+                </ModePill>
+              </>
+            ) : (
+              <>
+                <ModePill
+                  active={draft.tsplPitchMode === 'gap'}
+                  onClick={() => setDraft((prev) => ({ ...prev, tsplPitchMode: 'gap' }))}
+                >
+                  Gap Sensor
+                </ModePill>
+                <ModePill
+                  active={draft.tsplPitchMode === 'continuous'}
+                  onClick={() => setDraft((prev) => ({ ...prev, tsplPitchMode: 'continuous' }))}
+                >
+                  Exact Pitch
+                </ModePill>
+                <button
+                  type="button"
+                  onClick={handleCalibrateSensor}
+                  disabled={calibrating}
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: '5px',
+                    border: '1px solid #b45309',
+                    background: '#fff',
+                    color: '#b45309',
+                    fontWeight: 800,
+                    fontSize: '10.5px',
+                    cursor: calibrating ? 'wait' : 'pointer'
+                  }}
+                >
+                  {calibrating ? 'Calibrating...' : 'Calibrate Sensor'}
+                </button>
+              </>
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>

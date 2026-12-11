@@ -4,7 +4,8 @@ import { generateCode128SVG } from './code128.js';
 import {
   buildJewelleryPrintHtml,
   buildJewelleryTspl,
-  buildJewelleryCalibrationHtml
+  buildJewelleryCalibrationHtml,
+  buildJewellerySensorCalibrateTspl
 } from './jewelleryLabel.js';
 
 export { generateCode128SVG };
@@ -208,13 +209,28 @@ function mergeJewelleryOptions(options = {}, settings = getLabelSettings()) {
   const gapMm = options.jewelGapMm !== undefined
     ? Number(options.jewelGapMm)
     : (options.gapMm !== undefined ? Number(options.gapMm) : settings.gapMm);
+  const driverOffsetX = options.jewelDriverOffsetX !== undefined
+    ? Number(options.jewelDriverOffsetX)
+    : (options.driverOffsetX !== undefined ? Number(options.driverOffsetX) : settings.driverOffsetX);
+  const rollFeedMode = options.jewelRollFeedMode || options.rollFeedMode || settings.rollFeedMode || 'strip';
+  const tsplPitchMode = options.jewelTsplPitchMode || options.tsplPitchMode || settings.tsplPitchMode || 'gap';
 
   return {
     ...options,
     offsetX: Number.isFinite(offsetX) ? offsetX : settings.offsetX,
     offsetY: Number.isFinite(offsetY) ? offsetY : settings.offsetY,
     topMarginMm: Number.isFinite(topMarginMm) ? topMarginMm : settings.topMarginMm,
-    gapMm: Number.isFinite(gapMm) ? gapMm : settings.gapMm
+    gapMm: Number.isFinite(gapMm) ? gapMm : settings.gapMm,
+    driverOffsetX: Number.isFinite(driverOffsetX) ? driverOffsetX : (settings.driverOffsetX || 0),
+    rollFeedMode: rollFeedMode === 'per_label' ? 'per_label' : 'strip',
+    tsplPitchMode: tsplPitchMode === 'continuous' ? 'continuous' : 'gap'
+  };
+}
+
+function toBrowserJewelleryOptions(jewelOptions) {
+  return {
+    ...jewelOptions,
+    offsetX: Number((Number(jewelOptions.offsetX || 0) + Number(jewelOptions.driverOffsetX || 0)).toFixed(2))
   };
 }
 
@@ -407,7 +423,7 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
   const isToy = stickerType === 'toy';
 
   if (isJewellery) {
-    return buildJewelleryPrintHtml(list, copiesPerItem, mergeJewelleryOptions(options));
+    return buildJewelleryPrintHtml(list, copiesPerItem, toBrowserJewelleryOptions(mergeJewelleryOptions(options)));
   }
 
   const settings = getLabelSettings();
@@ -573,7 +589,8 @@ function openAndPrintHtml(html, { width = 750, height = 600 } = {}) {
         setTimeout(doPrint, 1000);
       }
       // Safety net: never leave an orphan print window open forever.
-      setTimeout(closeLater, 120000);
+      const orphanTimer = setTimeout(closeLater, 120000);
+      orphanTimer?.unref?.();
       return true;
     }
   }
@@ -680,6 +697,7 @@ function openAndPrintHtml(html, { width = 750, height = 600 } = {}) {
       printed = true;
       invokeIframePrint();
       cleanupTimer = setTimeout(cleanup, 90000);
+      cleanupTimer?.unref?.();
     };
 
     if (frame.contentWindow.document.readyState === 'complete') {
@@ -788,12 +806,13 @@ async function printBarcodeLabelsInner(items, copiesPerItem = 1, options = {}) {
   const settings = getLabelSettings();
   const printMethod = options.printMethod || settings.printMethod || 'browser';
   const jewelOptions = mergeJewelleryOptions(options, settings);
+  const browserJewelOptions = toBrowserJewelleryOptions(jewelOptions);
 
   // Browser print for the jewellery tag: build the HTML synchronously and open
   // the print window inside the click handler. If we await first, the browser
   // no longer treats window.open() as user-initiated and blocks it.
   if (isJewellery && printMethod === 'browser') {
-    const html = buildJewelleryPrintHtml(list, copiesPerItem, jewelOptions);
+    const html = buildJewelleryPrintHtml(list, copiesPerItem, browserJewelOptions);
     return openAndPrintHtml(html, { width: 700, height: 500 });
   }
 
@@ -874,12 +893,33 @@ async function printBarcodeLabelsInner(items, copiesPerItem = 1, options = {}) {
   }
 
   const html = isJewellery
-    ? buildJewelleryPrintHtml(list, copiesPerItem, jewelOptions)
+    ? buildJewelleryPrintHtml(list, copiesPerItem, browserJewelOptions)
     : await buildStickerPrintHtml(list, copiesPerItem, options);
   return openAndPrintHtml(html, {
     width: isJewellery ? 700 : 750,
     height: isJewellery ? 500 : 600
   });
+}
+
+export async function calibrateJewellerySensor(options = {}) {
+  if (typeof window === 'undefined') return false;
+  const settings = getLabelSettings();
+  const printMethod = options.printMethod || settings.printMethod || 'browser';
+  const payload = buildJewellerySensorCalibrateTspl();
+  try {
+    if (printMethod === 'cloud_queue') {
+      await sendTsplToCloudQueue(payload, { ...options, sourcePage: 'calibrate' });
+      showFloatingPrintStatus('✓ Sent TE244 sensor calibration (GAPDETECT) to Shop PC');
+      return true;
+    }
+    const targetUrl = options.tscAgentUrl || settings.tscAgentUrl || 'http://127.0.0.1:9876/print-tag';
+    await sendTsplToLocalAgent(payload, targetUrl);
+    showFloatingPrintStatus('✓ Sent TE244 sensor calibration (GAPDETECT)');
+    return true;
+  } catch (err) {
+    showFloatingPrintStatus(err?.message || 'Sensor calibration requires USB or Shop PC print agent.', true);
+    return false;
+  }
 }
 
 export async function printBarcodeLabels(items, copiesPerItem = 1, options = {}) {

@@ -121,10 +121,14 @@ test('api.js exposes getAdminMediaLibrary and resolveAdminImageUrl and invalidat
   assert.equal(api.resolveAdminImageUrl('/uploads/cms/test.png'), 'http://localhost:5000/uploads/cms/test.png');
 });
 
-test('multi-copy jewellery tags render one fixed 80x12mm page per copy without shrinking', async () => {
+test('multi-copy jewellery tags support continuous strip default and fixed 80x12mm per-label page mode', async () => {
   const sample = { barcode: '00041234', product_name: 'NP BAND', purchase_rate_alias: 'HB2281102', mrp: 349 };
-  const html = await label.buildStickerPrintHtml([sample], 4, { stickerType: 'jewellery_80x12' });
+  const stripHtml = await label.buildStickerPrintHtml([sample], 4, { stickerType: 'jewellery_80x12' });
+  assert.ok(stripHtml.includes('.npg-jewel-strip'));
+  assert.equal((stripHtml.match(/class="npg-jewel-strip-slot"/g) || []).length, 4);
+  assert.equal((stripHtml.match(/class="npg-jewel-tag"/g) || []).length, 4);
 
+  const html = await label.buildStickerPrintHtml([sample], 4, { stickerType: 'jewellery_80x12', rollFeedMode: 'per_label' });
   assert.ok(html.includes('size: 80mm 12mm;'));
   assert.ok(html.includes('.npg-jewel-page'));
   assert.ok(html.includes('page-break-after: always'));
@@ -241,6 +245,27 @@ test('buildJewelleryTspl emits TE244 80x12mm commands with Rupee BITMAP, human-r
   assert.ok(negHtml.includes('size: 80mm 10.5mm'));
   labelSettings.saveLabelSettings({ gapMm: -1.5 });
   assert.equal(labelSettings.getLabelSettings().gapMm, -1.5);
+
+  // Continuous strip HTML respects exact pitch (12 + (-4) = 8mm) across multiple tags
+  const stripHtml = jewellery.buildJewelleryPrintHtml(
+    [{ barcode: 'NP-ABC123', product_name: 'RING', mrp: 199 }],
+    3,
+    { rollFeedMode: 'strip', gapMm: -4 }
+  );
+  assert.ok(stripHtml.includes('npg-jewel-strip'));
+  assert.ok(stripHtml.includes('size: 80mm 28mm'));
+  assert.ok(stripHtml.includes('top:8.00mm'));
+  assert.ok(stripHtml.includes('top:16.00mm'));
+
+  // Exact-pitch TSPL converts pitch into SIZE + GAP 0 and sensor calibration emits GAPDETECT
+  const contTspl = jewellery.buildJewelleryTspl(
+    { barcode: 'NP-ABC123', product_name: 'RING', mrp: 199 },
+    2,
+    { tsplPitchMode: 'continuous', gapMm: -4 }
+  );
+  assert.ok(contTspl.tsplPreview.includes('SIZE 80 mm, 8 mm'));
+  assert.ok(contTspl.tsplPreview.includes('GAP 0 mm, 0 mm'));
+  assert.equal(jewellery.buildJewellerySensorCalibrateTspl().tsplPreview, 'GAPDETECT');
 
   // Negative X shift on normal 35x25 stickers applies via translateX in shared CSS
   const normalShiftHtml = await label.buildStickerPrintHtml([{ barcode: 'NP-9902', mrp: 105 }], 1, {
@@ -427,5 +452,20 @@ test('printBarcodeLabels handles offline cloud_queue fallback, calibration offse
     { stickerType: 'jewellery_80x12' }
   );
   assert.ok(popupHtml.includes('translate(-1.5mm,2mm)'));
+
+  // Browser X origin combines only in Browser Print while offsetX stays separate for preview/TSPL
+  labelSettings.saveLabelSettings({ offsetX: 1, driverOffsetX: 13, rollFeedMode: 'strip', tsplPitchMode: 'continuous' });
+  const splitSettings = labelSettings.getLabelSettings();
+  assert.equal(splitSettings.offsetX, 1);
+  assert.equal(splitSettings.driverOffsetX, 13);
+  popupHtml = '';
+  await label.printBarcodeLabels(
+    { barcode: '00041234', product_name: 'NP ORIGIN', mrp: 299 },
+    2,
+    { stickerType: 'jewellery_80x12', printMethod: 'browser' }
+  );
+  assert.ok(popupHtml.includes('translate(14mm,2mm)'));
+  assert.ok(popupHtml.includes('npg-jewel-strip'));
+  labelSettings.saveLabelSettings({ driverOffsetX: 0 });
   globalThis.fetch = prevFetch;
 });

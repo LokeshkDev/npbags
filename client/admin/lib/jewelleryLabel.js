@@ -304,6 +304,62 @@ export function buildJewelleryPrintHtml(items, copiesPerItem = 1, options = {}) 
   }
 
   const gapMm = clamp(options.gapMm, -6, 6, JEWELLERY.gapMm);
+  const useContinuousStrip = unit.length > 1 && options.rollFeedMode === 'strip';
+
+  if (useContinuousStrip) {
+    // Render multi-tag batches on one continuous strip page so Windows print drivers
+    // do not pad each label up to a 1-inch (~25.4mm) minimum per-page break.
+    const pitchMm = Math.max(6, Number((JEWELLERY.heightMm + gapMm).toFixed(2)));
+    const stripHeightMm = Number((JEWELLERY.heightMm + (unit.length - 1) * pitchMm).toFixed(2));
+    const slots = unit
+      .map((item, idx) => `<div class="npg-jewel-strip-slot" style="top:${(idx * pitchMm).toFixed(2)}mm;">${renderJewelleryStickerHTML(item, options)}</div>`)
+      .join('');
+
+    return `
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(options.title || `Jewellery Tags (${JEWELLERY.widthMm}x${JEWELLERY.heightMm}mm Strip)`)}</title>
+<style>
+  @page { size: ${JEWELLERY.widthMm}mm ${stripHeightMm}mm; margin: 0mm; }
+  @media print {
+    @page { size: ${JEWELLERY.widthMm}mm ${stripHeightMm}mm; margin: 0mm; }
+    html, body { width: ${JEWELLERY.widthMm}mm !important; margin: 0 !important; padding: 0 !important; }
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; color: #000000 !important; -webkit-text-fill-color: #000000 !important; }
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: ${JEWELLERY.widthMm}mm;
+    background: #ffffff;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .npg-jewel-strip {
+    position: relative;
+    width: ${JEWELLERY.widthMm}mm;
+    height: ${stripHeightMm}mm;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  .npg-jewel-strip-slot {
+    position: absolute;
+    left: 0;
+    width: ${JEWELLERY.widthMm}mm;
+    height: ${JEWELLERY.heightMm}mm;
+    overflow: hidden;
+  }
+  ${JEWELLERY_TAG_CSS}
+</style>
+</head>
+<body>
+<div class="npg-jewel-strip">${slots}</div>
+</body>
+</html>
+`;
+  }
+
   const pageHeightMm = gapMm < 0 ? Math.max(6, Number((JEWELLERY.heightMm + gapMm).toFixed(2))) : JEWELLERY.heightMm;
   const innerHeightMm = Math.max(5.4, Number((pageHeightMm - 0.6).toFixed(2)));
 
@@ -452,7 +508,13 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
   const offsetYDots = Math.round(clamp(options.offsetY, -6, 13, 0) * DOTS_PER_MM);
   const topMarginDots = Math.round(clamp(options.topMarginMm, 0, 3, JEWELLERY.defaultTopMarginMm) * DOTS_PER_MM);
   const gapMm = clamp(options.gapMm, -6, 6, JEWELLERY.gapMm);
-  const tsplGapCmd = gapMm < 0 ? `GAP 0 mm, ${gapMm} mm` : `GAP ${gapMm} mm, 0 mm`;
+  const isContinuousPitch = options.tsplPitchMode === 'continuous';
+  const tsplHeightMm = isContinuousPitch
+    ? Math.max(6, Number((JEWELLERY.heightMm + gapMm).toFixed(2)))
+    : JEWELLERY.heightMm;
+  const tsplGapCmd = isContinuousPitch
+    ? 'GAP 0 mm, 0 mm'
+    : (gapMm < 0 ? `GAP 0 mm, ${gapMm} mm` : `GAP ${gapMm} mm, 0 mm`);
   const density = Math.round(clamp(options.density, 1, 15, 11));
   const speed = Math.round(clamp(options.speed, 1, 6, 2));
 
@@ -479,7 +541,7 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
     previewLines.push(line);
   };
 
-  pushText(`SIZE ${JEWELLERY.widthMm} mm, ${JEWELLERY.heightMm} mm`);
+  pushText(`SIZE ${JEWELLERY.widthMm} mm, ${tsplHeightMm} mm`);
   pushText(tsplGapCmd);
   pushText(`SPEED ${speed}`);
   pushText(`DENSITY ${density}`);
@@ -545,6 +607,17 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
     bytesBase64: uint8ArrayToBase64(bytes),
     tsplPreview: previewLines.join('\r\n'),
     totalLabels
+  };
+}
+
+/** Build TE244 optical gap sensor calibration command (GAPDETECT). */
+export function buildJewellerySensorCalibrateTspl() {
+  const bytes = asciiBytes('GAPDETECT\r\n');
+  return {
+    bytes,
+    bytesBase64: uint8ArrayToBase64(bytes),
+    tsplPreview: 'GAPDETECT',
+    totalLabels: 1
   };
 }
 

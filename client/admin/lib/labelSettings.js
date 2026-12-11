@@ -13,6 +13,9 @@ export const LABEL_SETTINGS_KEYS = {
   gapMm: 'npgrand_jewel_gap_mm',
   offsetX: 'npgrand_jewel_offset_x',
   offsetY: 'npgrand_jewel_offset_y',
+  driverOffsetX: 'npgrand_jewel_driver_offset_x',
+  rollFeedMode: 'npgrand_jewel_roll_feed_mode',
+  tsplPitchMode: 'npgrand_jewel_tspl_pitch_mode',
   printMethod: 'npgrand_jewel_print_method',
   printMethodAuto: 'npgrand_jewel_print_method_auto',
   tscAgentUrl: 'npgrand_tsc_agent_url',
@@ -29,6 +32,9 @@ export const LABEL_SETTINGS_DEFAULTS = {
   gapMm: 3, // physical gap between labels on the roll
   offsetX: 0,
   offsetY: 0,
+  driverOffsetX: 0, // Browser/Windows printhead origin offset (kept separate from preview)
+  rollFeedMode: 'strip', // 'strip' (continuous exact pitch) | 'per_label' (@page per tag)
+  tsplPitchMode: 'gap', // 'gap' (optical sensor) | 'continuous' (fixed pitch SIZE + GAP 0,0)
   printMethod: 'browser', // 'browser' | 'te244_usb' | 'cloud_queue'
   tscAgentUrl: (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_TSC_AGENT_URL) || 'http://127.0.0.1:9876/print-tag',
   normalOffsetY: 7.0, // 7.0mm top offset to print below pre-printed 'NP SIGNATURE' header
@@ -36,6 +42,17 @@ export const LABEL_SETTINGS_DEFAULTS = {
   normalGapMm: 2,
   normalHeaderPreset: 'preprinted'
 };
+
+const NUMERIC_SETTING_SPECS = [
+  ['topMarginMm', 0, 3],
+  ['gapMm', -6, 6],
+  ['offsetX', -20, 20],
+  ['offsetY', -6, 13],
+  ['driverOffsetX', -20, 25],
+  ['normalOffsetY', 0, 15],
+  ['normalOffsetX', -5, 5],
+  ['normalGapMm', 0, 8]
+];
 
 export function hasExplicitPrintMethodPreference() {
   if (typeof window === 'undefined') return false;
@@ -65,29 +82,25 @@ function normalizePrintMethod(value) {
 export function getLabelSettings() {
   if (typeof window === 'undefined') return { ...LABEL_SETTINGS_DEFAULTS };
   try {
-    const storedTop = window.localStorage.getItem(LABEL_SETTINGS_KEYS.topMarginMm);
-    const storedGap = window.localStorage.getItem(LABEL_SETTINGS_KEYS.gapMm);
-    const storedX = window.localStorage.getItem(LABEL_SETTINGS_KEYS.offsetX);
-    const storedY = window.localStorage.getItem(LABEL_SETTINGS_KEYS.offsetY);
+    const out = { ...LABEL_SETTINGS_DEFAULTS };
+    for (const [field, min, max] of NUMERIC_SETTING_SPECS) {
+      const raw = window.localStorage.getItem(LABEL_SETTINGS_KEYS[field]);
+      if (raw !== null) {
+        out[field] = clampNumber(raw, min, max, LABEL_SETTINGS_DEFAULTS[field]);
+      }
+    }
     const storedMethod = window.localStorage.getItem(LABEL_SETTINGS_KEYS.printMethod);
     const storedAgentUrl = window.localStorage.getItem(LABEL_SETTINGS_KEYS.tscAgentUrl);
-    const storedNormalY = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalOffsetY);
-    const storedNormalX = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalOffsetX);
-    const storedNormalGap = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalGapMm);
+    const storedRollMode = window.localStorage.getItem(LABEL_SETTINGS_KEYS.rollFeedMode);
+    const storedPitchMode = window.localStorage.getItem(LABEL_SETTINGS_KEYS.tsplPitchMode);
     const storedNormalPreset = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalHeaderPreset);
 
-    return {
-      topMarginMm: storedTop === null ? LABEL_SETTINGS_DEFAULTS.topMarginMm : clampNumber(storedTop, 0, 3, LABEL_SETTINGS_DEFAULTS.topMarginMm),
-      gapMm: storedGap === null ? LABEL_SETTINGS_DEFAULTS.gapMm : clampNumber(storedGap, -6, 6, LABEL_SETTINGS_DEFAULTS.gapMm),
-      offsetX: clampNumber(storedX, -20, 20, 0),
-      offsetY: clampNumber(storedY, -6, 13, 0),
-      printMethod: normalizePrintMethod(storedMethod),
-      tscAgentUrl: storedAgentUrl || LABEL_SETTINGS_DEFAULTS.tscAgentUrl,
-      normalOffsetY: storedNormalY === null ? LABEL_SETTINGS_DEFAULTS.normalOffsetY : clampNumber(storedNormalY, 0, 15, LABEL_SETTINGS_DEFAULTS.normalOffsetY),
-      normalOffsetX: clampNumber(storedNormalX, -5, 5, 0),
-      normalGapMm: storedNormalGap === null ? LABEL_SETTINGS_DEFAULTS.normalGapMm : clampNumber(storedNormalGap, 0, 8, LABEL_SETTINGS_DEFAULTS.normalGapMm),
-      normalHeaderPreset: storedNormalPreset || LABEL_SETTINGS_DEFAULTS.normalHeaderPreset
-    };
+    out.printMethod = normalizePrintMethod(storedMethod);
+    out.tscAgentUrl = storedAgentUrl || LABEL_SETTINGS_DEFAULTS.tscAgentUrl;
+    out.rollFeedMode = storedRollMode === 'per_label' ? 'per_label' : LABEL_SETTINGS_DEFAULTS.rollFeedMode;
+    out.tsplPitchMode = storedPitchMode === 'continuous' ? 'continuous' : LABEL_SETTINGS_DEFAULTS.tsplPitchMode;
+    out.normalHeaderPreset = storedNormalPreset || LABEL_SETTINGS_DEFAULTS.normalHeaderPreset;
+    return out;
   } catch {
     return { ...LABEL_SETTINGS_DEFAULTS };
   }
@@ -96,17 +109,25 @@ export function getLabelSettings() {
 export function saveLabelSettings(partial = {}) {
   if (typeof window === 'undefined') return;
   try {
-    if (partial.topMarginMm !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.topMarginMm, String(clampNumber(partial.topMarginMm, 0, 3, LABEL_SETTINGS_DEFAULTS.topMarginMm)));
+    for (const [field, min, max] of NUMERIC_SETTING_SPECS) {
+      if (partial[field] !== undefined) {
+        window.localStorage.setItem(
+          LABEL_SETTINGS_KEYS[field],
+          String(clampNumber(partial[field], min, max, LABEL_SETTINGS_DEFAULTS[field]))
+        );
+      }
     }
-    if (partial.gapMm !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.gapMm, String(clampNumber(partial.gapMm, -6, 6, LABEL_SETTINGS_DEFAULTS.gapMm)));
+    if (partial.rollFeedMode !== undefined) {
+      window.localStorage.setItem(
+        LABEL_SETTINGS_KEYS.rollFeedMode,
+        partial.rollFeedMode === 'per_label' ? 'per_label' : 'strip'
+      );
     }
-    if (partial.offsetX !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.offsetX, String(clampNumber(partial.offsetX, -20, 20, 0)));
-    }
-    if (partial.offsetY !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.offsetY, String(clampNumber(partial.offsetY, -6, 13, 0)));
+    if (partial.tsplPitchMode !== undefined) {
+      window.localStorage.setItem(
+        LABEL_SETTINGS_KEYS.tsplPitchMode,
+        partial.tsplPitchMode === 'continuous' ? 'continuous' : 'gap'
+      );
     }
     if (partial.printMethod !== undefined) {
       window.localStorage.setItem(LABEL_SETTINGS_KEYS.printMethod, normalizePrintMethod(partial.printMethod));
@@ -118,15 +139,6 @@ export function saveLabelSettings(partial = {}) {
     }
     if (partial.tscAgentUrl !== undefined && String(partial.tscAgentUrl).trim()) {
       window.localStorage.setItem(LABEL_SETTINGS_KEYS.tscAgentUrl, String(partial.tscAgentUrl).trim());
-    }
-    if (partial.normalOffsetY !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.normalOffsetY, String(clampNumber(partial.normalOffsetY, 0, 15, 7.0)));
-    }
-    if (partial.normalOffsetX !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.normalOffsetX, String(clampNumber(partial.normalOffsetX, -5, 5, 0)));
-    }
-    if (partial.normalGapMm !== undefined) {
-      window.localStorage.setItem(LABEL_SETTINGS_KEYS.normalGapMm, String(clampNumber(partial.normalGapMm, 0, 8, LABEL_SETTINGS_DEFAULTS.normalGapMm)));
     }
     if (partial.normalHeaderPreset !== undefined) {
       window.localStorage.setItem(LABEL_SETTINGS_KEYS.normalHeaderPreset, String(partial.normalHeaderPreset));
