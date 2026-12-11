@@ -252,21 +252,31 @@ export function DepartmentHubContent({
     return '#b45309';
   }, [gender]);
 
+  const parentCategory = useMemo(() => {
+    if (!activeCategory || !activeCategory.parent_id) return null;
+    return categories.find(c => String(c.id) === String(activeCategory.parent_id)) || null;
+  }, [activeCategory, categories]);
+
   const activeBannerImage = useMemo(() => {
     if (selectedCategorySlug && (activeCategory?.banner_image || activeCategory?.image)) {
       return activeCategory.banner_image || activeCategory.image;
     }
+    if (selectedCategorySlug && (parentCategory?.banner_image || parentCategory?.image)) {
+      return parentCategory.banner_image || parentCategory.image;
+    }
     const deptImg = typeof pageBannerData === 'object' ? pageBannerData?.image : pageBannerData;
     return deptImg || heroImage;
-  }, [selectedCategorySlug, activeCategory, pageBannerData, heroImage]);
+  }, [selectedCategorySlug, activeCategory, parentCategory, pageBannerData, heroImage]);
 
   const activeBannerLink = useMemo(() => {
-    if (selectedCategorySlug && activeCategory?.banner_link) {
-      return activeCategory.banner_link;
-    }
-    const deptLink = typeof pageBannerData === 'object' ? pageBannerData?.link : '';
-    return deptLink || null;
-  }, [selectedCategorySlug, activeCategory, pageBannerData]);
+    const raw = (selectedCategorySlug && (activeCategory?.banner_link || parentCategory?.banner_link))
+      || (typeof pageBannerData === 'object' ? pageBannerData?.link : '')
+      || '';
+    const trimmed = String(raw).trim();
+    if (!trimmed) return null;
+    if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) return trimmed;
+    return `/${trimmed}`;
+  }, [selectedCategorySlug, activeCategory, parentCategory, pageBannerData]);
 
   return (
     <div className="categories-page department-page" style={{ paddingBlock: '20px 80px' }}>

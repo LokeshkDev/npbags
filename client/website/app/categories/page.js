@@ -2,7 +2,7 @@ import React from 'react';
 import CategoriesClient from '../../components/categories/CategoriesClient';
 import { getCategories, getProducts } from '../../lib/api';
 
-export const revalidate = 120;
+export const revalidate = 15;
 
 export default async function CategoriesPage() {
   const [catsData, prodsData] = await Promise.all([

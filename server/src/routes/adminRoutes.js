@@ -111,6 +111,7 @@ router.delete('/banners/:id', bannerController.deleteBanner);
 // Coupons
 router.get('/coupons', settingsController.getCoupons);
 router.post('/coupons', settingsController.createCoupon);
+router.put('/coupons/:id', settingsController.updateCoupon);
 router.delete('/coupons/:id', settingsController.deleteCoupon);
 
 // Blogs

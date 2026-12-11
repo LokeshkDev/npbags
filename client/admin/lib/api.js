@@ -407,12 +407,19 @@ export async function deleteAdminBanner(id) {
 
 // Coupons
 export async function getAdminCoupons() {
-  return adminFetch('/admin/coupons');
+  return adminFetch('/admin/coupons', { bypassCache: true });
 }
 
 export async function createAdminCoupon(data) {
   return adminFetch('/admin/coupons', {
     method: 'POST',
+    body: JSON.stringify(data)
+  });
+}
+
+export async function updateAdminCoupon(id, data) {
+  return adminFetch(`/admin/coupons/${id}`, {
+    method: 'PUT',
     body: JSON.stringify(data)
   });
 }

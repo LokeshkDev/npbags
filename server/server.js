@@ -154,10 +154,36 @@ const noStorePrivate = (req, res, next) => {
 app.use('/api/auth', noStorePrivate);
 app.use('/api/orders', noStorePrivate);
 app.use('/api/wishlist', noStorePrivate);
+function triggerStorefrontRevalidate(tags = ['cms', 'categories', 'banners', 'products', 'settings']) {
+  const rawBase = (process.env.STOREFRONT_URL || env.cors.clientUrl || '').split(',')[0].trim().replace(/\/+$/, '');
+  if (!rawBase || !/^https?:\/\//i.test(rawBase) || typeof fetch !== 'function') return;
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 2000) : null;
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.REVALIDATE_SECRET) {
+    headers['x-revalidate-secret'] = process.env.REVALIDATE_SECRET;
+  }
+
+  fetch(`${rawBase}/api/revalidate`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ tags }),
+    ...(controller ? { signal: controller.signal } : {})
+  })
+    .catch(() => {})
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+}
+
 app.use('/api/admin', noStorePrivate, (req, res, next) => {
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     res.on('finish', () => {
-      if (res.statusCode < 400) invalidatePublicCache();
+      if (res.statusCode < 400) {
+        invalidatePublicCache();
+        triggerStorefrontRevalidate();
+      }
     });
   }
   next();
@@ -182,19 +208,19 @@ app.get('/api/health', noStorePrivate, (req, res) => {
 // Settings & public routes (short edge/in-memory cache for fast storefront TTFB; launch screen stays uncached)
 app.get('/api/settings/launch-screen', noStorePrivate, getLaunchScreenStatus);
 app.post('/api/settings/launch-screen/complete', noStorePrivate, completeLaunchScreen);
-app.get('/api/settings', publicCacheMiddleware(120, 600), getStoreSettings);
-app.get('/api/brands', publicCacheMiddleware(120, 600), brandController.getAllBrands);
+app.get('/api/settings', publicCacheMiddleware(15, 60), getStoreSettings);
+app.get('/api/brands', publicCacheMiddleware(15, 60), brandController.getAllBrands);
 
 // API route registrations
 app.use('/api/auth', authRoutes);
-app.use('/api/products', publicCacheMiddleware(45, 300), productRoutes);
-app.use('/api/categories', publicCacheMiddleware(120, 600), categoryRoutes);
+app.use('/api/products', publicCacheMiddleware(15, 60), productRoutes);
+app.use('/api/categories', publicCacheMiddleware(15, 60), categoryRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/wishlist', wishlistRoutes);
 app.get('/api/cms/delivery-settings', noStorePrivate, cmsController.getDeliverySettings);
-app.use('/api/cms', publicCacheMiddleware(120, 600), cmsRoutes);
-app.use('/api/banners', publicCacheMiddleware(120, 600), bannerRoutes);
-app.use('/api/blogs', publicCacheMiddleware(120, 600), blogRoutes);
+app.use('/api/cms', publicCacheMiddleware(15, 60), cmsRoutes);
+app.use('/api/banners', publicCacheMiddleware(15, 60), bannerRoutes);
+app.use('/api/blogs', publicCacheMiddleware(15, 60), blogRoutes);
 app.use('/api/contact', contactRoutes);
 app.use('/api/barcodes', barcodeRoutes);
 app.use('/api/admin/branches', branchRoutes);

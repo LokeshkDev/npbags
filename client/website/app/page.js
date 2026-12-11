@@ -1,4 +1,4 @@
-import { getCMSSections, getProducts } from '../lib/api';
+import { getCMSSections, getProducts, getBanners } from '../lib/api';
 import { HeroBanner } from '../components/home/HeroBanner';
 import { CategoryShortcuts } from '../components/home/CategoryShortcuts';
 import { AudienceCards } from '../components/home/AudienceCards';
@@ -9,12 +9,13 @@ import { TrustStrip } from '../components/home/TrustStrip';
 import { CampaignBanners } from '../components/home/CampaignBanners';
 import { NewsletterSection } from '../components/home/NewsletterSection';
 
-export const revalidate = 60;
+export const revalidate = 15;
 
 export default async function HomePage() {
-  const [sections, bestSellingData] = await Promise.all([
+  const [sections, bestSellingData, bannersData] = await Promise.all([
     getCMSSections(),
-    getProducts({ is_best_selling: '1', limit: 12, view: 'summary' })
+    getProducts({ is_best_selling: '1', limit: 12, view: 'summary' }),
+    getBanners()
   ]);
 
   let bestSellers = Array.isArray(bestSellingData?.products) ? bestSellingData.products : [];
@@ -50,7 +51,7 @@ export default async function HomePage() {
   const renderSection = (key) => {
     switch (key) {
       case 'hero_carousel':
-        return <HeroBanner key="hero_carousel" data={sections?.hero_carousel} />;
+        return <HeroBanner key="hero_carousel" data={sections?.hero_carousel} fallbackSlides={bannersData} />;
       case 'category_strip':
         return <CategoryShortcuts key="category_strip" data={sections?.category_strip} />;
       case 'audience_cards':
@@ -61,7 +62,13 @@ export default async function HomePage() {
         return <ShopByPrice key="shop_by_price" data={sections?.shop_by_price} />;
       case 'featured_collection':
       case 'best_selling':
-        return <BestSellingSection key="featured_collection" products={bestSellers} />;
+        return (
+          <BestSellingSection
+            key="featured_collection"
+            data={sections?.featured_collection || sections?.best_selling}
+            products={bestSellers}
+          />
+        );
       case 'trust_strip':
         return <TrustStrip key="trust_strip" data={sections?.trust_strip} />;
       case 'campaign_banners':

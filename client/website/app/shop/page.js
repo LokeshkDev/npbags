@@ -2,7 +2,7 @@ import React from 'react';
 import ShopClient from '../../components/shop/ShopClient';
 import { getBanners, getCMSSections, getCategories, getProducts } from '../../lib/api';
 
-export const revalidate = 60;
+export const revalidate = 15;
 
 export default async function ShopPage() {
   const [prodRes, catsRes, bannersRes, sectionsRes] = await Promise.allSettled([

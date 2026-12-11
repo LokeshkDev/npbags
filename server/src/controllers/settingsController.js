@@ -117,26 +117,109 @@ async function getCoupons(req, res, next) {
   }
 }
 
+function normalizeCouponPayload(body = {}) {
+  const cleanCode = String(body.code || '').toUpperCase().trim();
+  const discountType = String(body.discount_type || 'percentage').toLowerCase() === 'fixed' ? 'fixed' : 'percentage';
+  const discountValue = parseFloat(body.discount_value);
+  const minOrder =
+    body.min_order_amount !== undefined && body.min_order_amount !== null && body.min_order_amount !== ''
+      ? parseFloat(body.min_order_amount)
+      : 0;
+  const maxDisc =
+    body.max_discount !== undefined && body.max_discount !== null && body.max_discount !== ''
+      ? parseFloat(body.max_discount)
+      : null;
+  const expiryDate = body.expiry_date && String(body.expiry_date).trim()
+    ? String(body.expiry_date).trim().slice(0, 10)
+    : null;
+  const isActive =
+    body.is_active === undefined
+      ? true
+      : body.is_active === true ||
+        body.is_active === 1 ||
+        body.is_active === '1' ||
+        String(body.is_active).toLowerCase() === 'true';
+
+  return {
+    cleanCode,
+    discountType,
+    discountValue,
+    minOrder: Number.isFinite(minOrder) ? Math.max(0, minOrder) : 0,
+    maxDisc: maxDisc !== null && Number.isFinite(maxDisc) ? Math.max(0, maxDisc) : null,
+    expiryDate,
+    isActive
+  };
+}
+
 async function createCoupon(req, res, next) {
   try {
-    const { code, discount_type, discount_value, min_order_amount, max_discount, expiry_date } = req.body;
-    if (!code || !discount_value) return sendError(res, 'Code and discount value are required.', 400);
+    const { cleanCode, discountType, discountValue, minOrder, maxDisc, expiryDate } = normalizeCouponPayload(req.body);
+    if (!cleanCode || !Number.isFinite(discountValue) || discountValue <= 0) {
+      return sendError(res, 'Code and a positive discount value are required.', 400);
+    }
 
     const result = await query(
       `INSERT INTO coupons (code, discount_type, discount_value, min_order_amount, max_discount, expiry_date, is_active)
        VALUES (?, ?, ?, ?, ?, ?, TRUE)`,
-      [
-        code.toUpperCase().trim(),
-        discount_type || 'percentage',
-        parseFloat(discount_value),
-        min_order_amount ? parseFloat(min_order_amount) : 0,
-        max_discount ? parseFloat(max_discount) : null,
-        expiry_date || null
-      ]
+      [cleanCode, discountType, discountValue, minOrder, maxDisc, expiryDate]
     );
 
-    return sendSuccess(res, { id: result.insertId }, 'Coupon created successfully', 201);
+    invalidatePublicCache();
+    return sendSuccess(res, { id: result.insertId, code: cleanCode }, 'Coupon created successfully', 201);
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return sendError(res, 'Coupon code already exists.', 409);
+    }
+    next(error);
+  }
+}
+
+async function updateCoupon(req, res, next) {
+  try {
+    const { id } = req.params;
+    const existingRows = await query(`SELECT * FROM coupons WHERE id = ? LIMIT 1`, [id]);
+    if (existingRows.length === 0) {
+      return sendError(res, 'Coupon not found.', 404);
+    }
+
+    const current = existingRows[0];
+    const mergedBody = {
+      code: req.body?.code !== undefined ? req.body.code : current.code,
+      discount_type: req.body?.discount_type !== undefined ? req.body.discount_type : current.discount_type,
+      discount_value: req.body?.discount_value !== undefined ? req.body.discount_value : current.discount_value,
+      min_order_amount: req.body?.min_order_amount !== undefined ? req.body.min_order_amount : current.min_order_amount,
+      max_discount: req.body?.max_discount !== undefined ? req.body.max_discount : current.max_discount,
+      expiry_date: req.body?.expiry_date !== undefined ? req.body.expiry_date : current.expiry_date,
+      is_active: req.body?.is_active !== undefined ? req.body.is_active : current.is_active
+    };
+    const { cleanCode, discountType, discountValue, minOrder, maxDisc, expiryDate, isActive } = normalizeCouponPayload(mergedBody);
+
+    if (!cleanCode || !Number.isFinite(discountValue) || discountValue <= 0) {
+      return sendError(res, 'Code and a positive discount value are required.', 400);
+    }
+
+    const dupRows = await query(
+      `SELECT id FROM coupons WHERE UPPER(code) = ? AND id != ? LIMIT 1`,
+      [cleanCode, id]
+    );
+    if (dupRows.length > 0) {
+      return sendError(res, 'Coupon code already exists.', 409);
+    }
+
+    await query(
+      `UPDATE coupons
+       SET code = ?, discount_type = ?, discount_value = ?, min_order_amount = ?, max_discount = ?, expiry_date = ?, is_active = ?
+       WHERE id = ?`,
+      [cleanCode, discountType, discountValue, minOrder, maxDisc, expiryDate, isActive ? 1 : 0, id]
+    );
+
+    const updatedRows = await query(`SELECT * FROM coupons WHERE id = ? LIMIT 1`, [id]);
+    invalidatePublicCache();
+    return sendSuccess(res, updatedRows[0] || { id: Number(id), code: cleanCode }, 'Coupon updated successfully');
+  } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return sendError(res, 'Coupon code already exists.', 409);
+    }
     next(error);
   }
 }
@@ -1031,6 +1114,7 @@ module.exports = {
   updateStoreSettings,
   getCoupons,
   createCoupon,
+  updateCoupon,
   deleteCoupon,
   getAdminStats,
   getDashboardAnalytics,

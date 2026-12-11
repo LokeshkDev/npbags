@@ -2,7 +2,7 @@ import React from 'react';
 import { DepartmentHub } from '../../components/department/DepartmentHub';
 import { getDepartmentInitialData } from '../../lib/department-ssr';
 
-export const revalidate = 60;
+export const revalidate = 15;
 
 export const metadata = {
   title: "Kids' Collection | NP Grand",

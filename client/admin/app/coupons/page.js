@@ -6,19 +6,33 @@ import { Topbar } from '../../components/Topbar';
 import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
-import { getAdminCoupons, createAdminCoupon, deleteAdminCoupon } from '../../lib/api';
+import { getAdminCoupons, createAdminCoupon, updateAdminCoupon, deleteAdminCoupon } from '../../lib/api';
+
+const EMPTY_COUPON_FORM = {
+  code: '',
+  discount_type: 'percentage',
+  discount_value: 10,
+  min_order_amount: 499,
+  max_discount: '',
+  expiry_date: '',
+  is_active: true
+};
+
+function formatDateInput(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim().slice(0, 10);
+  try {
+    return new Date(val).toISOString().slice(0, 10);
+  } catch (_) {
+    return '';
+  }
+}
 
 export default function AdminCouponsPage() {
   const [coupons, setCoupons] = useState([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [formData, setFormData] = useState({
-    code: '',
-    discount_type: 'percentage',
-    discount_value: 10,
-    min_order_amount: 499,
-    max_discount: null,
-    expiry_date: ''
-  });
+  const [editingCoupon, setEditingCoupon] = useState(null);
+  const [formData, setFormData] = useState(EMPTY_COUPON_FORM);
   const [saving, setSaving] = useState(false);
   const couponsPagination = usePagination(coupons, 10);
   const paginatedCoupons = couponsPagination.paginatedItems;
@@ -35,22 +49,52 @@ export default function AdminCouponsPage() {
     loadCoupons();
   }, []);
 
+  const openCreateModal = () => {
+    setEditingCoupon(null);
+    setFormData(EMPTY_COUPON_FORM);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (cpn) => {
+    setEditingCoupon(cpn);
+    setFormData({
+      code: cpn.code || '',
+      discount_type: String(cpn.discount_type || 'percentage').toLowerCase() === 'fixed' ? 'fixed' : 'percentage',
+      discount_value: Number(cpn.discount_value ?? 10),
+      min_order_amount: Number(cpn.min_order_amount ?? 0),
+      max_discount: cpn.max_discount !== null && cpn.max_discount !== undefined ? String(cpn.max_discount) : '',
+      expiry_date: formatDateInput(cpn.expiry_date),
+      is_active: cpn.is_active !== false && cpn.is_active !== 0
+    });
+    setIsModalOpen(true);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await createAdminCoupon({
-        ...formData,
+      const payload = {
         code: formData.code.toUpperCase().trim(),
+        discount_type: formData.discount_type,
         discount_value: Number(formData.discount_value),
-        min_order_amount: Number(formData.min_order_amount),
-        max_discount: formData.max_discount ? Number(formData.max_discount) : null
-      });
+        min_order_amount: formData.min_order_amount !== '' ? Number(formData.min_order_amount) : 0,
+        max_discount: formData.max_discount !== '' && formData.max_discount !== null ? Number(formData.max_discount) : null,
+        expiry_date: formData.expiry_date || null,
+        is_active: Boolean(formData.is_active)
+      };
+
+      if (editingCoupon) {
+        await updateAdminCoupon(editingCoupon.id, payload);
+      } else {
+        await createAdminCoupon(payload);
+      }
+
       setIsModalOpen(false);
-      setFormData({ code: '', discount_type: 'percentage', discount_value: 10, min_order_amount: 499, max_discount: null, expiry_date: '' });
+      setEditingCoupon(null);
+      setFormData(EMPTY_COUPON_FORM);
       loadCoupons();
     } catch (err) {
-      alert(err.message || 'Error creating coupon');
+      alert(err.message || `Error ${editingCoupon ? 'updating' : 'creating'} coupon`);
     } finally {
       setSaving(false);
     }
@@ -83,7 +127,7 @@ export default function AdminCouponsPage() {
             <button
               type="button"
               className="admin-btn admin-btn-primary"
-              onClick={() => setIsModalOpen(true)}
+              onClick={openCreateModal}
             >
               <Icon name="plus" size={16} />
               <span>Create Coupon</span>
@@ -127,18 +171,40 @@ export default function AdminCouponsPage() {
                         {cpn.expiry_date ? new Date(cpn.expiry_date).toLocaleDateString() : 'Never'}
                       </td>
                       <td>
-                        <span className="badge badge-success">Active</span>
+                        {(() => {
+                          const todayStr = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+                          const expStr = cpn.expiry_date ? String(cpn.expiry_date).slice(0, 10) : '';
+                          const isExpired = Boolean(expStr && /^\d{4}-\d{2}-\d{2}$/.test(expStr) && expStr < todayStr);
+                          if (cpn.is_active === false || cpn.is_active === 0) {
+                            return <span className="badge badge-danger">Inactive</span>;
+                          }
+                          if (isExpired) {
+                            return <span className="badge badge-danger">Expired</span>;
+                          }
+                          return <span className="badge badge-success">Active</span>;
+                        })()}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          className="admin-btn admin-btn-outline"
-                          style={{ color: 'var(--brand-red)', borderColor: 'var(--brand-red)', padding: '4px 8px' }}
-                          onClick={() => handleDelete(cpn.id)}
-                          title="Delete Coupon"
-                        >
-                          <Icon name="trash" size={14} />
-                        </button>
+                        <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className="admin-btn admin-btn-outline"
+                            style={{ color: '#065935', borderColor: '#065935', padding: '4px 10px' }}
+                            onClick={() => openEditModal(cpn)}
+                            title="Edit Coupon"
+                          >
+                            <Icon name="edit" size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="admin-btn admin-btn-outline"
+                            style={{ color: 'var(--brand-red)', borderColor: 'var(--brand-red)', padding: '4px 8px' }}
+                            onClick={() => handleDelete(cpn.id)}
+                            title="Delete Coupon"
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -155,11 +221,14 @@ export default function AdminCouponsPage() {
             />
           </div>
 
-          {/* Create Coupon Modal */}
+          {/* Create / Edit Coupon Modal */}
           <Modal
             isOpen={isModalOpen}
-            onClose={() => setIsModalOpen(false)}
-            title="Create New Coupon"
+            onClose={() => {
+              setIsModalOpen(false);
+              setEditingCoupon(null);
+            }}
+            title={editingCoupon ? 'Edit Promo Code' : 'Create New Coupon'}
           >
             <form onSubmit={handleSubmit}>
               <div className="form-group">
@@ -233,11 +302,28 @@ export default function AdminCouponsPage() {
                 />
               </div>
 
+              {editingCoupon && (
+                <div className="form-group" style={{ marginTop: '12px' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13.5px', fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formData.is_active)}
+                      onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
+                      style={{ width: '17px', height: '17px', accentColor: '#065935' }}
+                    />
+                    <span>Coupon Active (allow checkout use)</span>
+                  </label>
+                </div>
+              )}
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px' }}>
                 <button
                   type="button"
                   className="admin-btn admin-btn-outline"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={() => {
+                    setIsModalOpen(false);
+                    setEditingCoupon(null);
+                  }}
                 >
                   Cancel
                 </button>
@@ -247,7 +333,11 @@ export default function AdminCouponsPage() {
                   disabled={saving}
                 >
                   <Icon name="check" size={16} />
-                  <span>{saving ? 'Creating...' : 'Save Coupon'}</span>
+                  <span>
+                    {saving
+                      ? (editingCoupon ? 'Updating...' : 'Creating...')
+                      : (editingCoupon ? 'Update Coupon' : 'Save Coupon')}
+                  </span>
                 </button>
               </div>
             </form>

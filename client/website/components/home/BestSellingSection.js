@@ -5,7 +5,9 @@ import Link from 'next/link';
 import { ProductCard } from '../product/ProductCard';
 import { expandProductsByModel } from '../../lib/variant-utils';
 
-export function BestSellingSection({ products: apiProducts = [] }) {
+export function BestSellingSection({ data, products: apiProducts = [] }) {
+  if (data && data.is_visible === false) return null;
+
   const products = useMemo(() => {
     if (!Array.isArray(apiProducts) || apiProducts.length === 0) return [];
     return expandProductsByModel(apiProducts).slice(0, 16);

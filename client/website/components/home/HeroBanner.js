@@ -6,7 +6,7 @@ import { SmartImage } from '../common/SmartImage';
 
 const DEFAULT_HERO_IMAGE = '/assets/banners/hero-banner.svg';
 
-export function HeroBanner({ data }) {
+export function HeroBanner({ data, fallbackSlides = [] }) {
   if (data && data.is_visible === false) return null;
 
   // Extract up to 3 slides from CMS data
@@ -14,18 +14,18 @@ export function HeroBanner({ data }) {
     ? data.content.slides
     : Array.isArray(data?.slides) && data.slides.length > 0
       ? data.slides
-      : null;
+      : (Array.isArray(fallbackSlides) && fallbackSlides.length > 0 ? fallbackSlides : null);
 
   const slides = rawSlides
-    ? rawSlides.filter((s) => Boolean(s && (s.image || s.banner_image))).slice(0, 3)
+    ? rawSlides.filter((s) => Boolean(s && (s.image || s.image_url || s.banner_image))).slice(0, 3)
     : [];
 
   // Fallback to single banner_image if no slides array
   const finalSlides = slides.length > 0
     ? slides.map((s, idx) => ({
         id: s.id || idx,
-        image: s.image || s.banner_image,
-        link: s.link || s.button_url || '/shop',
+        image: s.image || s.image_url || s.banner_image,
+        link: s.link || s.cta_primary_link || s.link_url || s.button_url || '/shop',
         title: s.title || `NP Grand Banner ${idx + 1}`
       }))
     : [

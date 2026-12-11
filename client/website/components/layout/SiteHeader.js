@@ -145,11 +145,19 @@ function formatMenuLabel(label) {
     .replace(/(^|[\s\-/&])([a-z])/g, (match, separator, character) => separator + character.toUpperCase());
 }
 
+function normalizeMenuUrl(rawUrl) {
+  const cleaned = String(rawUrl || '').trim();
+  if (!cleaned) return '/';
+  if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith('/') || cleaned.startsWith('#')) return cleaned;
+  return `/${cleaned}`;
+}
+
 function normalizeNavItems(items) {
   if (!Array.isArray(items)) return [];
   return items.map((item) => ({
     ...item,
     label: formatMenuLabel(item.label),
+    url: normalizeMenuUrl(item.url),
     sub_items: Array.isArray(item.sub_items) ? normalizeNavItems(item.sub_items) : undefined
   }));
 }
@@ -398,7 +406,8 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
           <div className="container primary-nav__inner">
             <ul className="primary-nav__list">
               {primaryNavItems.map((item, idx) => {
-                const isActive = item.url === '/' ? pathname === '/' : pathname.startsWith(item.url);
+                const targetUrl = item.url || '/';
+                const isActive = targetUrl === '/' ? pathname === '/' : pathname.startsWith(targetUrl.split('?')[0]);
                 const hasSub = Array.isArray(item.sub_items) && item.sub_items.length > 0;
                 return (
                   <li key={idx} className={`nav-item-wrap ${hasSub ? 'nav-item-has-dropdown' : ''}`}>
@@ -481,7 +490,8 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
         <nav className="mobile-drawer-nav">
           <ul className="mobile-drawer-list">
             {primaryNavItems.map((item, idx) => {
-              const isActive = item.url === '/' ? pathname === '/' : pathname.startsWith(item.url);
+              const targetUrl = item.url || '/';
+              const isActive = targetUrl === '/' ? pathname === '/' : pathname.startsWith(targetUrl.split('?')[0]);
               const hasSub = Array.isArray(item.sub_items) && item.sub_items.length > 0;
               const isExpanded = expandedMobileItem === idx;
 

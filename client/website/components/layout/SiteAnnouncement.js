@@ -4,9 +4,11 @@ import React from 'react';
 import Link from 'next/link';
 
 export function SiteAnnouncement({ data }) {
-  if (data && data.is_active === false) return null;
+  if (data && (data.is_visible === false || data.is_active === false)) return null;
 
   const shippingText = data?.shipping_text || 'Free Shipping on Orders Above ₹999';
+  const returnsText = data?.returns_text || 'Easy Returns';
+  const paymentsText = data?.payments_text || 'Secure Payments';
 
   return (
     <aside className="site-announcement" aria-label="Announcement and services">
@@ -30,7 +32,7 @@ export function SiteAnnouncement({ data }) {
               <polyline points="1 4 1 10 7 10" />
               <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
             </svg>
-            <span>Easy Returns</span>
+            <span>{returnsText}</span>
           </span>
 
           <span className="announcement-pipe">|</span>
@@ -40,7 +42,7 @@ export function SiteAnnouncement({ data }) {
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               <path d="m9 12 2 2 4-4" />
             </svg>
-            <span>Secure Payments</span>
+            <span>{paymentsText}</span>
           </span>
         </div>
 

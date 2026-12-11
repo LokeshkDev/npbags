@@ -280,3 +280,121 @@ test('authController.register rejects duplicate phone number including +91 forma
     else delete require.cache[dbPath];
   }
 });
+
+test('validateCoupon rejects expired coupons and caps discounts at max_discount and subtotal', async () => {
+  const dbPath = require.resolve('../src/config/db');
+  const origCacheEntry = require.cache[dbPath];
+
+  const couponsByCode = {
+    EXPIRED10: { code: 'EXPIRED10', discount_type: 'percentage', discount_value: 20, min_order_amount: 0, max_discount: null, expiry_date: '2020-01-01', is_active: 1 },
+    FLAT500: { code: 'FLAT500', discount_type: 'fixed', discount_value: 500, min_order_amount: 100, max_discount: null, expiry_date: '2099-12-31', is_active: 1 },
+    PCT20CAP: { code: 'PCT20CAP', discount_type: 'percentage', discount_value: 20, min_order_amount: 500, max_discount: 150, expiry_date: null, is_active: 1 }
+  };
+
+  const mockQuery = async (sql, params = []) => {
+    if (/FROM coupons WHERE UPPER\(code\) = UPPER\(\?\)/i.test(sql)) {
+      const hit = couponsByCode[String(params[0] || '').toUpperCase()];
+      return hit ? [hit] : [];
+    }
+    throw new Error(`Unexpected SQL in coupon test: ${sql}`);
+  };
+
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { query: mockQuery } };
+  const orderCtrlPath = require.resolve('../src/controllers/orderController');
+  delete require.cache[orderCtrlPath];
+
+  try {
+    const orderController = require('../src/controllers/orderController');
+    const runValidate = (body) =>
+      new Promise((resolve, reject) => {
+        const res = {
+          statusCode: 200,
+          status(code) { this.statusCode = code; return this; },
+          json(payload) { resolve({ statusCode: this.statusCode, payload }); }
+        };
+        orderController.validateCoupon({ body }, res, reject);
+      });
+
+    const expiredRes = await runValidate({ code: 'EXPIRED10', subtotal: 1000 });
+    assert.equal(expiredRes.statusCode, 400);
+    assert.match(expiredRes.payload.message, /expired/i);
+
+    const flatCapRes = await runValidate({ code: 'FLAT500', subtotal: 320 });
+    assert.equal(flatCapRes.statusCode, 200);
+    assert.equal(flatCapRes.payload.data.discount_amount, 320);
+
+    const pctCapRes = await runValidate({ code: 'PCT20CAP', subtotal: 2000 });
+    assert.equal(pctCapRes.statusCode, 200);
+    assert.equal(pctCapRes.payload.data.discount_amount, 150);
+  } finally {
+    delete require.cache[orderCtrlPath];
+    if (origCacheEntry) require.cache[dbPath] = origCacheEntry;
+    else delete require.cache[dbPath];
+  }
+});
+
+test('settingsController.updateCoupon updates existing promo codes and rejects duplicate code', async () => {
+  const dbPath = require.resolve('../src/config/db');
+  const origCacheEntry = require.cache[dbPath];
+
+  const rows = [
+    { id: 1, code: 'WELCOME10', discount_type: 'percentage', discount_value: 10, min_order_amount: 499, max_discount: 200, expiry_date: null, is_active: 1 },
+    { id: 2, code: 'VIP20', discount_type: 'fixed', discount_value: 200, min_order_amount: 1000, max_discount: null, expiry_date: '2027-01-01', is_active: 1 }
+  ];
+
+  const mockQuery = async (sql, params = []) => {
+    if (/SELECT \* FROM coupons WHERE id = \? LIMIT 1/i.test(sql)) {
+      const hit = rows.find((r) => Number(r.id) === Number(params[0]));
+      return hit ? [{ ...hit }] : [];
+    }
+    if (/SELECT id FROM coupons WHERE UPPER\(code\) = \? AND id != \? LIMIT 1/i.test(sql)) {
+      const hit = rows.find((r) => r.code.toUpperCase() === String(params[0]).toUpperCase() && Number(r.id) !== Number(params[1]));
+      return hit ? [{ id: hit.id }] : [];
+    }
+    if (/UPDATE coupons/i.test(sql)) {
+      const target = rows.find((r) => Number(r.id) === Number(params[7]));
+      target.code = params[0];
+      target.discount_type = params[1];
+      target.discount_value = params[2];
+      target.min_order_amount = params[3];
+      target.max_discount = params[4];
+      target.expiry_date = params[5];
+      target.is_active = params[6];
+      return { affectedRows: 1 };
+    }
+    throw new Error(`Unexpected SQL in updateCoupon test: ${sql}`);
+  };
+
+  require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { query: mockQuery } };
+  const ctrlPath = require.resolve('../src/controllers/settingsController');
+  delete require.cache[ctrlPath];
+
+  try {
+    const settingsController = require('../src/controllers/settingsController');
+    const run = (params, body) =>
+      new Promise((resolve, reject) => {
+        const res = {
+          statusCode: 200,
+          status(code) { this.statusCode = code; return this; },
+          json(payload) { resolve({ statusCode: this.statusCode, payload }); }
+        };
+        settingsController.updateCoupon({ params, body }, res, reject);
+      });
+
+    const dup = await run({ id: 1 }, { code: 'vip20', discount_value: 15 });
+    assert.equal(dup.statusCode, 409);
+
+    const updated = await run(
+      { id: 1 },
+      { code: 'festive15', discount_type: 'percentage', discount_value: 15, min_order_amount: 0, max_discount: null, expiry_date: '2027-06-30', is_active: false }
+    );
+    assert.equal(updated.statusCode, 200);
+    assert.equal(updated.payload.data.code, 'FESTIVE15');
+    assert.equal(updated.payload.data.discount_value, 15);
+    assert.equal(updated.payload.data.is_active, 0);
+  } finally {
+    delete require.cache[ctrlPath];
+    if (origCacheEntry) require.cache[dbPath] = origCacheEntry;
+    else delete require.cache[dbPath];
+  }
+});

@@ -811,7 +811,23 @@ export default function CheckoutPage() {
               </button>
             </div>
             {couponError && <p style={{ color: 'var(--brand-red)', fontSize: '12px', marginBottom: '12px' }}>{couponError}</p>}
-            {appliedCoupon && <p style={{ color: 'var(--brand-green)', fontSize: '12px', marginBottom: '12px' }}>Coupon &apos;{appliedCoupon}&apos; applied (-₹{couponDiscount.toFixed(2)})</p>}
+            {appliedCoupon && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', color: 'var(--brand-green)', fontSize: '12px', marginBottom: '12px' }}>
+                <span>Coupon &apos;{appliedCoupon}&apos; applied (-₹{couponDiscount.toFixed(2)})</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppliedCoupon(null);
+                    setCouponDiscount(0);
+                    setCouponCode('');
+                    setCouponError('');
+                  }}
+                  style={{ background: 'none', border: 'none', color: '#c8102e', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
+                >
+                  Remove
+                </button>
+              </div>
+            )}
 
             {/* Price Calculations */}
             <div style={{ borderTop: '1px solid var(--line)', paddingTop: '16px', display: 'grid', gap: '8px', fontSize: '14px' }}>

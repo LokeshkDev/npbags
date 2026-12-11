@@ -390,6 +390,7 @@ async function updateCMSSection(req, res, next) {
       );
     }
 
+    invalidatePublicCache();
     return sendSuccess(res, { section_key }, `Section '${section_key}' updated successfully`);
   } catch (error) {
     next(error);
@@ -410,6 +411,7 @@ async function reorderCMSSections(req, res, next) {
       )
     );
 
+    invalidatePublicCache();
     return sendSuccess(res, { order }, 'Homepage sections placement updated successfully');
   } catch (error) {
     next(error);

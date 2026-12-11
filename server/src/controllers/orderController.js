@@ -255,16 +255,9 @@ async function buildOrderDraft({
     );
 
     if (coupons.length > 0) {
-      const c = coupons[0];
-      if (subtotal >= parseFloat(c.min_order_amount)) {
-        if (c.discount_type === 'percentage') {
-          discount = (subtotal * parseFloat(c.discount_value)) / 100;
-          if (c.max_discount && discount > parseFloat(c.max_discount)) {
-            discount = parseFloat(c.max_discount);
-          }
-        } else {
-          discount = parseFloat(c.discount_value);
-        }
+      const evaluated = evaluateCouponDiscount(coupons[0], subtotal);
+      if (evaluated.valid) {
+        discount = evaluated.discount;
       }
     }
   }
@@ -760,6 +753,51 @@ async function getMyOrders(req, res, next) {
   }
 }
 
+function getTodayIstDateString() {
+  return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function evaluateCouponDiscount(coupon, subtotal) {
+  if (!coupon || coupon.is_active === false || Number(coupon.is_active) === 0) {
+    return { valid: false, message: 'Invalid or inactive coupon code.', discount: 0 };
+  }
+
+  if (coupon.expiry_date) {
+    const expiryStr = coupon.expiry_date instanceof Date
+      ? coupon.expiry_date.toISOString().slice(0, 10)
+      : String(coupon.expiry_date).trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(expiryStr) && expiryStr < getTodayIstDateString()) {
+      return { valid: false, message: 'This coupon code has expired.', discount: 0 };
+    }
+  }
+
+  const parsedSubtotal = Number.isFinite(Number(subtotal)) ? Math.max(0, parseFloat(subtotal)) : 0;
+  const minOrder = Number.isFinite(Number(coupon.min_order_amount)) ? Math.max(0, parseFloat(coupon.min_order_amount)) : 0;
+
+  if (parsedSubtotal < minOrder) {
+    return {
+      valid: false,
+      message: `Minimum order amount of ₹${minOrder} required for this coupon.`,
+      discount: 0
+    };
+  }
+
+  const discountVal = Number.isFinite(Number(coupon.discount_value)) ? Math.max(0, parseFloat(coupon.discount_value)) : 0;
+  let discount = String(coupon.discount_type || '').toLowerCase() === 'percentage'
+    ? (parsedSubtotal * discountVal) / 100
+    : discountVal;
+
+  const maxDiscount = coupon.max_discount !== null && coupon.max_discount !== undefined && coupon.max_discount !== ''
+    ? parseFloat(coupon.max_discount)
+    : null;
+  if (maxDiscount !== null && Number.isFinite(maxDiscount) && maxDiscount >= 0 && discount > maxDiscount) {
+    discount = maxDiscount;
+  }
+
+  discount = Math.min(parsedSubtotal, Math.max(0, Math.round(discount * 100) / 100));
+  return { valid: true, message: 'Coupon applied successfully', discount };
+}
+
 async function validateCoupon(req, res, next) {
   try {
     const { code, subtotal = 0 } = req.body;
@@ -767,7 +805,7 @@ async function validateCoupon(req, res, next) {
 
     const coupons = await query(
       `SELECT * FROM coupons WHERE UPPER(code) = UPPER(?) AND is_active = TRUE`,
-      [code.trim()]
+      [String(code).trim()]
     );
 
     if (coupons.length === 0) {
@@ -775,32 +813,17 @@ async function validateCoupon(req, res, next) {
     }
 
     const coupon = coupons[0];
-    const parsedSubtotal = parseFloat(subtotal);
-
-    if (parsedSubtotal < parseFloat(coupon.min_order_amount)) {
-      return sendError(
-        res,
-        `Minimum order amount of ₹${coupon.min_order_amount} required for this coupon.`,
-        400
-      );
-    }
-
-    let discount = 0;
-    if (coupon.discount_type === 'percentage') {
-      discount = (parsedSubtotal * parseFloat(coupon.discount_value)) / 100;
-      if (coupon.max_discount && discount > parseFloat(coupon.max_discount)) {
-        discount = parseFloat(coupon.max_discount);
-      }
-    } else {
-      discount = parseFloat(coupon.discount_value);
+    const evaluation = evaluateCouponDiscount(coupon, subtotal);
+    if (!evaluation.valid) {
+      return sendError(res, evaluation.message, 400);
     }
 
     return sendSuccess(res, {
       code: coupon.code,
       discount_type: coupon.discount_type,
       discount_value: coupon.discount_value,
-      discount_amount: discount
-    }, 'Coupon applied successfully');
+      discount_amount: evaluation.discount
+    }, evaluation.message);
   } catch (error) {
     next(error);
   }

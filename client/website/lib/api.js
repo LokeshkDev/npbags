@@ -9,13 +9,13 @@ async function safeFetch(endpoint, options = {}, fallback = null) {
     const url = `${API_BASE}${endpoint}`;
     const method = String(options.method || 'GET').toUpperCase();
     const hasAuth = Boolean(options.headers && (options.headers.Authorization || options.headers.authorization));
-    const { revalidateSeconds, ...fetchOptions } = options;
+    const { revalidateSeconds, tags, ...fetchOptions } = options;
 
     const cacheConfig =
       method !== 'GET' || hasAuth || fetchOptions.cache === 'no-store'
         ? { cache: 'no-store' }
         : typeof revalidateSeconds === 'number' && revalidateSeconds > 0
-          ? { next: { revalidate: revalidateSeconds } }
+          ? { next: { revalidate: revalidateSeconds, ...(Array.isArray(tags) && tags.length > 0 ? { tags } : {}) } }
           : { cache: 'no-store' };
 
     // Prevent slow origin spikes from hitting Vercel 10s Serverless timeout during SSR/ISR
@@ -55,7 +55,7 @@ async function safeFetch(endpoint, options = {}, fallback = null) {
 }
 
 export const getCMSSections = cache(async () => {
-  return safeFetch('/cms/sections', { revalidateSeconds: 300 }, DEMO_CMS_SECTIONS);
+  return safeFetch('/cms/sections', { revalidateSeconds: 15, tags: ['cms'] }, DEMO_CMS_SECTIONS);
 });
 
 export async function getDeliverySettings(options = {}) {
@@ -63,7 +63,7 @@ export async function getDeliverySettings(options = {}) {
 }
 
 export async function getStoreSettings() {
-  return safeFetch('/settings', { revalidateSeconds: 300 }, DEMO_SETTINGS);
+  return safeFetch('/settings', { revalidateSeconds: 15, tags: ['settings'] }, DEMO_SETTINGS);
 }
 
 export async function getProducts(params = {}) {
@@ -72,21 +72,21 @@ export async function getProducts(params = {}) {
   const query = new URLSearchParams(finalParams).toString();
   const endpoint = `/products${query ? `?${query}` : ''}`;
   const fallback = { products: [], pagination: { total: 0, page: 1, limit: 24, pages: 1 } };
-  return safeFetch(endpoint, { revalidateSeconds: 60 }, fallback);
+  return safeFetch(endpoint, { revalidateSeconds: 15, tags: ['products'] }, fallback);
 }
 
 export async function getProductByIdOrSlug(idOrSlug) {
-  return safeFetch(`/products/${idOrSlug}`, { revalidateSeconds: 60 }, null);
+  return safeFetch(`/products/${idOrSlug}`, { revalidateSeconds: 15, tags: ['products'] }, null);
 }
 
 export async function getCategories(params = {}) {
   const query = new URLSearchParams(params).toString();
   const endpoint = `/categories${query ? `?${query}` : ''}`;
-  return safeFetch(endpoint, { revalidateSeconds: 300 }, DEMO_CATEGORIES);
+  return safeFetch(endpoint, { revalidateSeconds: 15, tags: ['categories'] }, DEMO_CATEGORIES);
 }
 
 export async function getBanners() {
-  return safeFetch('/banners', { revalidateSeconds: 300 }, []);
+  return safeFetch('/banners', { revalidateSeconds: 15, tags: ['banners'] }, []);
 }
 
 export async function createOrder(orderData, token = null) {

@@ -178,11 +178,15 @@ function ShopContent({
 
   // Dynamic Banner Click Redirect Link
   const activeBannerLink = useMemo(() => {
-    if (activeCategoryObj?.banner_link) return activeCategoryObj.banner_link;
-    if (parentCategoryObj?.banner_link) return parentCategoryObj.banner_link;
-    const shopBannerLink = typeof pageBannerData === 'object' ? pageBannerData?.link : '';
-    if (shopBannerLink) return shopBannerLink;
-    return null;
+    const raw =
+      activeCategoryObj?.banner_link ||
+      parentCategoryObj?.banner_link ||
+      (typeof pageBannerData === 'object' ? pageBannerData?.link : '') ||
+      '';
+    const trimmed = String(raw).trim();
+    if (!trimmed) return null;
+    if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) return trimmed;
+    return `/${trimmed}`;
   }, [activeCategoryObj, parentCategoryObj, pageBannerData]);
 
   // Dynamic Banner Title resolution
