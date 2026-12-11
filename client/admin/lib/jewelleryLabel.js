@@ -131,7 +131,7 @@ export const JEWELLERY_TAG_CSS = `
   flex-direction: column;
   align-items: flex-start;
   justify-content: flex-start;
-  padding: 1.5mm 0.8mm 0.8mm 1.25mm;
+  padding: 1.5mm 1.3mm 0.8mm 1.25mm;
   overflow: hidden;
 }
 .npg-jewel-bars {
@@ -159,30 +159,29 @@ export const JEWELLERY_TAG_CSS = `
   align-items: center;
   gap: 0.8mm;
   margin-top: 0.45mm;
+  overflow: hidden;
 }
 .npg-jewel-human {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   font-family: 'Courier New', Courier, monospace;
-  font-size: 5pt;
+  font-size: 4.6pt;
   font-weight: 800;
-  letter-spacing: 0.1px;
+  letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+}
+.npg-jewel-alias {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 4.3pt;
+  font-weight: 800;
+  letter-spacing: -0.15px;
   line-height: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 58%;
-}
-.npg-jewel-alias {
-  flex: 0 1 auto;
-  font-family: Arial, Helvetica, sans-serif;
-  font-size: 4.9pt;
-  font-weight: 800;
-  line-height: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: clip;
   text-align: right;
-  max-width: 42%;
 }
 .npg-jewel-divider {
   flex: 0 0 0.4mm;
@@ -252,9 +251,10 @@ export function renderJewelleryStickerHTML(item, options = {}) {
     ? ` style="transform:translate(${offsetX}mm,${offsetY}mm);"`
     : '';
 
-  const aliasText = fields.arrivalCode ? String(fields.arrivalCode).trim().slice(0, 14) : '';
+  const aliasText = fields.arrivalCode ? String(fields.arrivalCode).trim().slice(0, 18) : '';
+  const aliasStyleAttr = aliasText.length >= 11 ? ' style="font-size:3.8pt;"' : '';
   const arrivalHtml = aliasText
-    ? `<span class="npg-jewel-alias">${escapeHtml(aliasText)}</span>`
+    ? `<span class="npg-jewel-alias"${aliasStyleAttr}>${escapeHtml(aliasText)}</span>`
     : '';
 
   const productTitle = String(fields.productName || '').trim().slice(0, 34);
@@ -498,7 +498,9 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
     const mrp = cleanTsplText(fields.mrp || '-');
     const mrpTruncated = mrp.length > 8 ? mrp.slice(0, 8) : mrp;
     const barcodeDisplay = barcode.slice(0, 16);
-    const maxAliasChars = Math.max(0, Math.min(14, Math.floor((220 - barcodeDisplay.length * 8) / 8)));
+    const aliasRight = dividerX - 10; // 1.25mm clear gap before divider line
+    const aliasLeftMin = barX + barcodeDisplay.length * 8 + 8;
+    const maxAliasChars = Math.max(0, Math.min(18, Math.floor((aliasRight - aliasLeftMin) / 8)));
     const aliasText = maxAliasChars > 0 ? cleanTsplText(fields.arrivalCode).slice(0, maxAliasChars) : '';
     const productTitle = cleanTsplText(fields.productName).slice(0, 34);
 
@@ -506,7 +508,7 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
     pushText(`BARCODE ${barX},${contentTop},"128",${barHeight},0,0,${narrow},${wide},"${barcode}"`);
     pushText(`TEXT ${barX},${humanY},"1",0,1,1,"${barcodeDisplay}"`);
     if (aliasText) {
-      const aliasX = Math.max(barX + barcodeDisplay.length * 8 + 8, (dividerX - 6) - aliasText.length * 8);
+      const aliasX = Math.max(aliasLeftMin, aliasRight - aliasText.length * 8);
       pushText(`TEXT ${aliasX},${humanY},"1",0,1,1,"${aliasText}"`);
     }
     pushText(`BAR ${dividerX},${contentTop},2,60`);

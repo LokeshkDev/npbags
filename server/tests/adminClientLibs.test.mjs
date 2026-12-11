@@ -73,8 +73,17 @@ test('barcodeLabel.js renders the 80x12mm jewellery tag with barcode, human-read
   assert.ok(html.includes('MRP:&#8377;349'));
   assert.ok(html.includes('npg-jewel-tail'));
   assert.ok(html.includes('npg-jewel-info-row'));
-  assert.ok(html.includes('<span class="npg-jewel-alias">C111N47</span>'));
+  assert.ok(html.includes('C111N47'));
+  assert.ok(html.includes('npg-jewel-alias'));
   assert.ok(html.includes('<div class="npg-jewel-meta">NP BAND</div>'));
+
+  const longAliasHtml = await label.buildStickerPrintHtml(
+    [{ barcode: 'NP-1072', product_name: 'SOFT TOY', purchase_rate_alias: 'TY2TONM0945', mrp: 3949 }],
+    1,
+    { stickerType: 'jewellery_80x12' }
+  );
+  assert.ok(longAliasHtml.includes('TY2TONM0945'));
+  assert.ok(longAliasHtml.includes('font-size:3.8pt'));
 
   const normalHtml = await label.buildStickerPrintHtml([sample], 3, { stickerType: 'normal_35x25' });
   assert.ok(normalHtml.includes('size: 110mm 25mm'));
@@ -211,7 +220,7 @@ test('buildJewelleryTspl emits TE244 80x12mm commands with Rupee BITMAP, human-r
   // OffsetX +0.5mm = +4 dots; OffsetY -0.5mm pulls the 1.5mm (12-dot) top margin up to 8 dots
   assert.ok(out.tsplPreview.includes('BARCODE 14,8,"128",44,0,0,2,4,"00041234"'));
   assert.ok(out.tsplPreview.includes('TEXT 14,56,"1",0,1,1,"00041234"'));
-  assert.ok(out.tsplPreview.includes('TEXT 170,56,"1",0,1,1,"HB2281102"'));
+  assert.ok(out.tsplPreview.includes('TEXT 166,56,"1",0,1,1,"HB2281102"'));
   assert.ok(out.tsplPreview.includes('BAR 248,8,2,60'));
   assert.ok(out.tsplPreview.includes('TEXT 254,8,"2",0,1,1,"MRP:"'));
   assert.ok(out.tsplPreview.includes('BITMAP 302,8,2,18,0,<RUPEE_BITMAP>'));
