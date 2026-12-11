@@ -1,6 +1,50 @@
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { processUploadedFile } = require('../middleware/upload');
+const { invalidatePublicCache } = require('../utils/publicCache');
+
+let launchScreenColsEnsured = false;
+let ensureLaunchColsPromise = null;
+
+async function ensureLaunchScreenColumns(queryFn = query) {
+  if (launchScreenColsEnsured && queryFn === query) return;
+
+  const runEnsure = async () => {
+    const enabledCols = await queryFn("SHOW COLUMNS FROM store_settings LIKE 'launch_screen_enabled'");
+    if (!Array.isArray(enabledCols) || enabledCols.length === 0) {
+      try {
+        await queryFn('ALTER TABLE store_settings ADD COLUMN launch_screen_enabled TINYINT(1) NOT NULL DEFAULT 0');
+      } catch (err) {
+        if (err?.code !== 'ER_DUP_FIELDNAME') throw err;
+      }
+    }
+
+    const versionCols = await queryFn("SHOW COLUMNS FROM store_settings LIKE 'launch_screen_version'");
+    if (!Array.isArray(versionCols) || versionCols.length === 0) {
+      try {
+        await queryFn('ALTER TABLE store_settings ADD COLUMN launch_screen_version BIGINT NOT NULL DEFAULT 1');
+      } catch (err) {
+        if (err?.code !== 'ER_DUP_FIELDNAME') throw err;
+      }
+    }
+  };
+
+  if (queryFn !== query) {
+    await runEnsure();
+    return;
+  }
+
+  if (!ensureLaunchColsPromise) {
+    ensureLaunchColsPromise = runEnsure()
+      .then(() => {
+        launchScreenColsEnsured = true;
+      })
+      .finally(() => {
+        ensureLaunchColsPromise = null;
+      });
+  }
+  await ensureLaunchColsPromise;
+}
 
 async function getStoreSettings(req, res, next) {
   try {
@@ -876,6 +920,112 @@ async function getTelemetryBucketBills(req, res, next) {
   }
 }
 
+async function getLaunchScreenStatus(req, res, next) {
+  try {
+    const db = require('../config/db');
+    await ensureLaunchScreenColumns(db.query);
+    const rows = await db.query(
+      'SELECT launch_screen_enabled, launch_screen_version FROM store_settings WHERE id = 1 LIMIT 1'
+    );
+    const row = rows[0] || {};
+    return sendSuccess(res, {
+      enabled: Number(row.launch_screen_enabled || 0) === 1,
+      version: String(row.launch_screen_version || '1')
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateLaunchScreenStatus(req, res, next) {
+  try {
+    const db = require('../config/db');
+    await ensureLaunchScreenColumns(db.query);
+
+    const rawEnabled = req.body?.enabled;
+    if (rawEnabled === undefined || rawEnabled === null) {
+      return sendError(res, 400, 'enabled boolean is required');
+    }
+
+    const nextEnabled =
+      rawEnabled === true ||
+      rawEnabled === 1 ||
+      rawEnabled === '1' ||
+      String(rawEnabled).toLowerCase() === 'true';
+
+    if (nextEnabled) {
+      const nextVersion = Date.now();
+      const result = await db.query(
+        'UPDATE store_settings SET launch_screen_enabled = 1, launch_screen_version = ? WHERE id = 1',
+        [nextVersion]
+      );
+      if (!result || Number(result.affectedRows || 0) === 0) {
+        await db.query(
+          "INSERT INTO store_settings (id, store_name, launch_screen_enabled, launch_screen_version) VALUES (1, 'NP Grand Artisans', 1, ?)",
+          [nextVersion]
+        );
+      }
+      invalidatePublicCache();
+      return sendSuccess(
+        res,
+        { enabled: true, version: String(nextVersion) },
+        'Storefront launch screen enabled'
+      );
+    }
+
+    await db.query(
+      'UPDATE store_settings SET launch_screen_enabled = 0 WHERE id = 1'
+    );
+    const rows = await db.query(
+      'SELECT launch_screen_version FROM store_settings WHERE id = 1 LIMIT 1'
+    );
+    const version = String(rows[0]?.launch_screen_version || '1');
+    invalidatePublicCache();
+    return sendSuccess(
+      res,
+      { enabled: false, version },
+      'Storefront launch screen disabled'
+    );
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function completeLaunchScreen(req, res, next) {
+  try {
+    const db = require('../config/db');
+    await ensureLaunchScreenColumns(db.query);
+
+    const versionRaw = req.body?.version;
+    const versionNum = versionRaw !== undefined && versionRaw !== null && String(versionRaw).trim() !== ''
+      ? Number(versionRaw)
+      : null;
+
+    if (Number.isFinite(versionNum) && versionNum > 0) {
+      await db.query(
+        'UPDATE store_settings SET launch_screen_enabled = 0 WHERE id = 1 AND launch_screen_enabled = 1 AND launch_screen_version = ?',
+        [versionNum]
+      );
+    } else {
+      await db.query(
+        'UPDATE store_settings SET launch_screen_enabled = 0 WHERE id = 1 AND launch_screen_enabled = 1'
+      );
+    }
+
+    invalidatePublicCache();
+    const rows = await db.query(
+      'SELECT launch_screen_enabled, launch_screen_version FROM store_settings WHERE id = 1 LIMIT 1'
+    );
+    const row = rows[0] || {};
+    return sendSuccess(res, {
+      enabled: Number(row.launch_screen_enabled || 0) === 1,
+      version: String(row.launch_screen_version || '1')
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getStoreSettings,
   updateStoreSettings,
@@ -884,6 +1034,10 @@ module.exports = {
   deleteCoupon,
   getAdminStats,
   getDashboardAnalytics,
-  getTelemetryBucketBills
+  getTelemetryBucketBills,
+  ensureLaunchScreenColumns,
+  getLaunchScreenStatus,
+  updateLaunchScreenStatus,
+  completeLaunchScreen
 };
 

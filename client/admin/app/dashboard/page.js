@@ -15,6 +15,8 @@ import {
   getAdminTelemetryBucketBills,
   getAdminProductAgingAlerts,
   getAdminBranches,
+  getAdminLaunchScreen,
+  updateAdminLaunchScreen,
   updateAdminBranchProductStock,
   pushAdminStockToMainBranch,
   resolveAdminImageUrl
@@ -50,6 +52,12 @@ export default function AdminDashboardPage() {
   const [soldProductsSort, setSoldProductsSort] = useState('qty_desc'); // 'qty_desc' | 'revenue_desc' | 'name_asc'
   const [previewProductImage, setPreviewProductImage] = useState(null);
   const [viewingBill, setViewingBill] = useState(null);
+  const [launchScreen, setLaunchScreen] = useState({
+    enabled: false,
+    version: '1',
+    loading: true,
+    saving: false
+  });
 
   // Aging alerts state (Products in stock > 60 days)
   const [agingData, setAgingData] = useState({
@@ -197,6 +205,39 @@ export default function AdminDashboardPage() {
       .finally(() => setLoadingAging(false));
   }, []);
 
+  const fetchLaunchScreenStatus = useCallback(() => {
+    getAdminLaunchScreen()
+      .then((res) => {
+        setLaunchScreen((prev) => ({
+          ...prev,
+          enabled: Boolean(res?.enabled),
+          version: String(res?.version || '1'),
+          loading: false
+        }));
+      })
+      .catch(() => {
+        setLaunchScreen((prev) => ({ ...prev, loading: false }));
+      });
+  }, []);
+
+  const handleToggleLaunchScreen = useCallback(async () => {
+    if (launchScreen.loading || launchScreen.saving) return;
+    const nextEnabled = !launchScreen.enabled;
+    setLaunchScreen((prev) => ({ ...prev, saving: true }));
+    try {
+      const res = await updateAdminLaunchScreen(nextEnabled);
+      setLaunchScreen({
+        enabled: Boolean(res?.enabled ?? nextEnabled),
+        version: String(res?.version || Date.now()),
+        loading: false,
+        saving: false
+      });
+    } catch (err) {
+      setLaunchScreen((prev) => ({ ...prev, saving: false }));
+      alert(err?.message || 'Failed to update launch screen setting.');
+    }
+  }, [launchScreen.enabled, launchScreen.loading, launchScreen.saving]);
+
   useEffect(() => {
     fetchAnalytics();
   }, [fetchAnalytics]);
@@ -204,6 +245,17 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     fetchAgingAlerts();
   }, [fetchAgingAlerts]);
+
+  useEffect(() => {
+    fetchLaunchScreenStatus();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchLaunchScreenStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [fetchLaunchScreenStatus]);
 
   // Real-time synchronization: refresh data whenever orders are placed or edited
   useEffect(() => {
@@ -447,9 +499,87 @@ export default function AdminDashboardPage() {
                 <span>OPEN POS BILLING [F2]</span>
               </button>
 
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  borderRadius: '7px',
+                  border: launchScreen.enabled ? '1.5px solid #d97706' : '1.5px solid #cbd5e1',
+                  background: launchScreen.enabled ? '#fffbeb' : '#ffffff',
+                  overflow: 'hidden',
+                  boxShadow: launchScreen.enabled ? '0 2px 8px rgba(217, 119, 6, 0.18)' : 'none'
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleToggleLaunchScreen}
+                  disabled={launchScreen.loading || launchScreen.saving}
+                  style={{
+                    background: 'transparent',
+                    color: launchScreen.enabled ? '#92400e' : '#334155',
+                    border: 'none',
+                    padding: '8px 12px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: launchScreen.loading || launchScreen.saving ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                  title={
+                    launchScreen.enabled
+                      ? 'Storefront Launch Curtain is ACTIVE (click to disable)'
+                      : 'Storefront Launch Curtain is OFF (click to enable again)'
+                  }
+                >
+                  <span
+                    style={{
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '999px',
+                      background: launchScreen.loading
+                        ? '#94a3b8'
+                        : launchScreen.enabled
+                          ? '#10b981'
+                          : '#94a3b8',
+                      display: 'inline-block'
+                    }}
+                  />
+                  <span>
+                    {launchScreen.saving
+                      ? 'Updating...'
+                      : launchScreen.loading
+                        ? 'Launch Screen...'
+                        : launchScreen.enabled
+                          ? 'Launch Screen: ON (Disable)'
+                          : 'Launch Screen: OFF (Enable)'}
+                  </span>
+                </button>
+                <a
+                  href={`${process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000'}/?launch=1`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    borderLeft: launchScreen.enabled ? '1px solid #fde68a' : '1px solid #e2e8f0',
+                    padding: '8px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    color: '#065935',
+                    textDecoration: 'none',
+                    background: 'rgba(6, 89, 53, 0.04)'
+                  }}
+                  title="Preview launch curtain & fireworks animation on storefront"
+                >
+                  Preview ↗
+                </a>
+              </div>
+
               <button
                 type="button"
-                onClick={fetchAnalytics}
+                onClick={() => {
+                  fetchAnalytics();
+                  fetchLaunchScreenStatus();
+                }}
                 style={{
                   background: '#ffffff',
                   color: '#334155',

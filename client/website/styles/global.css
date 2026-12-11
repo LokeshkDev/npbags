@@ -160,3 +160,12 @@ p { margin: 0; color: var(--muted); }
   .section-heading { align-items: start; flex-direction: column; margin-bottom: 20px; }
   .btn { padding: 13px 19px; min-height: 44px; font-size: 12px; }
 }
+
+/* Pre-hydration veil for first-time launch visitors (never applied once launched) */
+html.np-launch-pending body {
+  background: #022416;
+  overflow: hidden;
+}
+html.np-launch-pending body > *:not(.np-launch-overlay) {
+  visibility: hidden;
+}

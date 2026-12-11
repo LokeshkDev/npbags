@@ -24,6 +24,10 @@ const QuickViewModal = dynamic(
   () => import('../components/layout/QuickViewModal').then((m) => m.QuickViewModal),
   { ssr: false }
 );
+const GrandLaunchOverlay = dynamic(
+  () => import('../components/layout/GrandLaunchOverlay').then((m) => m.GrandLaunchOverlay),
+  { ssr: false }
+);
 
 const fraunces = Fraunces({
   subsets: ['latin'],
@@ -88,6 +92,11 @@ export default async function RootLayout({ children }) {
   return (
     <html lang="en" className={fontClasses} suppressHydrationWarning>
       <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: "(function(){try{var p=new URLSearchParams(location.search);if(p.get('launch')==='1'||p.get('relaunch')==='1'||localStorage.getItem('npgrand_launch_cached_active_v1')==='1'){document.documentElement.classList.add('np-launch-pending');setTimeout(function(){document.documentElement.classList.remove('np-launch-pending');},2500);}}catch(e){}})();"
+          }}
+        />
         <link rel="preconnect" href={R2_ORIGIN} crossOrigin="anonymous" />
         <link rel="dns-prefetch" href={R2_ORIGIN} />
         {API_ORIGIN && (
@@ -108,6 +117,7 @@ export default async function RootLayout({ children }) {
                 <SiteFooter data={sections?.footer_section} />
                 <CartDrawer />
                 <QuickViewModal />
+                <GrandLaunchOverlay />
                 <Toast />
               </QuickViewProvider>
             </WishlistProvider>

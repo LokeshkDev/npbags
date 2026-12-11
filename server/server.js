@@ -21,7 +21,12 @@ const contactRoutes = require('./src/routes/contactRoutes');
 const barcodeRoutes = require('./src/routes/barcodeRoutes');
 const branchRoutes = require('./src/routes/branchRoutes');
 const adminRoutes = require('./src/routes/adminRoutes');
-const { getStoreSettings } = require('./src/controllers/settingsController');
+const {
+  getStoreSettings,
+  ensureLaunchScreenColumns,
+  getLaunchScreenStatus,
+  completeLaunchScreen
+} = require('./src/controllers/settingsController');
 const brandController = require('./src/controllers/brandController');
 const { publicCacheMiddleware, invalidatePublicCache } = require('./src/utils/publicCache');
 
@@ -173,7 +178,9 @@ app.get('/api/health', noStorePrivate, (req, res) => {
   });
 });
 
-// Settings & public routes (short edge/in-memory cache for fast storefront TTFB)
+// Settings & public routes (short edge/in-memory cache for fast storefront TTFB; launch screen stays uncached)
+app.get('/api/settings/launch-screen', noStorePrivate, getLaunchScreenStatus);
+app.post('/api/settings/launch-screen/complete', noStorePrivate, completeLaunchScreen);
 app.get('/api/settings', publicCacheMiddleware(120, 600), getStoreSettings);
 app.get('/api/brands', publicCacheMiddleware(120, 600), brandController.getAllBrands);
 
@@ -209,6 +216,7 @@ async function startServer() {
     await ensurePrintQueueTables();
     const { migratePerfIndexes } = require('./src/scripts/migrate-perf-indexes');
     await migratePerfIndexes();
+    await ensureLaunchScreenColumns();
   } catch (migErr) {
     console.warn('[DB Auto-Migration] Warning during startup table check:', migErr.message);
   }

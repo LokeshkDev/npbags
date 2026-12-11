@@ -33,6 +33,10 @@ router.get('/stats', settingsController.getAdminStats);
 router.get('/stats/analytics', settingsController.getDashboardAnalytics);
 router.get('/stats/telemetry-bills', settingsController.getTelemetryBucketBills);
 
+// Storefront Launch Screen control (Enable / Disable curtain ceremony)
+router.get('/launch-screen', settingsController.getLaunchScreenStatus);
+router.put('/launch-screen', settingsController.updateLaunchScreenStatus);
+
 // Products
 router.get('/products/:id', productController.getProductByIdAdmin);
 router.get('/products/:id/purchase-rate-history', productController.getProductPurchaseRateHistory);

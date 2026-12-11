@@ -987,6 +987,18 @@ export async function rotateCloudPrintAgentKey(agentCode = 'shop-te244') {
   });
 }
 
+// Storefront Grand Launch Screen Control
+export async function getAdminLaunchScreen() {
+  return adminFetch('/admin/launch-screen', { bypassCache: true });
+}
+
+export async function updateAdminLaunchScreen(enabled) {
+  return adminFetch('/admin/launch-screen', {
+    method: 'PUT',
+    body: JSON.stringify({ enabled: Boolean(enabled) })
+  });
+}
+
 
 
 
