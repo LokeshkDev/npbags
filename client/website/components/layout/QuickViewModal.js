@@ -237,7 +237,7 @@ export function QuickViewModal() {
             </div>
 
             <div className="qv-details">
-              <div>
+              <div className="qv-header">
                 <div className="qv-eyebrow">{product.category_name || product.cat || 'NP Grand'}</div>
                 <h2 className="qv-title">{product.name}</h2>
               </div>
@@ -341,14 +341,11 @@ export function QuickViewModal() {
                 </>
               )}
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', margin: '4px 0 12px' }}>
+              <div className="qv-stock-row">
                 <span
+                  className="qv-stock-dot"
                   style={{
-                    width: '8px',
-                    height: '8px',
-                    borderRadius: '50%',
-                    backgroundColor: isOutOfStock ? '#ef4444' : currentStock <= 5 ? '#f59e0b' : '#10b981',
-                    display: 'inline-block'
+                    backgroundColor: isOutOfStock ? '#ef4444' : currentStock <= 5 ? '#f59e0b' : '#10b981'
                   }}
                 />
                 <span style={{ color: isOutOfStock ? '#ef4444' : currentStock <= 5 ? '#b45309' : 'var(--muted)' }}>
@@ -367,7 +364,8 @@ export function QuickViewModal() {
                   <button type="button" onClick={() => setQty(q => Math.min(currentStock || 1, q + 1))} aria-label="Increase quantity" disabled={isOutOfStock || qty >= currentStock}>+</button>
                 </div>
                 <button
-                  className="btn btn--full"
+                  type="button"
+                  className="btn qv-add-btn"
                   onClick={handleAdd}
                   id="qv-add-btn"
                   disabled={isOutOfStock}

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import '../../styles/categories.css';
 import '../../styles/shop.css';
 import { ProductCard } from '../product/ProductCard';
+import { StorePagination, DEFAULT_STORE_PAGE_SIZE, slicePaginatedItems } from '../common/StorePagination';
 import { expandProductsByModel } from '../../lib/variant-utils';
 
 export function DepartmentHubContent({
@@ -30,6 +31,9 @@ export function DepartmentHubContent({
   const [categorySearch, setCategorySearch] = useState('');
   const [sortBy, setSortBy] = useState('recommended');
   const [pageBannerData, setPageBannerData] = useState(initialPageBannerData);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_STORE_PAGE_SIZE);
+  const productsTopRef = React.useRef(null);
 
   const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 
@@ -196,6 +200,22 @@ export function DepartmentHubContent({
     return list;
   }, [products, sortBy]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedCategorySlug, sortBy, pageSize]);
+
+  const { pagedItems: paginatedProducts, safePage } = useMemo(
+    () => slicePaginatedItems(sortedProducts, currentPage, pageSize),
+    [sortedProducts, currentPage, pageSize]
+  );
+
+  const handlePageChange = (nextPage) => {
+    setCurrentPage(nextPage);
+    if (productsTopRef.current) {
+      productsTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   const departmentBasePath = `/${gender === 'women' ? 'womens' : gender === 'men' ? 'mens' : gender === 'boys' ? 'boys' : gender === 'girls' ? 'girls' : 'kids'}`;
 
   const handleSelectCategory = (slug) => {
@@ -293,7 +313,7 @@ export function DepartmentHubContent({
             STATE A: CATEGORY SELECTED -> SHOW PRODUCTS VIEW
             ============================================================= */}
         {selectedCategorySlug ? (
-          <div className="department-products-view">
+          <div className="department-products-view" ref={productsTopRef}>
             {/* AJIO Desktop Top Toolbar: Back Button, Title, Sibling Pills, Sort */}
             <div
               style={{
@@ -396,9 +416,9 @@ export function DepartmentHubContent({
               </div>
             </div>
 
-            {/* Products Grid: AJIO Desktop 4 Cards Per Row */}
+            {/* Products Grid: Responsive 4 Desktop / 3 Tablet / 2 Mobile */}
             {loadingProds ? (
-              <div className="shop-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '24px' }}>
+              <div className="shop-grid">
                 {Array.from({ length: 4 }).map((_, i) => (
                   <div key={i} className="shop-skeleton-card" style={{ height: '380px', background: '#f5f5f5', borderRadius: '16px' }} />
                 ))}
@@ -440,18 +460,30 @@ export function DepartmentHubContent({
                 </button>
               </div>
             ) : (
-              <div className="shop-grid" id="shop-products-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '24px' }}>
-                {sortedProducts.map((p, idx) => (
-                  <ProductCard
-                    product={p}
-                    index={idx}
-                    key={p._cardKey || p.id}
-                    showRating={false}
-                    isShop={true}
-                    fullImage={true}
-                  />
-                ))}
-              </div>
+              <>
+                <div className="shop-grid" id="shop-products-grid">
+                  {paginatedProducts.map((p, idx) => (
+                    <ProductCard
+                      product={p}
+                      index={idx}
+                      key={p._cardKey || p.id}
+                      showRating={false}
+                      isShop={true}
+                      fullImage={true}
+                    />
+                  ))}
+                </div>
+                <StorePagination
+                  totalItems={sortedProducts.length}
+                  currentPage={safePage}
+                  pageSize={pageSize}
+                  onPageChange={handlePageChange}
+                  onPageSizeChange={(nextSize) => {
+                    setPageSize(nextSize);
+                    setCurrentPage(1);
+                  }}
+                />
+              </>
             )}
           </div>
         ) : (

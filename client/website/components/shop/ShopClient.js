@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import '../../styles/shop.css';
 import { ProductCard } from '../product/ProductCard';
+import { StorePagination, DEFAULT_STORE_PAGE_SIZE, slicePaginatedItems } from '../common/StorePagination';
 import { Icon } from '../common/Icons';
 import { useCart } from '../../lib/cart-context';
 import { useQuickView } from '../../lib/quickview-context';
@@ -64,6 +65,9 @@ function ShopContent({
   const [sortBy, setSortBy] = useState('featured');
   const [search, setSearch] = useState(initialSearch);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_STORE_PAGE_SIZE);
+  const catalogTopRef = React.useRef(null);
 
   // useDeferredValue optimizes INP / TBT by preventing filter freezes during rapid typing
   const deferredSearch = useDeferredValue(search);
@@ -299,6 +303,27 @@ function ShopContent({
 
     return result;
   }, [expandedProducts, selectedCategory, priceRange, availability, selectedColor, sortBy, deferredSearch]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedCategory, priceRange, availability, selectedColor, sortBy, deferredSearch, pageSize]);
+
+  const {
+    pagedItems: paginatedProducts,
+    safePage,
+    startIndex: pageStartIndex,
+    endIndex: pageEndIndex
+  } = useMemo(
+    () => slicePaginatedItems(filteredProducts, currentPage, pageSize),
+    [filteredProducts, currentPage, pageSize]
+  );
+
+  const handlePageChange = (nextPage) => {
+    setCurrentPage(nextPage);
+    if (catalogTopRef.current) {
+      catalogTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const clearAllFilters = () => {
     setSelectedCategory('all');
@@ -751,7 +776,7 @@ function ShopContent({
         {/* Main Shop Layout */}
         <div className="shop-layout">
           {/* Main Content Area */}
-          <div className="shop-content">
+          <div className="shop-content" ref={catalogTopRef}>
             {/* Toolbar: Filters Trigger Button & Results Count on Left, Sort by on Right */}
             <div className="shop-toolbar">
               <div className="shop-toolbar-left">
@@ -781,7 +806,16 @@ function ShopContent({
                 </button>
 
                 <div className="shop-results-count">
-                  Showing <strong id="product-count">{loading ? '...' : filteredProducts.length}</strong> products
+                  {loading ? (
+                    <>Showing <strong id="product-count">...</strong> products</>
+                  ) : filteredProducts.length === 0 ? (
+                    <>Showing <strong id="product-count">0</strong> products</>
+                  ) : (
+                    <>
+                      Showing <strong>{pageStartIndex + 1}&ndash;{pageEndIndex}</strong> of{' '}
+                      <strong id="product-count">{filteredProducts.length}</strong> products
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -859,21 +893,33 @@ function ShopContent({
               </div>
             ) : (
               /* Grid Layout (Exactly 4 cards per row on desktop) */
-              <div
-                className="shop-grid"
-                id="shop-products-grid"
-              >
-                {filteredProducts.map((p, idx) => (
-                  <ProductCard
-                    product={p}
-                    index={idx}
-                    key={p._cardKey || p.id}
-                    showRating={false}
-                    isShop={true}
-                    fullImage={true}
-                  />
-                ))}
-              </div>
+              <>
+                <div
+                  className="shop-grid"
+                  id="shop-products-grid"
+                >
+                  {paginatedProducts.map((p, idx) => (
+                    <ProductCard
+                      product={p}
+                      index={idx}
+                      key={p._cardKey || p.id}
+                      showRating={false}
+                      isShop={true}
+                      fullImage={true}
+                    />
+                  ))}
+                </div>
+                <StorePagination
+                  totalItems={filteredProducts.length}
+                  currentPage={safePage}
+                  pageSize={pageSize}
+                  onPageChange={handlePageChange}
+                  onPageSizeChange={(nextSize) => {
+                    setPageSize(nextSize);
+                    setCurrentPage(1);
+                  }}
+                />
+              </>
             )}
           </div>
         </div>
