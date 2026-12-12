@@ -439,12 +439,12 @@
 .shop-grid .product-card .product-media,
 .product-card--shop .product-media {
   width: 100% !important;
-  height: 280px !important;
-  min-height: 250px !important;
-  max-height: 310px !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
   aspect-ratio: 1 / 1 !important;
   margin: 0 !important;
-  padding: 10px !important;
+  padding: 0 !important;
   overflow: hidden !important;
   background-color: #ffffff !important;
   background: #ffffff !important;
@@ -467,7 +467,7 @@
   height: 100% !important;
   max-width: 100% !important;
   max-height: 100% !important;
-  object-fit: contain !important;
+  object-fit: cover !important;
   object-position: center !important;
   display: block !important;
   transition: transform 0.3s ease !important;
@@ -867,16 +867,106 @@
   transform: scale(1.02);
 }
 
+/* Breadcrumb Row with Parallel Filter & Sort Icon Buttons (Desktop & Mobile) */
+.shop-crumb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.shop-crumb-row .breadcrumbs {
+  margin-bottom: 0 !important;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mobile-crumb-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.mobile-crumb-icon-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1.5px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.mobile-crumb-icon-btn:hover {
+  border-color: var(--brand-green, #065935);
+  background: #f3f9f5;
+  color: var(--brand-green-dark, #033d26);
+  transform: translateY(-1px);
+}
+
+.mobile-crumb-icon-btn:active,
+.mobile-crumb-icon-btn.is-active {
+  border-color: var(--brand-green, #065935);
+  background: #edf5ef;
+  color: var(--brand-green-dark, #033d26);
+}
+
+.mobile-crumb-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--np-red, #c8102e);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 17px;
+  text-align: center;
+}
+
+/* Hide bulky inline filter/category/sort bars across viewports; driven via breadcrumb icon buttons + sidebar popover */
+.shop-toolbar,
+.dept-desktop-toolbar {
+  display: none !important;
+}
+
 @media (max-width: 768px) {
-  .shop-pure-banner,
-  .department-pure-banner {
-    max-height: 180px;
-    border-radius: 12px;
-    margin-bottom: 20px;
+  .shop-page,
+  .department-page {
+    padding-block: 10px 64px !important;
   }
-  .shop-pure-banner__img,
-  .department-pure-banner img {
-    max-height: 180px;
+
+  .shop-crumb-row {
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .mobile-crumb-actions {
+    gap: 6px;
+  }
+
+  .mobile-crumb-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* Mobile Shop & Department View: hide banner and heading strip for instant product visibility */
+  .shop-pure-banner,
+  .department-pure-banner,
+  .shop-page-header-bar {
+    display: none !important;
   }
 }
 
@@ -1163,16 +1253,18 @@
     display: none !important;
   }
 
-  /* 1. Product Image */
+  /* 1. Product Image: edge-to-edge fit with uniform card padding (zero awkward inner grey margin) */
   .product-card .product-media,
   .shop-grid .product-card .product-media,
   .product-card--shop .product-media {
     width: 100% !important;
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     aspect-ratio: 1 / 1 !important;
-    background: #f7f8fa !important;
+    background: #ffffff !important;
     border-radius: 8px !important;
-    padding: 8px !important;
+    padding: 0 !important;
     margin: 0 0 8px 0 !important;
     overflow: hidden !important;
     display: flex !important;
@@ -1186,7 +1278,7 @@
   .product-card--shop .product-media img {
     width: 100% !important;
     height: 100% !important;
-    object-fit: contain !important;
+    object-fit: cover !important;
     object-position: center !important;
     transform: none !important;
   }
@@ -1199,21 +1291,21 @@
     display: flex !important;
     flex-direction: column !important;
     flex: 1 1 auto !important;
-    gap: 6px !important;
+    gap: 4px !important;
     min-width: 0 !important;
   }
 
-  /* 2. Product Title (+ Model Name when present) */
+  /* 2. Product Title: crisp compact clamp without dead vertical gap */
   .product-card .product-title,
   .shop-grid .product-card .product-title,
   .product-card--shop .product-title {
-    font-size: 12.5px !important;
+    font-size: 13px !important;
     font-weight: 600 !important;
-    line-height: 1.32 !important;
+    line-height: 1.28 !important;
     color: #1f2937 !important;
     margin: 0 !important;
-    min-height: 33px !important;
-    max-height: 33px !important;
+    min-height: 0 !important;
+    max-height: 34px !important;
     display: -webkit-box !important;
     -webkit-line-clamp: 2 !important;
     line-clamp: 2 !important;
@@ -1227,7 +1319,7 @@
   .product-card .product-price,
   .shop-grid .product-card .product-price,
   .product-card--shop .product-price {
-    margin: auto 0 2px 0 !important;
+    margin: 2px 0 0 0 !important;
     padding: 0 !important;
     display: flex !important;
     align-items: baseline !important;
@@ -1252,14 +1344,50 @@
     margin-left: 0 !important;
   }
 
-  /* 4. Add to Cart Button (Blinkit Style) */
+  /* Medium Circular Color & Variant Swatches Adapted to Mobile Card Design */
+  .product-card .product-card__swatches,
+  .shop-grid .product-card .product-card__swatches {
+    gap: 7px !important;
+    margin: 5px 0 6px !important;
+    min-height: 28px !important;
+    overflow: visible !important;
+  }
+
+  .product-card .product-card__swatch,
+  .shop-grid .product-card .product-card__swatch {
+    width: 24px !important;
+    height: 24px !important;
+  }
+
+  .product-card .product-card__swatch.is-active,
+  .shop-grid .product-card .product-card__swatch.is-active {
+    box-shadow: 0 0 0 1.5px #ffffff, 0 0 0 3px var(--brand-green, #065935) !important;
+  }
+
+  .product-card .product-card__swatch--label,
+  .shop-grid .product-card .product-card__swatch--label {
+    width: auto !important;
+    min-width: 26px !important;
+    height: 24px !important;
+    padding: 0 7px !important;
+    font-size: 10.5px !important;
+  }
+
+  .product-card .product-card__swatch-more,
+  .shop-grid .product-card .product-card__swatch-more {
+    width: 24px !important;
+    height: 24px !important;
+    font-size: 10px !important;
+  }
+
+  /* 4. Add to Cart Button (Anchored cleanly to card bottom) */
   .product-card .add-cart-btn,
   .shop-grid .product-card .add-cart-btn {
     width: 100% !important;
     height: 34px !important;
     min-height: 34px !important;
     padding: 0 10px !important;
-    margin-top: 2px !important;
+    margin-top: auto !important;
     border-radius: 8px !important;
     border: 1.5px solid #0c831f !important;
     background-color: #f7fff9 !important;
@@ -1287,6 +1415,18 @@
     border-color: #0c831f !important;
     transform: none !important;
     box-shadow: none !important;
+  }
+
+  .product-card .added-in-cart-pill,
+  .shop-grid .product-card .added-in-cart-pill {
+    width: 100% !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    padding: 0 10px !important;
+    margin-top: auto !important;
+    border-radius: 8px !important;
+    font-size: 11.5px !important;
+    font-weight: 800 !important;
   }
 }
 

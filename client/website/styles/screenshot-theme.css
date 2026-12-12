@@ -557,6 +557,17 @@ button {
   transform: translateX(0);
 }
 
+.nav-item-wrap.is-dropdown-closed .nav-dropdown-menu,
+.nav-item-wrap.is-dropdown-closed .nav-dropdown-submenu {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.nav-item-wrap.is-dropdown-closed .nav-dropdown-chevron {
+  transform: none !important;
+}
+
 /* Allow primary-nav on desktop to show overflowing dropdowns */
 @media (min-width: 901px) {
   .primary-nav,
@@ -1554,6 +1565,115 @@ button {
   color: #ffffff;
 }
 
+.bestsellers-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bestsellers-nav-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bestsellers-nav-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1.5px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.2s ease;
+}
+
+.bestsellers-nav-btn:hover:not(:disabled) {
+  border-color: var(--np-green, #065935);
+  background: var(--np-green, #065935);
+  color: #ffffff;
+}
+
+.bestsellers-nav-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.bestsellers-carousel-wrap {
+  position: relative;
+}
+
+.bestsellers-carousel-track {
+  display: flex;
+  align-items: stretch;
+  gap: 16px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding: 4px 2px 10px;
+  margin: -4px -2px 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.bestsellers-carousel-track::-webkit-scrollbar {
+  display: none;
+}
+
+.bestsellers-carousel-track .product-card {
+  flex: 0 0 calc((100% - (16px * 4)) / 5);
+  min-width: 215px;
+  scroll-snap-align: start;
+  height: auto;
+}
+
+.bestsellers-carousel-track .product-card .product-media {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  background-color: #ffffff;
+}
+
+.bestsellers-carousel-track .product-card .product-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bestsellers-carousel-track .product-card .add-cart-btn {
+  margin-top: auto;
+}
+
+.bestsellers-carousel-dots {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  margin-top: 14px;
+}
+
+.bestsellers-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  background: #d1d5db;
+  cursor: pointer;
+  transition: width 0.22s ease, background-color 0.22s ease;
+}
+
+.bestsellers-dot.is-active {
+  width: 24px;
+  background: var(--np-green, #065935);
+}
+
 .bestsellers-grid {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
@@ -1740,8 +1860,12 @@ button {
   transform-origin: left;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1150px) {
   .bestsellers-grid { grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .bestsellers-carousel-track .product-card {
+    flex: 0 0 calc((100% - (16px * 2)) / 3);
+    min-width: 210px;
+  }
 }
 
 @media (max-width: 600px) {
@@ -3190,6 +3314,59 @@ button {
     background: #ffffff !important;
     border: 1px solid #e5e7eb !important;
     color: #111827 !important;
+  }
+  .bestsellers-header-actions {
+    gap: 6px !important;
+    flex-shrink: 0 !important;
+  }
+  .bestsellers-nav-btn {
+    width: 30px !important;
+    height: 30px !important;
+  }
+  .bestsellers-nav-btn svg {
+    width: 14px !important;
+    height: 14px !important;
+  }
+  .bestsellers-carousel-track {
+    display: flex !important;
+    gap: 10px !important;
+    overflow-x: auto !important;
+    scroll-snap-type: x mandatory !important;
+    padding: 2px 0 8px !important;
+  }
+  .bestsellers-carousel-track .product-card {
+    flex: 0 0 calc((100% - 10px) / 2.15) !important;
+    min-width: 0 !important;
+    padding: 8px !important;
+    border-radius: 12px !important;
+    border: 1px solid #f0f0f0 !important;
+    scroll-snap-align: start !important;
+  }
+  .bestsellers-carousel-track .product-card .product-media {
+    width: 100% !important;
+    height: auto !important;
+    aspect-ratio: 1 / 1 !important;
+    padding: 0 !important;
+    border-radius: 8px !important;
+    margin-bottom: 6px !important;
+    background: #ffffff !important;
+  }
+  .bestsellers-carousel-track .product-card .product-media img {
+    object-fit: cover !important;
+  }
+  .bestsellers-carousel-track .product-card .product-info {
+    padding: 0 2px 2px !important;
+  }
+  .bestsellers-carousel-dots {
+    margin-top: 8px !important;
+    gap: 5px !important;
+  }
+  .bestsellers-dot {
+    width: 6px !important;
+    height: 6px !important;
+  }
+  .bestsellers-dot.is-active {
+    width: 18px !important;
   }
   .bestsellers-grid {
     display: grid !important;

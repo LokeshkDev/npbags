@@ -12,7 +12,8 @@ import {
   resolveVariantImage,
   getVariantDisplayLabel,
   getVariantSubLabel,
-  getVariantPricing
+  getVariantPricing,
+  resolveColorHex
 } from '../../lib/variant-utils';
 
 export function QuickViewModal() {
@@ -39,13 +40,19 @@ export function QuickViewModal() {
         setSelectedSize(vSize && !/^(standard|one size)$/i.test(vSize) ? vSize : '');
         setActiveImage(resolveVariantImage(initialVariant, product));
       } else {
-        setSelectedVariantId(null);
-        const firstColor = product.colors && product.colors[0];
-        const firstColorImg = (firstColor && (firstColor.img || firstColor.image_url)) || null;
+        setSelectedVariantId(product._preselectedVariant?.id ?? null);
+        const initialColorObj =
+          (product._initialColor &&
+            (product.colors || []).find(
+              (c) => String(c.name || '').trim().toLowerCase() === String(product._initialColor).trim().toLowerCase()
+            )) ||
+          (product.colors && product.colors[0]) ||
+          null;
+        const firstColorImg = (initialColorObj && (initialColorObj.img || initialColorObj.image_url)) || null;
         const defaultImg = firstColorImg || product.primary_image || (product.gallery && product.gallery[0]) || (product.images && product.images[0]) || '';
         setActiveImage(defaultImg);
-        setSelectedColor(firstColor ? firstColor.name : '');
-        setSelectedSize(product.sizes && product.sizes[0] ? product.sizes[0] : 'Standard');
+        setSelectedColor(initialColorObj ? initialColorObj.name : (product._initialColor || ''));
+        setSelectedSize(product._initialSize || (product.sizes && product.sizes[0] ? product.sizes[0] : 'Standard'));
       }
       setQty(1);
     }
@@ -251,15 +258,6 @@ export function QuickViewModal() {
                 <h2 className="qv-title">{product.name}</h2>
               </div>
 
-              <div className="qv-rating">
-                <div className="qv-stars">
-                  {[...Array(5)].map((_, i) => (
-                    <svg key={i} viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-                  ))}
-                </div>
-                <span>{product.rating || '4.9'} ({product.reviewCount || product.reviews_count || 148} reviews)</span>
-              </div>
-
               <div className="qv-price-wrap">
                 <span className="qv-price">₹{currentUnitPrice.toFixed(2)}</span>
                 {hasSale && <span className="qv-price-del">₹{price.toFixed(2)}</span>}
@@ -319,7 +317,7 @@ export function QuickViewModal() {
                             key={c.name || i}
                             type="button"
                             className={`qv-color-swatch ${selectedColor === c.name ? 'is-active' : ''}`}
-                            style={{ backgroundColor: c.hex }}
+                            style={{ backgroundColor: resolveColorHex(c.name, c.hex) }}
                             onClick={() => handleColorChange(c)}
                             aria-label={c.name}
                           />
@@ -385,7 +383,7 @@ export function QuickViewModal() {
               </div>
 
               <Link href={`/product/${product.slug || product.id}`} className="qv-pdp-link" onClick={closeQuickView}>
-                <span>View full product details & reviews</span>
+                <span>View full product details</span>
                 <span aria-hidden="true">→</span>
               </Link>
             </div>

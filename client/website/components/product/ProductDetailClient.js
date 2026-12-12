@@ -13,7 +13,8 @@ import {
   resolveVariantImage,
   getVariantDisplayLabel,
   getVariantSubLabel,
-  getVariantPricing
+  getVariantPricing,
+  resolveColorHex
 } from '../../lib/variant-utils';
 
 const ProductLightboxModal = dynamic(
@@ -21,7 +22,7 @@ const ProductLightboxModal = dynamic(
   { ssr: false }
 );
 
-function resolveInitialProductState(p, requestedModel = null) {
+function resolveInitialProductState(p, requestedModel = null, requestedColor = null, requestedVariant = null) {
   if (!p) {
     return { activeImage: '', selectedVariantId: null, selectedColor: '', selectedSize: '' };
   }
@@ -45,15 +46,22 @@ function resolveInitialProductState(p, requestedModel = null) {
       activeImage: resolveVariantImage(initialVariant, p)
     };
   }
-  const firstColor = p.colors && p.colors[0];
+  const matchedByVariant = requestedVariant
+    ? (p.variants || []).find((v) => String(v.id) === String(requestedVariant))
+    : null;
+  const matchedColorObj = requestedColor
+    ? (p.colors || []).find((c) => String(c.name || '').trim().toLowerCase() === String(requestedColor).trim().toLowerCase())
+    : null;
+  const firstColor = matchedColorObj || (matchedByVariant?.color_name ? { name: matchedByVariant.color_name, img: matchedByVariant.image_url } : null) || (p.colors && p.colors[0]);
   const firstColorImg = (firstColor && (firstColor.img || firstColor.image_url)) || null;
-  const defaultImg = p.primary_image || firstColorImg || (p.gallery && p.gallery[0]) || (p.images && p.images[0]) || '/assets/brand-logo.png';
+  const defaultImg = firstColorImg || p.primary_image || (p.gallery && p.gallery[0]) || (p.images && p.images[0]) || '/assets/brand-logo.png';
   const validSizes = (p.sizes || []).filter(s => s && s.trim() && s.trim().toLowerCase() !== 'standard' && s.trim().toLowerCase() !== 'one size');
+  const vSize = matchedByVariant?.size_name ? matchedByVariant.size_name.trim() : '';
   return {
-    selectedVariantId: null,
+    selectedVariantId: matchedByVariant?.id ?? null,
     activeImage: defaultImg,
     selectedColor: firstColor ? firstColor.name : '',
-    selectedSize: validSizes.length > 0 ? validSizes[0] : ''
+    selectedSize: (vSize && !/^(standard|one size)$/i.test(vSize) ? vSize : '') || (validSizes.length > 0 ? validSizes[0] : '')
   };
 }
 
@@ -90,11 +98,12 @@ export default function ProductDetailClient({ slug, initialProduct = null, initi
   useEffect(() => {
     const applyProductSelection = (p) => {
       if (!p) return;
-      const requestedModel = typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('model')
-        : initialModel;
-      if (!requestedModel && p === initialProduct) return;
-      const nextState = resolveInitialProductState(p, requestedModel);
+      const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const requestedModel = searchParams ? searchParams.get('model') : initialModel;
+      const requestedColor = searchParams ? searchParams.get('color') : null;
+      const requestedVariant = searchParams ? searchParams.get('variant') : null;
+      if (!requestedModel && !requestedColor && !requestedVariant && p === initialProduct) return;
+      const nextState = resolveInitialProductState(p, requestedModel, requestedColor, requestedVariant);
       setSelectedVariantId(nextState.selectedVariantId);
       setSelectedColor(nextState.selectedColor);
       setSelectedSize(nextState.selectedSize);
@@ -643,7 +652,7 @@ export default function ProductDetailClient({ slug, initialProduct = null, initi
                           key={c.name || i}
                           type="button"
                           className={`pdp-swatch ${selectedColor === c.name ? 'is-active' : ''}`}
-                          style={{ backgroundColor: c.hex }}
+                          style={{ backgroundColor: resolveColorHex(c.name, c.hex) }}
                           onClick={() => handleColorChange(c)}
                           aria-label={c.name}
                           title={c.name}

@@ -1,13 +1,15 @@
+import dynamic from 'next/dynamic';
 import { getCMSSections, getProducts, getBanners } from '../lib/api';
 import { HeroBanner } from '../components/home/HeroBanner';
 import { CategoryShortcuts } from '../components/home/CategoryShortcuts';
 import { AudienceCards } from '../components/home/AudienceCards';
 import { JewelleryGallery } from '../components/home/JewelleryGallery';
 import { ShopByPrice } from '../components/home/ShopByPrice';
-import { BestSellingSection } from '../components/home/BestSellingSection';
 import { TrustStrip } from '../components/home/TrustStrip';
 import { CampaignBanners } from '../components/home/CampaignBanners';
-import { NewsletterSection } from '../components/home/NewsletterSection';
+
+const BestSellingSection = dynamic(() => import('../components/home/BestSellingSection'), { ssr: true });
+const NewsletterSection = dynamic(() => import('../components/home/NewsletterSection'), { ssr: true });
 
 export const revalidate = 15;
 

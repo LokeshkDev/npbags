@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCart } from '../../lib/cart-context';
 import { SmartImage } from '../common/SmartImage';
+
+const MobileNavDrawer = dynamic(() => import('./MobileNavDrawer'), { ssr: false });
 
 function CartCountBadge({ count }) {
   const [mounted, setMounted] = useState(false);
@@ -162,8 +165,96 @@ function normalizeNavItems(items) {
   }));
 }
 
+function collectNavUrls(item, out = []) {
+  if (!item) return out;
+  if (item.url) out.push(normalizeMenuUrl(item.url));
+  if (Array.isArray(item.sub_items)) {
+    item.sub_items.forEach((sub) => collectNavUrls(sub, out));
+  }
+  return out;
+}
+
+function parseNavUrlParts(rawUrl) {
+  const normalized = normalizeMenuUrl(rawUrl);
+  const [pathPart, queryPart = ''] = normalized.split('?');
+  return {
+    full: queryPart ? `${pathPart}?${queryPart}` : pathPart,
+    path: pathPart || '/',
+    params: new URLSearchParams(queryPart),
+    hasQuery: Boolean(queryPart)
+  };
+}
+
+function scoreMenuMatch(item, currentPath, currentSearch, currentParams) {
+  const urls = collectNavUrls(item);
+  const currentFull = currentSearch ? `${currentPath}?${currentSearch}` : currentPath;
+  let best = 0;
+
+  for (const raw of urls) {
+    const u = parseNavUrlParts(raw);
+    if (u.full === currentFull) {
+      best = Math.max(best, 4);
+      continue;
+    }
+    if (u.path !== currentPath) {
+      if (!u.hasQuery && u.path !== '/' && currentPath.startsWith(`${u.path}/`)) {
+        best = Math.max(best, 1);
+      }
+      continue;
+    }
+    const itemCat = (u.params.get('category') || '').toLowerCase();
+    const curCat = (currentParams.get('category') || '').toLowerCase();
+    const itemFilter = (u.params.get('filter') || '').toLowerCase();
+    const curFilter = (currentParams.get('filter') || '').toLowerCase();
+    const itemMax = u.params.get('maxPrice') || '';
+    const curMax = currentParams.get('maxPrice') || '';
+
+    if (itemCat && curCat && itemCat === curCat) {
+      best = Math.max(best, 3);
+    } else if ((itemFilter && curFilter && itemFilter === curFilter) || (itemMax && curMax && itemMax === curMax)) {
+      best = Math.max(best, 2);
+    } else if (!u.hasQuery) {
+      best = Math.max(best, 1);
+    }
+  }
+  return best;
+}
+
+function resolveActiveNavIndex(items, pathname, searchStr, clickedIdx = null) {
+  if (!Array.isArray(items) || items.length === 0) return -1;
+  const currentPath = pathname || '/';
+  const cleanSearch = String(searchStr || '').replace(/^\?/, '');
+  const currentParams = new URLSearchParams(cleanSearch);
+
+  if (clickedIdx !== null && clickedIdx >= 0 && clickedIdx < items.length) {
+    if (scoreMenuMatch(items[clickedIdx], currentPath, cleanSearch, currentParams) > 0) {
+      return clickedIdx;
+    }
+  }
+
+  let bestIdx = -1;
+  let bestScore = 0;
+  items.forEach((item, idx) => {
+    const score = scoreMenuMatch(item, currentPath, cleanSearch, currentParams);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  });
+  return bestIdx;
+}
+
+function NavSearchSync({ onSearchChange }) {
+  const searchParams = useSearchParams();
+  const serialized = searchParams ? searchParams.toString() : '';
+  useEffect(() => {
+    onSearchChange(serialized);
+  }, [serialized, onSearchChange]);
+  return null;
+}
+
 // Desktop: multi-level dropdown (main menu -> sub menu -> sub-sub menu ...)
-function DesktopNavSubMenu({ items }) {
+function DesktopNavSubMenu({ items, onItemClick }) {
   return (
     <ul className="nav-dropdown-list">
       {items.map((sub, idx) => {
@@ -178,7 +269,12 @@ function DesktopNavSubMenu({ items }) {
             className={`nav-dropdown-item${hasChildren ? ' nav-dropdown-item--parent' : ''}`}
             role="none"
           >
-            <Link href={sub.url || '#'} className="nav-dropdown-link" role="menuitem">
+            <Link
+              href={sub.url || '#'}
+              className="nav-dropdown-link"
+              role="menuitem"
+              onClick={onItemClick}
+            >
               <span>{sub.label}</span>
               <span className="nav-dropdown-arrow" aria-hidden="true">
                 {hasChildren ? '\u203A' : '\u2192'}
@@ -186,80 +282,8 @@ function DesktopNavSubMenu({ items }) {
             </Link>
             {hasChildren && (
               <div className="nav-dropdown-submenu" role="menu">
-                <DesktopNavSubMenu items={children} />
+                <DesktopNavSubMenu items={children} onItemClick={onItemClick} />
               </div>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-// Mobile: nested accordion for unlimited sub-menu levels
-function MobileNavSubMenu({ items, onNavigate, level = 0 }) {
-  const [openIndex, setOpenIndex] = useState(null);
-
-  return (
-    <ul
-      style={{
-        listStyle: 'none',
-        padding: level === 0 ? '6px 12px 10px 24px' : '4px 0 4px 16px',
-        margin: level === 0 ? '4px 0 8px' : '2px 0',
-        background: level === 0 ? '#f8fafc' : 'transparent',
-        borderRadius: '8px',
-        borderLeft: level === 0
-          ? '3px solid var(--np-green, #065935)'
-          : '2px solid #e2e8f0'
-      }}
-    >
-      {items.map((sub, idx) => {
-        const children = Array.isArray(sub.sub_items)
-          ? sub.sub_items.filter(child => child && child.label)
-          : [];
-        const hasChildren = children.length > 0;
-        const isOpen = openIndex === idx;
-
-        return (
-          <li key={idx} style={{ padding: '6px 0' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Link
-                href={sub.url || '#'}
-                onClick={onNavigate}
-                style={{
-                  flexGrow: 1,
-                  fontSize: '13px',
-                  color: '#4b5563',
-                  textDecoration: 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between'
-                }}
-              >
-                <span>{sub.label}</span>
-              </Link>
-              {hasChildren ? (
-                <button
-                  type="button"
-                  aria-label={`Toggle ${sub.label} submenu`}
-                  onClick={() => setOpenIndex(isOpen ? null : idx)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    padding: '4px 8px',
-                    cursor: 'pointer',
-                    color: '#6b7280',
-                    fontSize: '11px'
-                  }}
-                >
-                  {isOpen ? '▲' : '▼'}
-                </button>
-              ) : (
-                <span style={{ fontSize: '11px', color: '#94a3b8' }}>&rarr;</span>
-              )}
-            </div>
-            {hasChildren && isOpen && (
-              <MobileNavSubMenu items={children} onNavigate={onNavigate} level={level + 1} />
             )}
           </li>
         );
@@ -274,24 +298,41 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
   const { count: cartCount, openCart } = useCart();
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [drawerLoaded, setDrawerLoaded] = useState(false);
   const [expandedMobileItem, setExpandedMobileItem] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchStr, setSearchStr] = useState('');
+  const [clickedNavIdx, setClickedNavIdx] = useState(null);
+  const [closedMenuIdx, setClosedMenuIdx] = useState(null);
 
-  // Close drawers on route change
+  // Close drawers and blur leftover nav focus on route/query change
   useEffect(() => {
     setMobileDrawerOpen(false);
-  }, [pathname]);
+    setExpandedMobileItem(null);
+  }, [pathname, searchStr]);
 
-  // Handle ESC key to close drawer
+  // Handle ESC key to close drawer and desktop dropdown
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         setMobileDrawerOpen(false);
+        if (typeof document !== 'undefined' && document.activeElement?.blur) {
+          document.activeElement.blur();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  const handleDesktopNavClick = (idx, e) => {
+    e?.currentTarget?.blur?.();
+    if (typeof document !== 'undefined' && document.activeElement?.blur) {
+      document.activeElement.blur();
+    }
+    setClickedNavIdx(idx);
+    setClosedMenuIdx(idx);
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -305,12 +346,19 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
     ? navigationData.items
     : defaultNavItems;
   const primaryNavItems = useMemo(() => normalizeNavItems(rawNavItems), [rawNavItems]);
+  const activeNavIndex = useMemo(
+    () => resolveActiveNavIndex(primaryNavItems, pathname, searchStr, clickedNavIdx),
+    [primaryNavItems, pathname, searchStr, clickedNavIdx]
+  );
 
   const brandLogoUrl = navigationData?.logo_url || '/assets/brand-logo.png';
   const searchPlaceholder = navigationData?.search_placeholder || 'Search for bags, jewellery, shoes, water bottles...';
 
   return (
     <>
+      <Suspense fallback={null}>
+        <NavSearchSync onSearchChange={setSearchStr} />
+      </Suspense>
       <header className="site-header">
         <div className="container header-row">
           {/* Top Line for Mobile (Flex 3-Item Layout) */}
@@ -320,7 +368,10 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
               type="button"
               className="mobile-menu-btn"
               aria-label="Open mobile navigation"
-              onClick={() => setMobileDrawerOpen(prev => !prev)}
+              onClick={() => {
+                setDrawerLoaded(true);
+                setMobileDrawerOpen(prev => !prev);
+              }}
             >
               <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2">
                 <line x1="3" y1="12" x2="21" y2="12" />
@@ -406,14 +457,26 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
           <div className="container primary-nav__inner">
             <ul className="primary-nav__list">
               {primaryNavItems.map((item, idx) => {
-                const targetUrl = item.url || '/';
-                const isActive = targetUrl === '/' ? pathname === '/' : pathname.startsWith(targetUrl.split('?')[0]);
+                const isActive = activeNavIndex === idx;
                 const hasSub = Array.isArray(item.sub_items) && item.sub_items.length > 0;
+                const isDropdownClosed = closedMenuIdx === idx;
                 return (
-                  <li key={idx} className={`nav-item-wrap ${hasSub ? 'nav-item-has-dropdown' : ''}`}>
+                  <li
+                    key={idx}
+                    className={`nav-item-wrap ${hasSub ? 'nav-item-has-dropdown' : ''}${isDropdownClosed ? ' is-dropdown-closed' : ''}`}
+                    onMouseEnter={() => {
+                      if (closedMenuIdx !== null && closedMenuIdx !== idx) {
+                        setClosedMenuIdx(null);
+                      }
+                    }}
+                    onMouseLeave={() => {
+                      if (closedMenuIdx === idx) setClosedMenuIdx(null);
+                    }}
+                  >
                     <Link
                       href={item.url}
                       className={`nav-link ${isActive ? 'is-active' : ''}`}
+                      onClick={(e) => handleDesktopNavClick(idx, e)}
                       style={{
                         display: 'inline-flex',
                         flexDirection: 'row',
@@ -452,7 +515,10 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
                     {/* Submenu Dropdown Popover (supports nested sub-items) */}
                     {hasSub && (
                       <div className="nav-dropdown-menu" role="menu">
-                        <DesktopNavSubMenu items={item.sub_items} />
+                        <DesktopNavSubMenu
+                          items={item.sub_items}
+                          onItemClick={(e) => handleDesktopNavClick(idx, e)}
+                        />
                       </div>
                     )}
                   </li>
@@ -463,104 +529,23 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
         </nav>
       </header>
 
-      {/* Mobile Side Popover Drawer */}
-      <div
-        className={`mobile-side-backdrop ${mobileDrawerOpen ? 'is-open' : ''}`}
-        onClick={() => setMobileDrawerOpen(false)}
-      />
-      <div className={`mobile-side-drawer ${mobileDrawerOpen ? 'is-open' : ''}`} aria-hidden={!mobileDrawerOpen}>
-        <div className="mobile-drawer-header">
-          <Link href="/" className="mobile-drawer-brand" onClick={() => setMobileDrawerOpen(false)}>
-            <SmartImage src={brandLogoUrl} alt="NP GRAND SHOPPING" width={100} height={38} sizes="100px" className="brand-logo-img" style={{ height: '38px' }} />
-            <span className="brand-title-wrap">
-              <span className="brand-title-grand">GRAND</span>
-              <span className="brand-title-shopping">SHOPPING</span>
-            </span>
-          </Link>
-          <button
-            type="button"
-            className="mobile-drawer-close"
-            aria-label="Close menu"
-            onClick={() => setMobileDrawerOpen(false)}
-          >
-            ✕
-          </button>
-        </div>
-
-        <nav className="mobile-drawer-nav">
-          <ul className="mobile-drawer-list">
-            {primaryNavItems.map((item, idx) => {
-              const targetUrl = item.url || '/';
-              const isActive = targetUrl === '/' ? pathname === '/' : pathname.startsWith(targetUrl.split('?')[0]);
-              const hasSub = Array.isArray(item.sub_items) && item.sub_items.length > 0;
-              const isExpanded = expandedMobileItem === idx;
-
-              return (
-                <li key={idx} className="mobile-drawer-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                    <Link
-                      href={item.url}
-                      className={`mobile-drawer-link ${isActive ? 'is-active' : ''}`}
-                      onClick={() => setMobileDrawerOpen(false)}
-                      style={{ flexGrow: 1 }}
-                    >
-                      <span>{item.label}</span>
-                    </Link>
-                    {hasSub ? (
-                      <button
-                        type="button"
-                        aria-label={`Toggle ${item.label} submenu`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setExpandedMobileItem(isExpanded ? null : idx);
-                        }}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          padding: '12px 16px',
-                          cursor: 'pointer',
-                          color: '#6b7280',
-                          fontSize: '13px',
-                          display: 'flex',
-                          alignItems: 'center'
-                        }}
-                      >
-                        {isExpanded ? '▲' : '▼'}
-                      </button>
-                    ) : (
-                      <span className="mobile-drawer-arrow" aria-hidden="true">&rarr;</span>
-                    )}
-                  </div>
-
-                  {/* Mobile Submenu Accordion (supports nested sub-items) */}
-                  {hasSub && isExpanded && (
-                    <MobileNavSubMenu
-                      items={item.sub_items}
-                      onNavigate={() => setMobileDrawerOpen(false)}
-                    />
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-
-        <div className="mobile-drawer-footer">
-          <Link href="/account" className="mobile-drawer-action-btn" onClick={() => setMobileDrawerOpen(false)}>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-              <circle cx="12" cy="7" r="4" />
-            </svg>
-            <span>My Account</span>
-          </Link>
-          <Link href="/wishlist" className="mobile-drawer-action-btn" onClick={() => setMobileDrawerOpen(false)}>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
-            </svg>
-            <span>Wishlist</span>
-          </Link>
-        </div>
-      </div>
+      {/* Lazy-loaded Mobile Side Popover Drawer */}
+      {(drawerLoaded || mobileDrawerOpen) && (
+        <MobileNavDrawer
+          isOpen={mobileDrawerOpen}
+          onClose={() => setMobileDrawerOpen(false)}
+          brandLogoUrl={brandLogoUrl}
+          primaryNavItems={primaryNavItems}
+          activeNavIndex={activeNavIndex}
+          expandedMobileItem={expandedMobileItem}
+          setExpandedMobileItem={setExpandedMobileItem}
+          onSelectNav={(idx) => {
+            setClickedNavIdx(idx);
+            setMobileDrawerOpen(false);
+            setExpandedMobileItem(null);
+          }}
+        />
+      )}
     </>
   );
 }

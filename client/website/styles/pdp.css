@@ -305,12 +305,14 @@
   text-transform: uppercase;
   letter-spacing: .08em;
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 8px;
 }
 .pdp-option-title span {
-  text-transform: none;
-  font-weight: 500;
-  color: var(--muted);
+  text-transform: uppercase;
+  font-weight: 600;
+  color: var(--ink);
 }
 .pdp-color-swatches {
   display: flex;
@@ -585,18 +587,26 @@
 }
 .pdp-tab-headers {
   display: flex;
+  align-items: center;
   gap: 32px;
-  border-bottom: 2px solid var(--line);
+  border-bottom: 1.5px solid var(--line);
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.pdp-tab-headers::-webkit-scrollbar {
+  display: none;
 }
 .pdp-tab-btn {
   border: 0;
   background: transparent;
-  padding: 0 0 16px 0;
+  padding: 0 0 14px 0;
   font: 600 16px var(--font-heading);
   color: var(--muted);
   position: relative;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: color .2s ease;
 }
 .pdp-tab-btn:hover {
@@ -608,15 +618,15 @@
 .pdp-tab-btn.is-active::after {
   content: "";
   position: absolute;
-  bottom: -2px;
+  bottom: 0;
   left: 0;
   right: 0;
-  height: 2px;
+  height: 2.5px;
   background: var(--brand-red);
 }
 
 .pdp-tab-panels {
-  padding-block: 20px 24px;
+  padding-block: 22px 24px;
 }
 .pdp-tab-panel {
   display: none;
@@ -634,6 +644,7 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 36px;
+  align-items: start;
 }
 .pdp-specs-list {
   list-style: none;

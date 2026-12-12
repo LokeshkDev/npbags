@@ -2,8 +2,8 @@
 
 import React, { useMemo } from 'react';
 
-export const DEFAULT_STORE_PAGE_SIZE = 10;
-export const STORE_PAGE_SIZE_OPTIONS = [10, 20, 40, 60];
+export const DEFAULT_STORE_PAGE_SIZE = 12;
+export const STORE_PAGE_SIZE_OPTIONS = [6, 12, 24, 48];
 
 export function slicePaginatedItems(items = [], currentPage = 1, pageSize = DEFAULT_STORE_PAGE_SIZE) {
   const list = Array.isArray(items) ? items : [];

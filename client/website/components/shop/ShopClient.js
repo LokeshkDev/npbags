@@ -1,16 +1,20 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useDeferredValue, Suspense } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import '../../styles/shop.css';
 import { ProductCard } from '../product/ProductCard';
 import { SmartImage } from '../common/SmartImage';
 import { StorePagination, DEFAULT_STORE_PAGE_SIZE, slicePaginatedItems } from '../common/StorePagination';
+import { MobileFilterSortButtons } from '../common/MobileFilterSortButtons';
 import { Icon } from '../common/Icons';
 import { useCart } from '../../lib/cart-context';
 import { useQuickView } from '../../lib/quickview-context';
 import { expandProductsByModel } from '../../lib/variant-utils';
+
+const ShopFilterDrawer = dynamic(() => import('./ShopFilterDrawer'), { ssr: false });
 
 const DEFAULT_BANNER_IMG = 'https://images.unsplash.com/photo-1553062407-98eeb64c6a62?auto=format&fit=crop&w=1800&q=85';
 
@@ -66,6 +70,7 @@ function ShopContent({
   const [sortBy, setSortBy] = useState('featured');
   const [search, setSearch] = useState(initialSearch);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [drawerLoaded, setDrawerLoaded] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_STORE_PAGE_SIZE);
   const catalogTopRef = React.useRef(null);
@@ -217,7 +222,7 @@ function ShopContent({
     return Array.from(map.values());
   }, [products]);
 
-  // Expand products with model_name variants into individual model cards ("Title - Model Name")
+  // Expand products with model_name variants into individual cards (color variants stay as card swatches)
   const expandedProducts = useMemo(() => expandProductsByModel(products), [products]);
 
   // Filtering and sorting with deferred search query (case-insensitive)
@@ -420,8 +425,9 @@ function ShopContent({
       />
 
       <div className="container">
-        {/* Breadcrumb Navigation (Cleanly positioned above the banner) */}
-        <nav className="breadcrumbs shop-breadcrumbs" aria-label="Breadcrumb" style={{ marginBottom: '16px', fontSize: '13px' }}>
+        {/* Breadcrumb Navigation + Mobile Filter/Sort Icon Row */}
+        <div className="shop-crumb-row">
+          <nav className="breadcrumbs shop-breadcrumbs" aria-label="Breadcrumb" style={{ marginBottom: '16px', fontSize: '13px' }}>
           <ol itemScope itemType="https://schema.org/BreadcrumbList" style={{ listStyle: 'none', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', margin: 0, padding: 0 }}>
             <li itemProp="itemListElement" itemScope itemType="https://schema.org/ListItem">
               <Link href="/" itemProp="item" style={{ color: '#4b5563', textDecoration: 'none' }}>
@@ -479,7 +485,24 @@ function ShopContent({
               </>
             )}
           </ol>
-        </nav>
+          </nav>
+
+          <MobileFilterSortButtons
+            activeFilterCount={activeFilterCount}
+            isSortActive={sortBy !== 'featured'}
+            onOpenFilter={() => {
+              setDrawerLoaded(true);
+              setFilterOpen(true);
+            }}
+            onOpenSort={() => {
+              setDrawerLoaded(true);
+              setFilterOpen(true);
+              setTimeout(() => {
+                document.getElementById('sort-by-select')?.focus();
+              }, 80);
+            }}
+          />
+        </div>
 
         {/* Pure Category Shop Page Banner: NO OVERLAY, NO TEXT ON IMAGE, 100% CLEAN & OPTIMIZED */}
         {loading ? (
@@ -556,229 +579,31 @@ function ShopContent({
           </div>
         </div>
 
-        {/* Filter Drawer Backdrop Overlay */}
-        <div
-          className={`shop-drawer-backdrop ${filterOpen ? 'is-open' : ''}`}
-          onClick={() => setFilterOpen(false)}
-          aria-hidden="true"
-        />
-
-        {/* Side Popover Filter Drawer */}
-        <aside
-          className={`shop-sidebar-drawer ${filterOpen ? 'is-open' : ''}`}
-          id="shop-sidebar-drawer"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Product filters and sorting"
-        >
-          <div className="drawer-header">
-            <div className="drawer-title-group">
-              <h2>Filter &amp; Sort</h2>
-              {activeFilterCount > 0 && (
-                <span className="drawer-count-badge">{activeFilterCount} active</span>
-              )}
-            </div>
-            <button
-              type="button"
-              className="btn-drawer-close"
-              onClick={() => setFilterOpen(false)}
-              aria-label="Close filters"
-            >
-              ✕
-            </button>
-          </div>
-
-          <div className="drawer-body">
-
-            {/* Sort Select */}
-            <div className="filter-group">
-              <label className="filter-title" htmlFor="sort-by-select">Sort by</label>
-              <select
-                id="sort-by-select"
-                className="sort-select"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-              >
-                <option value="featured">Featured / Bestselling</option>
-                <option value="price-low">Price: Low to High</option>
-                <option value="price-high">Price: High to Low</option>
-                <option value="rating">Highest Customer Rating</option>
-                <option value="newest">Newest Arrivals</option>
-              </select>
-            </div>
-
-            {/* Collections Filter */}
-            <div className="filter-group">
-              <span className="filter-title">Collections</span>
-              <ul className="filter-list">
-                <li>
-                  <label className="filter-checkbox">
-                    <input
-                      type="radio"
-                      name="category-filter"
-                      value="all"
-                      checked={selectedCategory === 'all'}
-                      onChange={() => {
-                        setSelectedCategory('all');
-                        setFilterOpen(false);
-                      }}
-                    />
-                    <span style={{ fontWeight: 600 }}>All Collections</span>
-                    <span className="count">({products.length})</span>
-                  </label>
-                </li>
-                {loading ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '6px 0' }}>
-                    <div className="shop-skeleton-shimmer" style={{ height: 16, width: '75%', borderRadius: 4 }} />
-                    <div className="shop-skeleton-shimmer" style={{ height: 16, width: '85%', borderRadius: 4 }} />
-                    <div className="shop-skeleton-shimmer" style={{ height: 16, width: '60%', borderRadius: 4 }} />
-                    <div className="shop-skeleton-shimmer" style={{ height: 16, width: '70%', borderRadius: 4 }} />
-                  </div>
-                ) : (
-                  categories.filter(c => !c.parent_id).map(main => {
-                    const subs = categories.filter(s => s.parent_id === main.id);
-                    const isMainSelected = selectedCategory.toLowerCase() === (main.slug || '').toLowerCase() ||
-                                           selectedCategory.toLowerCase() === (main.name || '').toLowerCase();
-                    return (
-                      <React.Fragment key={main.id}>
-                        <li>
-                          <label className="filter-checkbox">
-                            <input
-                              type="radio"
-                              name="category-filter"
-                              value={main.slug || main.name}
-                              checked={isMainSelected}
-                              onChange={() => {
-                                setSelectedCategory(main.slug || main.name);
-                                setFilterOpen(false);
-                              }}
-                            />
-                            <span style={{ fontWeight: 600 }}>{main.name}</span>
-                            {main.product_count > 0 && <span className="count">({main.product_count})</span>}
-                          </label>
-                        </li>
-                        {subs.map(sub => {
-                          const isSubSelected = selectedCategory.toLowerCase() === (sub.slug || '').toLowerCase() ||
-                                                selectedCategory.toLowerCase() === (sub.name || '').toLowerCase();
-                          return (
-                            <li key={sub.id} style={{ paddingLeft: '18px' }}>
-                              <label className="filter-checkbox" style={{ fontSize: '13px' }}>
-                                <input
-                                  type="radio"
-                                  name="category-filter"
-                                  value={sub.slug || sub.name}
-                                  checked={isSubSelected}
-                                  onChange={() => {
-                                    setSelectedCategory(sub.slug || sub.name);
-                                    setFilterOpen(false);
-                                  }}
-                                />
-                                <span style={{ color: 'var(--muted)' }}>↳ {sub.name}</span>
-                                {sub.product_count > 0 && <span className="count">({sub.product_count})</span>}
-                              </label>
-                            </li>
-                          );
-                        })}
-                      </React.Fragment>
-                    );
-                  })
-                )}
-              </ul>
-            </div>
-
-            {/* Price Range Filter */}
-            <div className="filter-group">
-              <span className="filter-title">Price Range</span>
-              <div className="price-chips">
-                {[
-                  { value: 'all', label: 'All' },
-                  { value: 'under-100', label: 'Under ₹100' },
-                  { value: '100-500', label: '₹100 – ₹500' },
-                  { value: 'over-500', label: 'Over ₹500' }
-                ].map(chip => (
-                  <button
-                    key={chip.value}
-                    type="button"
-                    className={`price-chip ${priceRange === chip.value ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setPriceRange(chip.value);
-                      setFilterOpen(false);
-                    }}
-                  >
-                    {chip.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Availability Filter */}
-            <div className="filter-group">
-              <span className="filter-title">Availability</span>
-              <ul className="filter-list">
-                {[
-                  { value: 'all', label: 'All Items' },
-                  { value: 'bestseller', label: 'Bestsellers' },
-                  { value: 'new', label: 'New Arrivals' },
-                  { value: 'sale', label: 'On Sale' }
-                ].map(item => (
-                  <li key={item.value}>
-                    <label className="filter-checkbox">
-                      <input
-                        type="radio"
-                        name="avail-filter"
-                        value={item.value}
-                        checked={availability === item.value}
-                        onChange={() => {
-                          setAvailability(item.value);
-                          setFilterOpen(false);
-                        }}
-                      />
-                      <span>{item.label}</span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Color Swatch Filter (Dynamic from Products) */}
-            {availableColors.length > 0 && (
-              <div className="filter-group">
-                <span className="filter-title">Colour Tone</span>
-                <div className="color-swatches-filter">
-                  {availableColors.map(c => (
-                    <button
-                      key={c.name}
-                      type="button"
-                      className={`color-swatch-filter-btn ${selectedColor.toLowerCase() === c.name.toLowerCase() ? 'is-active' : ''}`}
-                      style={{ background: c.hex }}
-                      title={c.name}
-                      aria-label={c.name}
-                      onClick={() => setSelectedColor(selectedColor.toLowerCase() === c.name.toLowerCase() ? 'all' : c.name)}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="drawer-footer">
-            <button
-              type="button"
-              className="btn-drawer-reset"
-              onClick={clearAllFilters}
-              disabled={!hasActiveFilters}
-            >
-              Reset All
-            </button>
-            <button
-              type="button"
-              className="btn btn-drawer-apply"
-              onClick={() => setFilterOpen(false)}
-            >
-              Apply Filters ({filteredProducts.length})
-            </button>
-          </div>
-        </aside>
+        {/* Lazy-Loaded Side Popover Filter & Sort Drawer */}
+        {(drawerLoaded || filterOpen) && (
+          <ShopFilterDrawer
+            isOpen={filterOpen}
+            onClose={() => setFilterOpen(false)}
+            activeFilterCount={activeFilterCount}
+            sortBy={sortBy}
+            setSortBy={setSortBy}
+            categories={categories}
+            productsCount={products.length}
+            loading={loading}
+            selectedCategory={selectedCategory}
+            setSelectedCategory={setSelectedCategory}
+            priceRange={priceRange}
+            setPriceRange={setPriceRange}
+            availability={availability}
+            setAvailability={setAvailability}
+            availableColors={availableColors}
+            selectedColor={selectedColor}
+            setSelectedColor={setSelectedColor}
+            hasActiveFilters={hasActiveFilters}
+            clearAllFilters={clearAllFilters}
+            filteredCount={filteredProducts.length}
+          />
+        )}
 
         {/* Main Shop Layout */}
         <div className="shop-layout">

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import '../../styles/categories.css';
@@ -8,7 +9,10 @@ import '../../styles/shop.css';
 import { ProductCard } from '../product/ProductCard';
 import { SmartImage } from '../common/SmartImage';
 import { StorePagination, DEFAULT_STORE_PAGE_SIZE, slicePaginatedItems } from '../common/StorePagination';
+import { MobileFilterSortButtons } from '../common/MobileFilterSortButtons';
 import { expandProductsByModel } from '../../lib/variant-utils';
+
+const DepartmentFilterDrawer = dynamic(() => import('./DepartmentFilterDrawer'), { ssr: false });
 
 export function DepartmentHubContent({
   gender, // 'women', 'men', 'kids'
@@ -34,6 +38,8 @@ export function DepartmentHubContent({
   const [pageBannerData, setPageBannerData] = useState(initialPageBannerData);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_STORE_PAGE_SIZE);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [drawerLoaded, setDrawerLoaded] = useState(false);
   const productsTopRef = React.useRef(null);
 
   const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
@@ -185,7 +191,7 @@ export function DepartmentHubContent({
     });
   }, [departmentCategoryCards, categorySearch]);
 
-  // Sort products (expanded per model when model_name variants exist)
+  // Sort products (expanded per unique model_name; color-only variants stay grouped on one card)
   const sortedProducts = useMemo(() => {
     if (!products || products.length === 0) return [];
     const list = expandProductsByModel(products);
@@ -281,20 +287,40 @@ export function DepartmentHubContent({
   return (
     <div className="categories-page department-page" style={{ paddingBlock: '20px 80px' }}>
       <div className="container">
-        {/* AJIO Desktop Breadcrumb */}
-        <nav className="breadcrumbs" aria-label="Breadcrumb" style={{ marginBottom: '20px', fontSize: '13px' }}>
-          <Link href="/">Home</Link>
-          <span className="breadcrumbs-sep" aria-hidden="true">/</span>
-          {selectedCategorySlug ? (
-            <>
-              <Link href={departmentBasePath}>{title}</Link>
-              <span className="breadcrumbs-sep" aria-hidden="true">/</span>
-              <span className="breadcrumbs-current">{activeCategory?.name || selectedCategorySlug}</span>
-            </>
-          ) : (
-            <span className="breadcrumbs-current">{title}</span>
+        {/* Breadcrumb Navigation + Mobile Icon Filter & Sort Row */}
+        <div className="shop-crumb-row">
+          <nav className="breadcrumbs" aria-label="Breadcrumb" style={{ marginBottom: '20px', fontSize: '13px' }}>
+            <Link href="/">Home</Link>
+            <span className="breadcrumbs-sep" aria-hidden="true">/</span>
+            {selectedCategorySlug ? (
+              <>
+                <Link href={departmentBasePath}>{title}</Link>
+                <span className="breadcrumbs-sep" aria-hidden="true">/</span>
+                <span className="breadcrumbs-current">{activeCategory?.name || selectedCategorySlug}</span>
+              </>
+            ) : (
+              <span className="breadcrumbs-current">{title}</span>
+            )}
+          </nav>
+
+          {selectedCategorySlug && (
+            <MobileFilterSortButtons
+              activeFilterCount={selectedCategorySlug ? 1 : 0}
+              isSortActive={sortBy !== 'recommended'}
+              onOpenFilter={() => {
+                setDrawerLoaded(true);
+                setMobileDrawerOpen(true);
+              }}
+              onOpenSort={() => {
+                setDrawerLoaded(true);
+                setMobileDrawerOpen(true);
+                setTimeout(() => {
+                  document.getElementById('dept-mobile-sort')?.focus();
+                }, 80);
+              }}
+            />
           )}
-        </nav>
+        </div>
 
         {/* Pure Department / Category Banner: Responsive Dimensions for Desktop & Mobile with Click Redirect */}
         <section
@@ -331,8 +357,25 @@ export function DepartmentHubContent({
             ============================================================= */}
         {selectedCategorySlug ? (
           <div className="department-products-view" ref={productsTopRef}>
+            {/* Lazy-Loaded Sideview Filter & Sort Drawer */}
+            {(drawerLoaded || mobileDrawerOpen) && (
+              <DepartmentFilterDrawer
+                isOpen={mobileDrawerOpen}
+                onClose={() => setMobileDrawerOpen(false)}
+                title={title}
+                sortBy={sortBy}
+                setSortBy={setSortBy}
+                departmentCategoryCards={departmentCategoryCards}
+                activeCategory={activeCategory}
+                onClearCategory={handleClearCategory}
+                onSelectCategory={handleSelectCategory}
+                productCount={sortedProducts.length}
+              />
+            )}
+
             {/* AJIO Desktop Top Toolbar: Back Button, Title, Sibling Pills, Sort */}
             <div
+              className="dept-desktop-toolbar"
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
