@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Icon } from '../../components/Icons';
 import { loginAdmin, setAdminToken, removeAdminToken } from '../../lib/api';
+import { executeRecaptcha, isRecaptchaEnabled, preloadRecaptcha, recaptchaSiteKey } from '../../lib/recaptcha';
 
 function LoginForm() {
   const router = useRouter();
@@ -19,6 +20,9 @@ function LoginForm() {
     if (isExpired) {
       removeAdminToken();
     }
+    if (isRecaptchaEnabled && recaptchaSiteKey) {
+      preloadRecaptcha().catch(() => {});
+    }
   }, [isExpired]);
 
   const handleSubmit = async (e) => {
@@ -27,7 +31,8 @@ function LoginForm() {
     setError('');
 
     try {
-      const data = await loginAdmin(email, password);
+      const recaptchaToken = isRecaptchaEnabled ? await executeRecaptcha('admin_login') : '';
+      const data = await loginAdmin(email, password, recaptchaToken);
       if (data && data.token) {
         setAdminToken(data.token);
         if (typeof window !== 'undefined' && data.user) {
@@ -111,6 +116,12 @@ function LoginForm() {
             <Icon name="check" size={16} />
             <span>{loading ? 'Authenticating...' : 'Sign In to Dashboard'}</span>
           </button>
+
+          {isRecaptchaEnabled && (
+            <div style={{ marginTop: '14px', fontSize: '11.5px', color: 'var(--muted)', textAlign: 'center', lineHeight: 1.45 }}>
+              Protected silently by Google reCAPTCHA v3
+            </div>
+          )}
         </form>
       </div>
     </div>

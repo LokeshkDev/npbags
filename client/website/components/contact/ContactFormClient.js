@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { submitContact } from '../../lib/api';
+import { validateContactFields } from '../../lib/formValidation';
 
 export function ContactFormClient() {
   const [formData, setFormData] = useState({
@@ -14,9 +15,15 @@ export function ContactFormClient() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const check = validateContactFields(formData);
+    if (!check.valid) {
+      setStatus({ state: 'error', message: check.message });
+      return;
+    }
+
     setStatus({ state: 'loading', message: '' });
     try {
-      await submitContact(formData);
+      await submitContact(check.sanitized);
       setStatus({ state: 'success', message: 'Thank you! Your message has been sent. We will respond within 24 hours.' });
       setFormData({ name: '', email: '', subject: '', message: '' });
     } catch (err) {

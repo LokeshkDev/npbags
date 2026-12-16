@@ -27,6 +27,11 @@ module.exports = {
     keySecret: process.env.RAZORPAY_KEY_SECRET || '',
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || ''
   },
+  recaptcha: {
+    enabled: process.env.RECAPTCHA_ENABLED === 'true',
+    secretKey: (process.env.RECAPTCHA_SECRET_KEY || '').trim(),
+    minScore: parseFloat(process.env.RECAPTCHA_MIN_SCORE || '0.5') || 0.5
+  },
   baseUrl: process.env.BASE_URL || 'http://localhost:5014'
 };
 

@@ -6,7 +6,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../lib/auth-context';
 import { useWishlist } from '../../lib/wishlist-context';
 import { useCart } from '../../lib/cart-context';
-import { updateMyProfile, getMyOrders, getUserAddresses, saveUserAddress } from '../../lib/api';
+import { updateMyProfile, getMyOrders, getUserAddresses, saveUserAddress, cancelCustomerOrder } from '../../lib/api';
+import { validateAuthFields, sanitizeText, isValidIndianPhone, isValidPostalCode, extractIndianPhoneDigits } from '../../lib/formValidation';
+import { RecaptchaBox } from '../../components/checkout/RecaptchaBox';
 
 function AccountContent() {
   const router = useRouter();
@@ -32,6 +34,8 @@ function AccountContent() {
   const [activeTab, setActiveTab] = useState(tabParam === 'wishlist' ? 'wishlist' : 'orders'); // 'orders', 'wishlist', 'profile', 'address'
   const [orders, setOrders] = useState([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
+  const [cancellingOrderId, setCancellingOrderId] = useState(null);
+  const [orderActionMsg, setOrderActionMsg] = useState('');
 
   useEffect(() => {
     if (tabParam && ['orders', 'wishlist', 'profile', 'address'].includes(tabParam)) {
@@ -197,15 +201,25 @@ function AccountContent() {
   // Handle Address Save
   const handleAddressSubmit = async (e) => {
     e.preventDefault();
+    const cleanLine1 = sanitizeText(addressLine1, 200);
+    const cleanCity = sanitizeText(city, 100);
+    const cleanState = sanitizeText(state, 100);
+    const cleanPin = sanitizeText(postalCode, 10);
+    if (cleanLine1.length < 3 || cleanCity.length < 2 || !isValidPostalCode(cleanPin)) {
+      setAddressSavedMsg('Please enter a valid street address, city, and 6-digit PIN code.');
+      setTimeout(() => setAddressSavedMsg(''), 4000);
+      return;
+    }
+
     try {
       const addrData = {
-        line1: addressLine1,
-        address_line1: addressLine1,
-        line2: addressLine2,
-        address_line2: addressLine2,
-        city,
-        state,
-        postal_code: postalCode,
+        line1: cleanLine1,
+        address_line1: cleanLine1,
+        line2: sanitizeText(addressLine2, 200),
+        address_line2: sanitizeText(addressLine2, 200),
+        city: cleanCity,
+        state: cleanState,
+        postal_code: cleanPin,
         address_type: profileAddressType
       };
       const updated = {
@@ -234,8 +248,9 @@ function AccountContent() {
     e.preventDefault();
     setAuthError('');
 
-    if (mode === 'register' && (!phone || !phone.trim())) {
-      setAuthError('Phone number is required.');
+    const authCheck = validateAuthFields({ mode, name, email, phone, password });
+    if (!authCheck.valid) {
+      setAuthError(authCheck.message);
       return;
     }
 
@@ -243,9 +258,9 @@ function AccountContent() {
 
     try {
       if (mode === 'login') {
-        await login(email, password);
+        await login(authCheck.sanitized.email, authCheck.sanitized.password);
       } else {
-        await register({ name, email, password, phone: phone.trim() });
+        await register(authCheck.sanitized);
       }
 
       // If redirect param exists (e.g. /checkout), redirect immediately
@@ -264,10 +279,24 @@ function AccountContent() {
     e.preventDefault();
     setProfileSuccessMsg('');
     setProfileErrorMsg('');
+
+    const cleanName = sanitizeText(profileName, 100);
+    if (cleanName.length < 2) {
+      setProfileErrorMsg('Full name must be at least 2 characters.');
+      return;
+    }
+    if (profilePhone && !isValidIndianPhone(profilePhone)) {
+      setProfileErrorMsg('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+
     setProfileSaving(true);
 
     try {
-      const res = await updateMyProfile({ name: profileName, phone: profilePhone }, token);
+      const res = await updateMyProfile(
+        { name: cleanName, phone: profilePhone ? extractIndianPhoneDigits(profilePhone) : '' },
+        token
+      );
       if (res && res.data && res.data.user) {
         updateUser(res.data.user);
         setProfileSuccessMsg('Profile updated successfully!');
@@ -280,6 +309,24 @@ function AccountContent() {
       setProfileErrorMsg(err.message || 'Failed to update profile. Please try again.');
     } finally {
       setProfileSaving(false);
+    }
+  };
+
+  const handleCancelOrder = async (order) => {
+    const identifier = order.order_number || order.id;
+    if (!identifier || !token) return;
+    setCancellingOrderId(order.id);
+    setOrderActionMsg('');
+    try {
+      await cancelCustomerOrder(identifier, token, 'Cancelled by customer from My Orders');
+      setOrders(prev => prev.map(o => (o.id === order.id ? { ...o, order_status: 'cancelled' } : o)));
+      setOrderActionMsg(`Order #${identifier} has been cancelled.`);
+      setTimeout(() => setOrderActionMsg(''), 5000);
+    } catch (err) {
+      setOrderActionMsg(err.message || 'Unable to cancel this order.');
+      setTimeout(() => setOrderActionMsg(''), 5000);
+    } finally {
+      setCancellingOrderId(null);
     }
   };
 
@@ -552,6 +599,20 @@ function AccountContent() {
           {/* TAB 1: ORDERS LIST */}
           {activeTab === 'orders' && (
             <div>
+              {orderActionMsg && (
+                <div role="status" style={{
+                  background: '#edf7f0',
+                  color: '#065935',
+                  border: '1px solid #c9ebd4',
+                  borderRadius: '10px',
+                  padding: '12px 16px',
+                  fontSize: '13.5px',
+                  fontWeight: 600,
+                  marginBottom: '16px'
+                }}>
+                  {orderActionMsg}
+                </div>
+              )}
               {loadingOrders ? (
                 <div style={{ padding: '60px', textAlign: 'center', background: '#fff', borderRadius: '16px', border: '1px solid #ebe6df' }}>
                   <div style={{ width: '40px', height: '40px', border: '3px solid #eee', borderTopColor: '#065935', borderRadius: '50%', animation: 'spin 0.8s linear infinite', margin: '0 auto 16px' }} />
@@ -693,17 +754,41 @@ function AccountContent() {
                             ))}
                           </div>
 
-                          {/* Shipping address summary */}
-                          {order.shipping_address && (
-                            <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #f0ede8', fontSize: '12.5px', color: '#666', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                              <div>
-                                📍 Delivery to: <strong>{order.customer_name || user.name}</strong>, {typeof order.shipping_address === 'object' ? `${order.shipping_address.line1 || ''}, ${order.shipping_address.city || ''} ${order.shipping_address.postal_code || ''}` : order.shipping_address}
-                              </div>
+                          {/* Shipping address summary & actions */}
+                          <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid #f0ede8', fontSize: '12.5px', color: '#666', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                            <div>
+                              {order.shipping_address ? (
+                                <>📍 Delivery to: <strong>{order.customer_name || user.name}</strong>, {typeof order.shipping_address === 'object' ? `${order.shipping_address.line1 || ''}, ${order.shipping_address.city || ''} ${order.shipping_address.postal_code || ''}` : order.shipping_address}</>
+                              ) : (
+                                <>Order Reference: <strong>#{order.order_number || order.id}</strong></>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                              {['pending', 'placed', 'confirmed', 'paid'].includes(status) && !isFailed && (
+                                <button
+                                  type="button"
+                                  data-testid={`cancel-order-${order.order_number || order.id}`}
+                                  disabled={cancellingOrderId === order.id}
+                                  onClick={() => handleCancelOrder(order)}
+                                  style={{
+                                    background: '#fff5f5',
+                                    color: '#c8102e',
+                                    border: '1px solid #fad2d6',
+                                    padding: '5px 12px',
+                                    borderRadius: '6px',
+                                    fontSize: '12px',
+                                    fontWeight: 700,
+                                    cursor: cancellingOrderId === order.id ? 'wait' : 'pointer'
+                                  }}
+                                >
+                                  {cancellingOrderId === order.id ? 'Cancelling...' : 'Cancel Order'}
+                                </button>
+                              )}
                               <Link href="/shop" style={{ color: '#065935', fontWeight: 600, textDecoration: 'none', fontSize: '12.5px' }}>
                                 Buy Again →
                               </Link>
                             </div>
-                          )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -1469,6 +1554,7 @@ function AccountContent() {
             >
               {authLoading ? 'Please wait...' : mode === 'login' ? 'Sign In →' : 'Create Account →'}
             </button>
+            <RecaptchaBox />
           </form>
         </div>
       </div>

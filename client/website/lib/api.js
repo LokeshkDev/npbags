@@ -119,13 +119,23 @@ export async function verifyRazorpayPayment(paymentData, token = null) {
   });
 }
 
-export async function cancelRazorpayPayment(orderNumber, token = null, reason = 'Payment cancelled by customer') {
+export async function cancelRazorpayPayment(orderNumber, token = null, reason = 'Payment cancelled by customer', outcome = 'cancelled') {
   const headers = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
   return safeFetch('/orders/razorpay/cancel', {
     method: 'POST',
-    body: JSON.stringify({ order_number: orderNumber, reason }),
+    body: JSON.stringify({ order_number: orderNumber, reason, outcome }),
     headers
+  });
+}
+
+export async function cancelCustomerOrder(identifier, token, reason = 'Cancelled by customer') {
+  return safeFetch(`/orders/${encodeURIComponent(identifier)}/cancel`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({ reason })
   });
 }
 
@@ -155,10 +165,14 @@ export async function subscribeNewsletter(contact) {
   });
 }
 
-export async function loginUser(email, password) {
+export async function loginUser(email, password, recaptchaToken = '') {
   return safeFetch('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password })
+    body: JSON.stringify({
+      email,
+      password,
+      ...(recaptchaToken ? { recaptcha_token: recaptchaToken } : {})
+    })
   });
 }
 

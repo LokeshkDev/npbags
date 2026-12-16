@@ -9,6 +9,108 @@ const { calculateOrderTax } = require('../utils/gst');
 const { findOrCreateCustomer, cleanCustomerEmail } = require('../utils/customerHelper');
 const { DEFAULT_PRODUCT_IMAGE } = require('../utils/productDefaults');
 
+function isPlaceholderImageUrl(url) {
+  const s = String(url || '').trim();
+  return !s || s.includes('best-handbag.png') || s.includes('brand-logo.png');
+}
+
+function normText(v) {
+  return String(v || '').trim().toLowerCase();
+}
+
+/**
+ * Resolves the exact product variant, clean variant label, SKU, and variant-matched image.
+ */
+function resolveOrderVariantAndImage(item = {}, variants = [], images = []) {
+  const reqVariantId = item.variant_id ? String(item.variant_id) : '';
+  const reqSku = normText(item.sku);
+  const reqModel = normText(item.model_name);
+  const reqColor = normText(item.color || item.color_name);
+  const reqSize = normText(item.size || item.size_name);
+  const reqInfo = normText(item.variant_info);
+
+  let matchedVariant = null;
+  if (variants.length > 0) {
+    if (reqVariantId) {
+      matchedVariant = variants.find(v => String(v.id) === reqVariantId) || null;
+    }
+    if (!matchedVariant && reqSku) {
+      matchedVariant = variants.find(v => normText(v.sku) === reqSku) || null;
+    }
+    if (!matchedVariant && reqModel && reqColor) {
+      matchedVariant = variants.find(v => normText(v.model_name) === reqModel && normText(v.color_name) === reqColor) || null;
+    }
+    if (!matchedVariant && reqColor && reqSize) {
+      matchedVariant = variants.find(v => normText(v.color_name) === reqColor && normText(v.size_name) === reqSize) || null;
+    }
+    if (!matchedVariant && reqModel) {
+      matchedVariant = variants.find(v => normText(v.model_name) === reqModel) || null;
+    }
+    if (!matchedVariant && reqColor) {
+      matchedVariant = variants.find(v => normText(v.color_name) === reqColor) || null;
+    }
+    if (!matchedVariant && reqSize) {
+      matchedVariant = variants.find(v => normText(v.size_name) === reqSize) || null;
+    }
+    if (!matchedVariant && reqInfo) {
+      const tokens = reqInfo.split(/[·/|,-]/).map(t => t.trim()).filter(Boolean);
+      matchedVariant = variants.find(v => {
+        const vm = normText(v.model_name);
+        const vc = normText(v.color_name);
+        return tokens.some(tok => (vm && vm === tok) || (vc && vc === tok));
+      }) || variants.find(v => {
+        const vm = normText(v.model_name);
+        const vc = normText(v.color_name);
+        return (vm && reqInfo.includes(vm)) || (vc && reqInfo.includes(vc));
+      }) || null;
+    }
+  }
+
+  const resolvedModel = matchedVariant?.model_name || item.model_name || null;
+  const resolvedColor = matchedVariant?.color_name || item.color || item.color_name || null;
+  const resolvedSize = matchedVariant?.size_name || item.size || item.size_name || null;
+  const cleanColor = resolvedColor && !/^standard$/i.test(resolvedColor) ? resolvedColor : null;
+  const cleanSize = resolvedSize && !/^(standard|one size)$/i.test(resolvedSize) ? resolvedSize : null;
+  const labelParts = [];
+  for (const part of [resolvedModel, cleanColor, cleanSize]) {
+    if (part && !labelParts.some(existing => normText(existing) === normText(part))) {
+      labelParts.push(part);
+    }
+  }
+  const computedVariantInfo = (item.variant_info && String(item.variant_info).trim())
+    || labelParts.join(' · ')
+    || resolvedColor
+    || null;
+
+  const targetColorNorm = normText(resolvedColor);
+  const colorMatchedImg = targetColorNorm
+    ? images.find(img => normText(img.color_name) === targetColorNorm && !isPlaceholderImageUrl(img.image_url))?.image_url
+    : null;
+  const primaryImg = images.find(img => !isPlaceholderImageUrl(img.image_url))?.image_url || null;
+  const clientImg = item.image || item.image_url;
+
+  let resolvedImage = null;
+  if (!isPlaceholderImageUrl(matchedVariant?.image_url)) {
+    resolvedImage = String(matchedVariant.image_url).trim();
+  } else if (colorMatchedImg) {
+    resolvedImage = String(colorMatchedImg).trim();
+  } else if (!isPlaceholderImageUrl(clientImg)) {
+    resolvedImage = String(clientImg).trim();
+  } else {
+    resolvedImage = primaryImg || DEFAULT_PRODUCT_IMAGE;
+  }
+
+  return {
+    matchedVariant,
+    resolvedModel,
+    resolvedColor,
+    resolvedSize,
+    sku: matchedVariant?.sku || item.sku || null,
+    variantInfo: computedVariantInfo,
+    imageUrl: resolvedImage
+  };
+}
+
 // Generate daily sequential POS bill numbers: NP-YYYYMMDD-0001, 0002, ...
 async function generateNextPosOrderNumber() {
   const now = new Date();
@@ -143,32 +245,24 @@ async function buildOrderDraft({
     }
     const prod = prods[0];
 
-    // Match specific variant if variant_id, sku, model_name, color, or size is supplied
-    let matchedVariant = null;
+    // Match specific variant & variant-accurate image using shared helper
+    let pVariants = [];
+    let pImages = [];
     try {
-      const pVariants = await query(
-        `SELECT id, color_name, model_name, size_name, price, sale_price, sku, image_url FROM product_variants WHERE product_id = ?`,
-        [prod.id]
-      );
-      if (pVariants.length > 0) {
-        if (item.variant_id) {
-          matchedVariant = pVariants.find(v => String(v.id) === String(item.variant_id));
-        }
-        if (!matchedVariant && item.sku) {
-          matchedVariant = pVariants.find(v => v.sku && String(v.sku).toLowerCase() === String(item.sku).toLowerCase());
-        }
-        if (!matchedVariant && item.model_name) {
-          matchedVariant = pVariants.find(v => v.model_name && String(v.model_name).trim().toLowerCase() === String(item.model_name).trim().toLowerCase());
-        }
-        if (!matchedVariant && (item.color || item.size)) {
-          matchedVariant = pVariants.find(v => {
-            const cOk = !item.color || String(v.color_name || '').trim().toLowerCase() === String(item.color).trim().toLowerCase();
-            const sOk = !item.size || String(v.size_name || '').trim().toLowerCase() === String(item.size).trim().toLowerCase();
-            return cOk && sOk;
-          });
-        }
-      }
+      [pVariants, pImages] = await Promise.all([
+        query(
+          `SELECT id, color_name, model_name, size_name, price, sale_price, sku, image_url FROM product_variants WHERE product_id = ?`,
+          [prod.id]
+        ),
+        query(
+          `SELECT image_url, color_name, is_primary, display_order FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, display_order ASC, id ASC`,
+          [prod.id]
+        )
+      ]);
     } catch (_) {}
+
+    const resolved = resolveOrderVariantAndImage(item, pVariants, pImages);
+    const matchedVariant = resolved.matchedVariant;
 
     const basePrice = matchedVariant?.price !== null && matchedVariant?.price !== undefined && Number(matchedVariant.price) > 0
       ? parseFloat(matchedVariant.price)
@@ -183,49 +277,20 @@ async function buildOrderDraft({
     const qty = parseInt(item.qty || item.quantity, 10) || 1;
     const itemTotal = itemPrice * qty;
 
-    // Always query true primary image from product_images table in DB
-    const imgs = await query(
-      `SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, display_order ASC, id ASC LIMIT 1`,
-      [prod.id]
-    );
-    const dbPrimaryImg = imgs.length > 0 && imgs[0].image_url ? imgs[0].image_url : null;
-
-    // Prioritize variant image -> valid item image -> DB primary image -> default
-    let primaryImg = null;
-    const isFallbackImage = item.image && typeof item.image === 'string' &&
-      (item.image.includes('best-handbag.png') || item.image.includes('brand-logo.png'));
-    if (matchedVariant?.image_url && String(matchedVariant.image_url).trim() !== '') {
-      primaryImg = String(matchedVariant.image_url).trim();
-    } else if (item.image && typeof item.image === 'string' && !isFallbackImage && item.image.trim() !== '') {
-      primaryImg = item.image.trim();
-    } else {
-      primaryImg = dbPrimaryImg;
-    }
-    if (!primaryImg) {
-      primaryImg = dbPrimaryImg || DEFAULT_PRODUCT_IMAGE;
-    }
-
-    const resolvedModel = matchedVariant?.model_name || item.model_name || null;
-    const resolvedColor = matchedVariant?.color_name || item.color || null;
-    const resolvedSize = matchedVariant?.size_name || item.size || null;
-    const cleanColor = resolvedColor && !/^standard$/i.test(resolvedColor) ? resolvedColor : null;
-    const cleanSize = resolvedSize && !/^(standard|one size)$/i.test(resolvedSize) ? resolvedSize : null;
-    const computedVariantInfo = item.variant_info || [resolvedModel, cleanColor, cleanSize].filter(Boolean).join(' · ') || resolvedColor || null;
-
     subtotal += itemTotal;
     validatedItems.push({
       product_id: prod.id,
       product_name: prod.name,
       variant_id: matchedVariant?.id || item.variant_id || null,
-      model_name: resolvedModel,
-      color: resolvedColor,
-      size: resolvedSize,
-      sku: matchedVariant?.sku || item.sku || null,
-      variant_info: computedVariantInfo,
+      model_name: resolved.resolvedModel,
+      color: resolved.resolvedColor,
+      size: resolved.resolvedSize,
+      sku: resolved.sku,
+      variant_info: resolved.variantInfo,
       price: itemPrice,
       quantity: qty,
       total: itemTotal,
-      image_url: primaryImg
+      image_url: resolved.imageUrl
     });
   }
 
@@ -308,12 +373,12 @@ async function persistOrder(draft) {
 
   const orderId = orderResult.insertId;
 
-  // Insert order items
+  // Insert order items with variant SKU & snapshot image
   for (const vItem of draft.validatedItems) {
     await query(
-      `INSERT INTO order_items (order_id, product_id, product_name, variant_info, price, quantity, total, image_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [orderId, vItem.product_id, vItem.product_name, vItem.variant_info, vItem.price, vItem.quantity, vItem.total, vItem.image_url]
+      `INSERT INTO order_items (order_id, product_id, product_name, variant_info, sku, price, quantity, total, image_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [orderId, vItem.product_id, vItem.product_name, vItem.variant_info, vItem.sku || null, vItem.price, vItem.quantity, vItem.total, vItem.image_url]
     );
   }
 
@@ -509,7 +574,11 @@ async function verifyRazorpayPayment(req, res, next) {
 
 async function cancelRazorpayPayment(req, res, next) {
   try {
-    const { order_number, reason = 'Payment cancelled by customer' } = req.body;
+    const {
+      order_number,
+      reason = 'Payment cancelled by customer',
+      outcome = 'cancelled'
+    } = req.body;
     if (!order_number) {
       return sendError(res, 'Order number is required.', 400);
     }
@@ -531,25 +600,89 @@ async function cancelRazorpayPayment(req, res, next) {
       }, 'Payment already completed');
     }
 
+    const normalizedOutcome = String(outcome || '').toLowerCase() === 'failed' ? 'failed' : 'cancelled';
+    const noteLabel = normalizedOutcome === 'failed' ? 'Online payment failed' : 'Online payment cancelled';
+
     const updateResult = await query(
       `UPDATE orders
        SET payment_status = 'failed',
            order_status = 'cancelled',
            notes = CONCAT(COALESCE(notes, ''), ?)
        WHERE id = ? AND payment_status <> 'paid' AND order_status <> 'cancelled'`,
-      [`\nOnline payment cancelled: ${reason}`, order.id]
+      [`\n${noteLabel}: ${reason}`, order.id]
     );
 
     if (updateResult.affectedRows > 0) {
       const items = await query(`SELECT * FROM order_items WHERE order_id = ?`, [order.id]);
-      await restoreInventoryForOrder(items, `RAZORPAY-CANCEL-${order.order_number}`, { query });
+      await restoreInventoryForOrder(items, `RAZORPAY-${normalizedOutcome.toUpperCase()}-${order.order_number}`, { query });
     }
 
     return sendSuccess(res, {
       order_number: order.order_number,
       payment_status: 'failed',
-      order_status: 'cancelled'
-    }, 'Online payment cancelled');
+      order_status: 'cancelled',
+      outcome: normalizedOutcome
+    }, normalizedOutcome === 'failed' ? 'Online payment marked as failed' : 'Online payment cancelled');
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function cancelCustomerOrder(req, res, next) {
+  try {
+    const { identifier } = req.params;
+    const reason = String(req.body?.reason || 'Cancelled by customer').trim().slice(0, 250);
+    const orders = await query(
+      `SELECT * FROM orders WHERE id = ? OR order_number = ? LIMIT 1`,
+      [identifier, identifier]
+    );
+
+    if (orders.length === 0) {
+      return sendError(res, 'Order not found.', 404);
+    }
+
+    const order = orders[0];
+    const reqEmail = String(req.user?.email || '').toLowerCase().trim();
+    const orderEmail = String(cleanCustomerEmail(order.customer_email) || '').toLowerCase().trim();
+    const isOwner = (order.user_id && Number(order.user_id) === Number(req.user?.id))
+      || (reqEmail && orderEmail && reqEmail === orderEmail);
+
+    if (!isOwner && req.user?.role !== 'admin') {
+      return sendError(res, 'You do not have permission to cancel this order.', 403);
+    }
+
+    const currentStatus = String(order.order_status || '').toLowerCase();
+    if (currentStatus === 'cancelled') {
+      return sendSuccess(res, {
+        order_number: order.order_number,
+        order_status: 'cancelled',
+        payment_status: order.payment_status
+      }, 'Order is already cancelled');
+    }
+
+    const cancellableStatuses = new Set(['pending', 'placed', 'confirmed', 'paid']);
+    if (!cancellableStatuses.has(currentStatus)) {
+      return sendError(res, 'This order has already been dispatched or completed and cannot be cancelled.', 400);
+    }
+
+    const updateResult = await query(
+      `UPDATE orders
+       SET order_status = 'cancelled',
+           notes = CONCAT(COALESCE(notes, ''), ?)
+       WHERE id = ? AND order_status <> 'cancelled'`,
+      [`\nCustomer cancelled order: ${reason}`, order.id]
+    );
+
+    if (updateResult.affectedRows > 0) {
+      const items = await query(`SELECT * FROM order_items WHERE order_id = ?`, [order.id]);
+      await restoreInventoryForOrder(items, `CUST-CANCEL-${order.order_number}`, { query });
+    }
+
+    return sendSuccess(res, {
+      order_number: order.order_number,
+      order_status: 'cancelled',
+      payment_status: order.payment_status
+    }, 'Order cancelled successfully');
   } catch (error) {
     next(error);
   }
@@ -652,31 +785,7 @@ async function getOrderDetails(req, res, next) {
     }
 
     const order = orders[0];
-    const items = await query(
-      `SELECT oi.*,
-        (SELECT image_url FROM product_images WHERE product_id = oi.product_id ORDER BY is_primary DESC, display_order ASC, id ASC LIMIT 1) AS db_primary_image
-       FROM order_items oi
-       WHERE oi.order_id = ?`,
-      [order.id]
-    );
-    order.items = items.map(it => {
-      let finalImg = it.image_url;
-      if (!finalImg || finalImg.includes('best-handbag.png') || finalImg.includes('brand-logo.png')) {
-        finalImg = it.db_primary_image || DEFAULT_PRODUCT_IMAGE;
-      }
-      return {
-        ...it,
-        image_url: finalImg,
-        image: finalImg
-      };
-    });
-
-    if (typeof order.shipping_address === 'string') {
-      try {
-        order.shipping_address = JSON.parse(order.shipping_address);
-      } catch (e) {}
-    }
-    order.customer_email = cleanCustomerEmail(order.customer_email);
+    await attachItemsAndImagesToOrders([order]);
 
     return sendSuccess(res, order);
   } catch (error) {
@@ -696,30 +805,45 @@ async function attachItemsAndImagesToOrders(orders) {
 
     const fallbackProdIds = Array.from(new Set(
       allItems
-        .filter(it => it.product_id && (!it.image_url || it.image_url.includes('best-handbag.png') || it.image_url.includes('brand-logo.png')))
+        .filter(it => it.product_id && isPlaceholderImageUrl(it.image_url))
         .map(it => it.product_id)
     ));
 
-    const primaryImgByProd = new Map();
+    const variantsByProd = new Map();
+    const imagesByProd = new Map();
     if (fallbackProdIds.length > 0) {
       const prodPlaceholders = fallbackProdIds.map(() => '?').join(',');
-      const imgRows = await query(
-        `SELECT product_id, image_url FROM product_images
-         WHERE product_id IN (${prodPlaceholders})
-         ORDER BY is_primary DESC, display_order ASC, id ASC`,
-        fallbackProdIds
-      );
-      for (const row of imgRows) {
-        if (!primaryImgByProd.has(row.product_id) && row.image_url) {
-          primaryImgByProd.set(row.product_id, row.image_url);
-        }
+      const [varRows, imgRows] = await Promise.all([
+        query(
+          `SELECT id, product_id, color_name, model_name, size_name, sku, image_url FROM product_variants WHERE product_id IN (${prodPlaceholders})`,
+          fallbackProdIds
+        ),
+        query(
+          `SELECT product_id, image_url, color_name, is_primary, display_order FROM product_images
+           WHERE product_id IN (${prodPlaceholders})
+           ORDER BY is_primary DESC, display_order ASC, id ASC`,
+          fallbackProdIds
+        )
+      ]);
+      for (const vr of varRows) {
+        if (!variantsByProd.has(vr.product_id)) variantsByProd.set(vr.product_id, []);
+        variantsByProd.get(vr.product_id).push(vr);
+      }
+      for (const ir of imgRows) {
+        if (!imagesByProd.has(ir.product_id)) imagesByProd.set(ir.product_id, []);
+        imagesByProd.get(ir.product_id).push(ir);
       }
     }
 
     for (const it of allItems) {
       let finalImg = it.image_url;
-      if (!finalImg || finalImg.includes('best-handbag.png') || finalImg.includes('brand-logo.png')) {
-        finalImg = primaryImgByProd.get(it.product_id) || DEFAULT_PRODUCT_IMAGE;
+      if (isPlaceholderImageUrl(finalImg)) {
+        const resolved = resolveOrderVariantAndImage(
+          it,
+          variantsByProd.get(it.product_id) || [],
+          imagesByProd.get(it.product_id) || []
+        );
+        finalImg = resolved.imageUrl;
       }
       if (!itemsByOrderId.has(it.order_id)) itemsByOrderId.set(it.order_id, []);
       itemsByOrderId.get(it.order_id).push({
@@ -1388,6 +1512,7 @@ module.exports = {
   createRazorpayPayment,
   verifyRazorpayPayment,
   cancelRazorpayPayment,
+  cancelCustomerOrder,
   handleRazorpayWebhook,
   isValidRazorpayWebhookSignature,
   getOrderDetails,

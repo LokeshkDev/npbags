@@ -7,6 +7,7 @@ const path = require('path');
 const env = require('./src/config/env');
 const { testConnection } = require('./src/config/db');
 const { notFound, errorHandler } = require('./src/middleware/error');
+const { sanitizeBodyStrings } = require('./src/middleware/security');
 
 // Import route modules
 const authRoutes = require('./src/routes/authRoutes');
@@ -32,6 +33,7 @@ const brandController = require('./src/controllers/brandController');
 const { publicCacheMiddleware, invalidatePublicCache } = require('./src/utils/publicCache');
 
 const app = express();
+app.set('trust proxy', 1);
 app.set('etag', 'weak');
 
 // CORS configuration - MUST run before other middlewares to guarantee preflight responses
@@ -143,6 +145,7 @@ app.use(express.json({
   }
 }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(sanitizeBodyStrings);
 
 // Private endpoints must never be cached; public storefront GETs use short TTL cache & ETag
 const noStorePrivate = (req, res, next) => {

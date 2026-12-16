@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { subscribeNewsletter } from '../../lib/api';
+import { isValidIndianPhone, extractIndianPhoneDigits } from '../../lib/formValidation';
 
 export function NewsletterSection({ data }) {
   const [phone, setPhone] = useState('');
@@ -20,15 +21,15 @@ export function NewsletterSection({ data }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const cleanDigits = phone.replace(/[^0-9]/g, '');
-    if (!cleanDigits || cleanDigits.length < 10) {
+    if (!isValidIndianPhone(phone)) {
       setStatus({ state: 'error', message: 'Please enter a valid 10-digit WhatsApp number.' });
       return;
     }
+    const cleanDigits = extractIndianPhoneDigits(phone);
 
     setStatus({ state: 'loading', message: '' });
     try {
-      await subscribeNewsletter(`+91${cleanDigits.slice(-10)}`);
+      await subscribeNewsletter(`+91${cleanDigits}`);
       setStatus({ state: 'success', message: 'Thank you! You have joined our WhatsApp updates successfully.' });
       setPhone('');
     } catch (err) {

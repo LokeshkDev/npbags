@@ -5,6 +5,9 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCart } from '../../lib/cart-context';
 import { useAuth } from '../../lib/auth-context';
+import { validateCheckoutFields, sanitizeText } from '../../lib/formValidation';
+import { RecaptchaBox } from '../../components/checkout/RecaptchaBox';
+import { executeRecaptcha, isRecaptchaEnabled } from '../../lib/recaptcha';
 import {
   createOrder,
   createRazorpayPayment,
@@ -136,6 +139,7 @@ export default function CheckoutPage() {
   const [couponError, setCouponError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderError, setOrderError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
 
   // Address Type selection: 'home', 'office', 'other'
   const [addressType, setAddressType] = useState('home');
@@ -313,10 +317,14 @@ export default function CheckoutPage() {
       return;
     }
 
-    if (!formData.name || !formData.email || !formData.phone || !formData.address_line1 || !formData.city || !formData.postal_code) {
-      setOrderError('Please fill in all required shipping address fields.');
+    const validation = validateCheckoutFields(formData);
+    if (!validation.valid) {
+      setFieldErrors(validation.errors);
+      const firstErr = Object.values(validation.errors)[0] || 'Please check the highlighted delivery details.';
+      setOrderError(firstErr);
       return;
     }
+    setFieldErrors({});
 
     if (formData.payment_method === 'cod' && codEnabled !== true) {
       setOrderError('Cash on Delivery is currently disabled. Please complete your order via online payment.');
@@ -324,25 +332,29 @@ export default function CheckoutPage() {
       return;
     }
 
+    const safeFields = validation.sanitized;
+
     if (saveThisAddress) {
-      persistAddress(addressType, formData);
+      persistAddress(addressType, safeFields);
     }
 
     setIsSubmitting(true);
     setOrderError('');
 
     try {
+      const recaptchaToken = isRecaptchaEnabled ? await executeRecaptcha('checkout') : '';
+
       const orderPayload = {
-        customer_name: formData.name,
-        customer_email: formData.email,
-        customer_phone: formData.phone,
+        customer_name: safeFields.name,
+        customer_email: safeFields.email,
+        customer_phone: safeFields.phone,
         shipping_address: {
           address_type: addressType,
-          line1: formData.address_line1,
-          line2: formData.address_line2,
-          city: formData.city,
-          state: formData.state,
-          postal_code: formData.postal_code
+          line1: safeFields.address_line1,
+          line2: safeFields.address_line2,
+          city: safeFields.city,
+          state: safeFields.state,
+          postal_code: safeFields.postal_code
         },
         items: cart.map(item => ({
           product_id: item.id,
@@ -354,12 +366,14 @@ export default function CheckoutPage() {
           price: item.price,
           qty: item.qty,
           size: item.size,
-          color: item.color,
+          color: item.color || item.color_name || null,
+          color_name: item.color || item.color_name || null,
           image: item.image
         })),
         payment_method: formData.payment_method,
-        coupon_code: appliedCoupon,
-        notes: formData.notes
+        coupon_code: appliedCoupon ? sanitizeText(appliedCoupon, 50) : null,
+        notes: sanitizeText(formData.notes, 500),
+        ...(recaptchaToken ? { recaptcha_token: recaptchaToken } : {})
       };
 
       if (formData.payment_method === 'card') {
@@ -367,6 +381,17 @@ export default function CheckoutPage() {
         const payment = await createRazorpayPayment(orderPayload, token);
 
         let paymentHandled = false;
+        let cancelOnceDone = false;
+        const handleFailedOrCancelled = async (outcome, reasonText) => {
+          if (paymentHandled || cancelOnceDone) return;
+          cancelOnceDone = true;
+          try {
+            await cancelRazorpayPayment(payment.order_number, token, reasonText, outcome);
+          } catch (_) {}
+          setIsSubmitting(false);
+          router.push(`/order-failed?order=${encodeURIComponent(payment.order_number)}&status=${outcome}&reason=${encodeURIComponent(reasonText)}`);
+        };
+
         const razorpayCheckout = new window.Razorpay({
           key: payment.razorpay_key_id,
           amount: payment.amount,
@@ -376,9 +401,9 @@ export default function CheckoutPage() {
           description: `Order ${payment.order_number}`,
           image: '/assets/brand-logo.png',
           prefill: payment.prefill || {
-            name: formData.name,
-            email: formData.email,
-            contact: formData.phone
+            name: safeFields.name,
+            email: safeFields.email,
+            contact: safeFields.phone
           },
           notes: {
             order_number: payment.order_number
@@ -396,36 +421,28 @@ export default function CheckoutPage() {
               clearCart();
               router.push(`/order-success?order=${encodeURIComponent(payment.order_number)}`);
             } catch (verifyError) {
-              setOrderError(verifyError.message || 'Payment verification failed. Please contact support with your order number.');
+              const verifyReason = verifyError.message || 'Payment verification failed.';
+              setOrderError(verifyReason);
               setIsSubmitting(false);
-              router.push(`/order-success?order=${encodeURIComponent(payment.order_number)}&status=failed`);
+              router.push(`/order-failed?order=${encodeURIComponent(payment.order_number)}&status=failed&reason=${encodeURIComponent(verifyReason)}`);
             }
           },
           modal: {
             ondismiss: async () => {
-              if (paymentHandled) return;
-              try {
-                await cancelRazorpayPayment(payment.order_number, token, 'Payment window dismissed');
-                setOrderError('Payment was cancelled. Your order has not been confirmed.');
-              } catch (cancelError) {
-                setOrderError('Payment was not completed. Please check your orders or try again.');
-              }
-              setIsSubmitting(false);
+              await handleFailedOrCancelled('cancelled', 'Payment window closed by customer');
             }
           }
         });
 
-        razorpayCheckout.on('payment.failed', (failureRes) => {
+        razorpayCheckout.on('payment.failed', async (failureRes) => {
           const reason = failureRes?.error?.description || 'Payment failed. Please try again with another payment method.';
-          setOrderError(reason);
-          setIsSubmitting(false);
+          await handleFailedOrCancelled('failed', reason);
         });
 
         try {
           razorpayCheckout.open();
         } catch (openError) {
-          await cancelRazorpayPayment(payment.order_number, token, 'Unable to open payment window').catch(() => {});
-          throw openError;
+          await handleFailedOrCancelled('failed', openError?.message || 'Unable to open payment window');
         }
         return;
       }
@@ -433,7 +450,7 @@ export default function CheckoutPage() {
       const res = await createOrder(orderPayload, token);
       clearCart();
       const orderNum = res?.order_number || res?.order_id || 'NP-CONFIRMED';
-      router.push(`/order-success?order=${orderNum}`);
+      router.push(`/order-success?order=${encodeURIComponent(orderNum)}`);
     } catch (err) {
       setOrderError(err.message || 'Failed to place order. Please try again.');
       setIsSubmitting(false);
@@ -784,7 +801,15 @@ export default function CheckoutPage() {
                   <div style={{ flex: 1, fontSize: '13px' }}>
                     <strong>{item.name}</strong>
                     <div style={{ color: 'var(--muted)', fontSize: '12px' }}>
-                      Qty: {item.qty} {item.size && `· ${item.size}`} {item.color && `· ${item.color}`}
+                      Qty: {item.qty}
+                      {(item.variant_info || item.model_name)
+                        ? ` · ${item.variant_info || item.model_name}`
+                        : (
+                          <>
+                            {item.size && ` · ${item.size}`}
+                            {item.color && ` · ${item.color}`}
+                          </>
+                        )}
                     </div>
                   </div>
                   <strong style={{ fontSize: '14px' }}>₹{(item.price * item.qty).toFixed(2)}</strong>
@@ -851,8 +876,10 @@ export default function CheckoutPage() {
               </div>
             </div>
 
+            <RecaptchaBox />
+
             {orderError && (
-              <div style={{ marginTop: '16px', padding: '12px', background: 'rgba(237, 28, 42, 0.1)', color: 'var(--brand-red)', borderRadius: '8px', fontSize: '13px' }}>
+              <div role="alert" style={{ marginTop: '16px', padding: '12px', background: 'rgba(237, 28, 42, 0.1)', color: 'var(--brand-red)', borderRadius: '8px', fontSize: '13px', fontWeight: 600 }}>
                 {orderError}
               </div>
             )}

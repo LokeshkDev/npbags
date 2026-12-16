@@ -163,10 +163,14 @@ async function adminFetch(endpoint, options = {}) {
 }
 
 // Authentication
-export async function loginAdmin(email, password) {
+export async function loginAdmin(email, password, recaptchaToken = '') {
   return adminFetch('/auth/admin/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password })
+    body: JSON.stringify({
+      email,
+      password,
+      ...(recaptchaToken ? { recaptcha_token: recaptchaToken } : {})
+    })
   });
 }
 

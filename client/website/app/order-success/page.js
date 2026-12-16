@@ -6,10 +6,11 @@ import { useSearchParams } from 'next/navigation';
 import { Icon } from '../../components/common/Icons';
 import { getOrderDetails } from '../../lib/api';
 
-function OrderSuccessContent() {
+function OrderSuccessContent({ initialOutcome = 'confirmed' }) {
   const searchParams = useSearchParams();
   const orderNumber = searchParams.get('order') || 'NP-ORD-CONFIRMED';
-  const isFailedParam = searchParams.get('status') === 'failed';
+  const statusParam = (searchParams.get('status') || '').toLowerCase();
+  const reasonParam = searchParams.get('reason') || '';
 
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -28,7 +29,42 @@ function OrderSuccessContent() {
       .finally(() => setLoading(false));
   }, [orderNumber]);
 
-  const isFailed = isFailedParam || (order && (order.payment_status === 'failed' || order.order_status === 'cancelled'));
+  const outcome = statusParam === 'cancelled'
+    ? 'cancelled'
+    : statusParam === 'failed'
+      ? 'failed'
+      : order?.payment_status === 'failed'
+        ? 'failed'
+        : order?.order_status === 'cancelled'
+          ? 'cancelled'
+          : initialOutcome === 'failed'
+            ? 'failed'
+            : 'confirmed';
+
+  const isFailed = outcome === 'failed';
+  const isCancelled = outcome === 'cancelled';
+  const isNegativeOutcome = isFailed || isCancelled;
+  const accentColor = isFailed ? '#c8102e' : isCancelled ? '#b45309' : '#065935';
+  const badgeBg = isFailed ? '#fdeced' : isCancelled ? '#fef8eb' : '#edf7f0';
+  const badgeBorder = isFailed ? '#fad2d6' : isCancelled ? '#fde68a' : '#c9ebd4';
+
+  const headingText = isFailed
+    ? 'Payment Failed'
+    : isCancelled
+      ? 'Order Cancelled'
+      : 'Thank You for Your Order!';
+
+  const subText = isFailed
+    ? (reasonParam || 'We could not complete your payment transaction. Your cart is still saved so you can try again.')
+    : isCancelled
+      ? (reasonParam || 'Your payment was cancelled before completion. Any reserved stock has been released and your cart items remain saved.')
+      : 'Your order has been placed successfully and is being prepared with thoughtful care.';
+
+  const statusBadgeText = isFailed
+    ? 'Payment Failed'
+    : isCancelled
+      ? 'Cancelled'
+      : (order?.order_status || 'Order Confirmed');
 
   return (
     <div className="order-success-page" style={{ padding: '60px 20px', background: 'var(--surface)' }}>
@@ -39,24 +75,23 @@ function OrderSuccessContent() {
             width: '68px',
             height: '68px',
             borderRadius: '50%',
-            background: isFailed ? 'rgba(200, 16, 46, 0.1)' : 'rgba(6, 89, 53, 0.1)',
-            color: isFailed ? 'var(--brand-red)' : '#065935',
+            background: isFailed ? 'rgba(200, 16, 46, 0.1)' : isCancelled ? 'rgba(180, 83, 9, 0.12)' : 'rgba(6, 89, 53, 0.1)',
+            color: accentColor,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             margin: '0 auto 20px',
-            fontSize: '28px'
+            fontSize: '28px',
+            fontWeight: 700
           }}>
-            {isFailed ? '✕' : <Icon name="check" size={32} />}
+            {isFailed ? '✕' : isCancelled ? '!' : <Icon name="check" size={32} />}
           </div>
 
-          <h1 style={{ fontSize: '30px', fontWeight: 700, marginBottom: '8px', color: 'var(--ink)' }}>
-            {isFailed ? 'Order / Payment Failed' : 'Thank You for Your Order!'}
+          <h1 data-testid="order-outcome-heading" style={{ fontSize: '30px', fontWeight: 700, marginBottom: '8px', color: 'var(--ink)' }}>
+            {headingText}
           </h1>
-          <p style={{ color: 'var(--muted)', fontSize: '15px', lineHeight: 1.6, maxWidth: '480px', margin: '0 auto' }}>
-            {isFailed
-              ? 'We could not complete your payment transaction. Please try again or choose an alternative payment method.'
-              : 'Your order has been placed successfully and is being prepared with thoughtful care.'}
+          <p style={{ color: 'var(--muted)', fontSize: '15px', lineHeight: 1.6, maxWidth: '500px', margin: '0 auto' }}>
+            {subText}
           </p>
         </div>
 
@@ -78,22 +113,25 @@ function OrderSuccessContent() {
             <div style={{ fontSize: '12px', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600 }}>
               Order Reference
             </div>
-            <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--ink)', marginTop: '2px' }}>
+            <div data-testid="order-reference-number" style={{ fontSize: '18px', fontWeight: 700, color: 'var(--ink)', marginTop: '2px' }}>
               {order?.order_number || orderNumber}
             </div>
           </div>
-          <span style={{
-            fontSize: '12px',
-            fontWeight: 700,
-            textTransform: 'uppercase',
-            letterSpacing: '0.06em',
-            padding: '5px 12px',
-            borderRadius: '16px',
-            background: isFailed ? '#fdeced' : '#edf7f0',
-            color: isFailed ? '#c8102e' : '#065935',
-            border: isFailed ? '1px solid #fad2d6' : '1px solid #c9ebd4'
-          }}>
-            {isFailed ? 'Payment Failed' : (order?.order_status || 'Order Confirmed')}
+          <span
+            data-testid="order-status-badge"
+            style={{
+              fontSize: '12px',
+              fontWeight: 700,
+              textTransform: 'uppercase',
+              letterSpacing: '0.06em',
+              padding: '5px 12px',
+              borderRadius: '16px',
+              background: badgeBg,
+              color: accentColor,
+              border: `1px solid ${badgeBorder}`
+            }}
+          >
+            {statusBadgeText}
           </span>
         </div>
 
@@ -222,21 +260,24 @@ function OrderSuccessContent() {
                   borderTop: '1px solid #eee'
                 }}>
                   <span>Total Paid / Payable</span>
-                  <span style={{ color: isFailed ? '#c8102e' : '#065935' }}>
-                    ₹{parseFloat(order.total_amount || 0).toFixed(2)}
-                  </span>
-                </div>
+                      <span style={{ color: accentColor }}>
+                        ₹{parseFloat(order.total_amount || 0).toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
+            </div>
 
         {/* Action Buttons */}
         <div style={{ display: 'flex', gap: '14px', justifyContent: 'center', flexWrap: 'wrap' }}>
-          {isFailed ? (
+          {isNegativeOutcome ? (
             <>
-              <Link href="/checkout" className="btn" style={{ background: '#c8102e', color: '#fff' }}>
+              <Link href="/checkout" className="btn" style={{ background: accentColor, color: '#fff' }}>
                 Retry Checkout ↺
+              </Link>
+              <Link href="/account" className="btn btn--outline">
+                View My Orders
               </Link>
               <Link href="/shop" className="btn btn--outline">
                 Return to Shop
@@ -258,10 +299,10 @@ function OrderSuccessContent() {
   );
 }
 
-export default function OrderSuccessPage() {
+export default function OrderSuccessPage({ initialOutcome = 'confirmed' }) {
   return (
     <Suspense fallback={<div className="container" style={{ padding: '80px 20px', textAlign: 'center' }}>Loading receipt...</div>}>
-      <OrderSuccessContent />
+      <OrderSuccessContent initialOutcome={initialOutcome} />
     </Suspense>
   );
 }
