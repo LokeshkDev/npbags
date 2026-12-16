@@ -526,3 +526,10 @@ input[type="radio"] {
   gap: 10px;
 }
 
+/* Hide floating Google reCAPTCHA v3 badge cleanly while keeping v3 verification active */
+.grecaptcha-badge {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+

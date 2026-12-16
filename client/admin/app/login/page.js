@@ -119,7 +119,14 @@ function LoginForm() {
 
           {isRecaptchaEnabled && (
             <div style={{ marginTop: '14px', fontSize: '11.5px', color: 'var(--muted)', textAlign: 'center', lineHeight: 1.45 }}>
-              Protected silently by Google reCAPTCHA v3
+              Protected silently by Google reCAPTCHA v3 ·{' '}
+              <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--muted)', textDecoration: 'underline' }}>
+                Privacy
+              </a>
+              {' & '}
+              <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--muted)', textDecoration: 'underline' }}>
+                Terms
+              </a>
             </div>
           )}
         </form>
