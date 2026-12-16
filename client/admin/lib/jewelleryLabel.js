@@ -360,8 +360,8 @@ export function buildJewelleryPrintHtml(items, copiesPerItem = 1, options = {}) 
 `;
   }
 
-  const pageHeightMm = gapMm < 0 ? Math.max(6, Number((JEWELLERY.heightMm + gapMm).toFixed(2))) : JEWELLERY.heightMm;
-  const innerHeightMm = Math.max(5.4, Number((pageHeightMm - 0.6).toFixed(2)));
+  const pageHeightMm = JEWELLERY.heightMm;
+  const innerHeightMm = Number((pageHeightMm - 0.6).toFixed(2));
 
   const pages = unit
     .map((item) => `<div class="npg-jewel-page">${renderJewelleryStickerHTML(item, options)}</div>`)

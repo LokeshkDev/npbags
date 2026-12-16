@@ -15,6 +15,7 @@ export const LABEL_SETTINGS_KEYS = {
   offsetY: 'npgrand_jewel_offset_y',
   driverOffsetX: 'npgrand_jewel_driver_offset_x',
   rollFeedMode: 'npgrand_jewel_roll_feed_mode',
+  rollFeedModeV2: 'npgrand_jewel_roll_feed_v2',
   tsplPitchMode: 'npgrand_jewel_tspl_pitch_mode',
   printMethod: 'npgrand_jewel_print_method',
   printMethodAuto: 'npgrand_jewel_print_method_auto',
@@ -33,7 +34,8 @@ export const LABEL_SETTINGS_DEFAULTS = {
   offsetX: 0,
   offsetY: 0,
   driverOffsetX: 0, // Browser/Windows printhead origin offset (kept separate from preview)
-  rollFeedMode: 'strip', // 'strip' (continuous exact pitch) | 'per_label' (@page per tag)
+  rollFeedMode: 'per_label', // 'per_label' (@page 80x12mm per tag) | 'strip' (single-shot continuous strip)
+  rollFeedModeV2: true,
   tsplPitchMode: 'gap', // 'gap' (optical sensor) | 'continuous' (fixed pitch SIZE + GAP 0,0)
   printMethod: 'browser', // 'browser' | 'te244_usb' | 'cloud_queue'
   tscAgentUrl: (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_TSC_AGENT_URL) || 'http://127.0.0.1:9876/print-tag',
@@ -92,12 +94,16 @@ export function getLabelSettings() {
     const storedMethod = window.localStorage.getItem(LABEL_SETTINGS_KEYS.printMethod);
     const storedAgentUrl = window.localStorage.getItem(LABEL_SETTINGS_KEYS.tscAgentUrl);
     const storedRollMode = window.localStorage.getItem(LABEL_SETTINGS_KEYS.rollFeedMode);
+    const storedRollV2 = window.localStorage.getItem(LABEL_SETTINGS_KEYS.rollFeedModeV2) === '1';
     const storedPitchMode = window.localStorage.getItem(LABEL_SETTINGS_KEYS.tsplPitchMode);
     const storedNormalPreset = window.localStorage.getItem(LABEL_SETTINGS_KEYS.normalHeaderPreset);
 
     out.printMethod = normalizePrintMethod(storedMethod);
     out.tscAgentUrl = storedAgentUrl || LABEL_SETTINGS_DEFAULTS.tscAgentUrl;
-    out.rollFeedMode = storedRollMode === 'per_label' ? 'per_label' : LABEL_SETTINGS_DEFAULTS.rollFeedMode;
+    out.rollFeedMode = storedRollV2
+      ? (storedRollMode === 'strip' ? 'strip' : 'per_label')
+      : LABEL_SETTINGS_DEFAULTS.rollFeedMode;
+    out.rollFeedModeV2 = true;
     out.tsplPitchMode = storedPitchMode === 'continuous' ? 'continuous' : LABEL_SETTINGS_DEFAULTS.tsplPitchMode;
     out.normalHeaderPreset = storedNormalPreset || LABEL_SETTINGS_DEFAULTS.normalHeaderPreset;
     return out;
@@ -120,8 +126,11 @@ export function saveLabelSettings(partial = {}) {
     if (partial.rollFeedMode !== undefined) {
       window.localStorage.setItem(
         LABEL_SETTINGS_KEYS.rollFeedMode,
-        partial.rollFeedMode === 'per_label' ? 'per_label' : 'strip'
+        partial.rollFeedMode === 'strip' ? 'strip' : 'per_label'
       );
+      if (partial.rollFeedModeV2 !== false) {
+        window.localStorage.setItem(LABEL_SETTINGS_KEYS.rollFeedModeV2, '1');
+      }
     }
     if (partial.tsplPitchMode !== undefined) {
       window.localStorage.setItem(

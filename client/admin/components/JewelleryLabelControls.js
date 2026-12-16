@@ -295,6 +295,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
         gapMm: draft.gapMm,
         driverOffsetX: draft.driverOffsetX,
         rollFeedMode: draft.rollFeedMode,
+        rollFeedModeV2: true,
         tsplPitchMode: draft.tsplPitchMode,
         printMethod
       });
@@ -313,6 +314,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       gapMm: LABEL_SETTINGS_DEFAULTS.gapMm,
       driverOffsetX: LABEL_SETTINGS_DEFAULTS.driverOffsetX,
       rollFeedMode: LABEL_SETTINGS_DEFAULTS.rollFeedMode,
+      rollFeedModeV2: true,
       tsplPitchMode: LABEL_SETTINGS_DEFAULTS.tsplPitchMode
     };
     setDraft(defaults);
@@ -507,16 +509,16 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
             {printMethod === 'browser' ? (
               <>
                 <ModePill
+                  active={draft.rollFeedMode !== 'strip'}
+                  onClick={() => setDraft((prev) => ({ ...prev, rollFeedMode: 'per_label' }))}
+                >
+                  Page by Page (80×12mm)
+                </ModePill>
+                <ModePill
                   active={draft.rollFeedMode === 'strip'}
                   onClick={() => setDraft((prev) => ({ ...prev, rollFeedMode: 'strip' }))}
                 >
-                  Continuous Strip
-                </ModePill>
-                <ModePill
-                  active={draft.rollFeedMode === 'per_label'}
-                  onClick={() => setDraft((prev) => ({ ...prev, rollFeedMode: 'per_label' }))}
-                >
-                  Per-Label Page
+                  Single-Shot Strip
                 </ModePill>
               </>
             ) : (

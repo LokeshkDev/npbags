@@ -18,13 +18,18 @@ function normalizeLabelSettingsPayload(raw = {}, base = {}) {
   const allowedMethods = ['browser', 'te244_usb', 'cloud_queue'];
   const merged = { ...base, ...(raw && typeof raw === 'object' ? raw : {}) };
   const method = allowedMethods.includes(merged.printMethod) ? merged.printMethod : (base.printMethod || 'browser');
+  const isV2 = merged.rollFeedModeV2 === true || merged.rollFeedModeV2 === 'true' || merged.rollFeedModeV2 === 1;
+  const rollFeedMode = isV2
+    ? (merged.rollFeedMode === 'strip' ? 'strip' : 'per_label')
+    : 'per_label';
   return {
     topMarginMm: clampLabelSetting(merged.topMarginMm, 0, 3, 1.5),
     gapMm: clampLabelSetting(merged.gapMm, -6, 6, 3),
     offsetX: clampLabelSetting(merged.offsetX, -20, 20, 0),
     offsetY: clampLabelSetting(merged.offsetY, -6, 13, 0),
     driverOffsetX: clampLabelSetting(merged.driverOffsetX, -20, 25, 0),
-    rollFeedMode: merged.rollFeedMode === 'per_label' ? 'per_label' : 'strip',
+    rollFeedMode,
+    rollFeedModeV2: true,
     tsplPitchMode: merged.tsplPitchMode === 'continuous' ? 'continuous' : 'gap',
     printMethod: method,
     normalOffsetY: clampLabelSetting(merged.normalOffsetY, 0, 15, 7.0),

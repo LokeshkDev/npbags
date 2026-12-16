@@ -212,7 +212,7 @@ function mergeJewelleryOptions(options = {}, settings = getLabelSettings()) {
   const driverOffsetX = options.jewelDriverOffsetX !== undefined
     ? Number(options.jewelDriverOffsetX)
     : (options.driverOffsetX !== undefined ? Number(options.driverOffsetX) : settings.driverOffsetX);
-  const rollFeedMode = options.jewelRollFeedMode || options.rollFeedMode || settings.rollFeedMode || 'strip';
+  const rollFeedMode = options.jewelRollFeedMode || options.rollFeedMode || settings.rollFeedMode || 'per_label';
   const tsplPitchMode = options.jewelTsplPitchMode || options.tsplPitchMode || settings.tsplPitchMode || 'gap';
 
   return {
@@ -222,7 +222,7 @@ function mergeJewelleryOptions(options = {}, settings = getLabelSettings()) {
     topMarginMm: Number.isFinite(topMarginMm) ? topMarginMm : settings.topMarginMm,
     gapMm: Number.isFinite(gapMm) ? gapMm : settings.gapMm,
     driverOffsetX: Number.isFinite(driverOffsetX) ? driverOffsetX : (settings.driverOffsetX || 0),
-    rollFeedMode: rollFeedMode === 'per_label' ? 'per_label' : 'strip',
+    rollFeedMode: rollFeedMode === 'strip' ? 'strip' : 'per_label',
     tsplPitchMode: tsplPitchMode === 'continuous' ? 'continuous' : 'gap'
   };
 }
