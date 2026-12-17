@@ -10,8 +10,8 @@ export const JEWELLERY = {
   tailMm: 30, // physical narrowed rat-tail clasp (80 - 50)
   gapMm: 3,
   barcodeZoneMm: 29.5, // barcode + human code stays safely inside left 30mm
-  dividerMm: 0.3,
-  detailsZoneMm: 20.2, // 29.5 + 0.3 + 20.2 = 50mm printable body
+  dividerMm: 0,
+  detailsZoneMm: 20.5, // 29.5 + 20.5 = 50mm printable body
   contentWidthMm: 50,
   defaultTopMarginMm: 1.5
 };
@@ -118,8 +118,8 @@ export const JEWELLERY_TAG_CSS = `
   overflow: hidden;
   background: transparent;
   color: #000000;
-  font-family: Arial, Helvetica, sans-serif;
-  font-weight: 700;
+  font-family: Arial, sans-serif;
+  font-weight: 600;
   box-sizing: border-box;
 }
 .npg-jewel-tag * { box-sizing: border-box; }
@@ -131,13 +131,13 @@ export const JEWELLERY_TAG_CSS = `
   flex-direction: column;
   align-items: flex-start;
   justify-content: flex-start;
-  padding: 1.5mm 1.3mm 0.8mm 1.25mm;
+  padding: 1.2mm 1.4mm 0.4mm 1.25mm;
   overflow: hidden;
 }
 .npg-jewel-bars {
   flex: 0 0 auto;
   width: 100%;
-  height: 5.5mm;
+  height: 4.9mm;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -155,17 +155,18 @@ export const JEWELLERY_TAG_CSS = `
   flex: 0 0 auto;
   width: 100%;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.8mm;
-  margin-top: 0.45mm;
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 1.2mm;
+  margin-top: 0.5mm;
   overflow: hidden;
 }
 .npg-jewel-human {
   flex: 0 0 auto;
-  font-family: 'Courier New', Courier, monospace;
-  font-size: 4.6pt;
-  font-weight: 800;
+  font-family: Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 7.4pt;
+  font-weight: 600;
   letter-spacing: 0;
   line-height: 1;
   white-space: nowrap;
@@ -173,23 +174,15 @@ export const JEWELLERY_TAG_CSS = `
 .npg-jewel-alias {
   flex: 1 1 auto;
   min-width: 0;
-  font-family: Arial, Helvetica, sans-serif;
-  font-size: 4.3pt;
-  font-weight: 800;
-  letter-spacing: -0.15px;
+  font-family: Arial, sans-serif;
+  font-size: 6.7pt;
+  font-weight: 600;
+  letter-spacing: -0.2px;
   line-height: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  text-align: right;
-}
-.npg-jewel-divider {
-  flex: 0 0 0.4mm;
-  width: 0;
-  border-left: 0.4mm solid #000000;
-  background: transparent;
-  align-self: stretch;
-  margin: 1.5mm 0 3.0mm 0;
+  text-align: left;
 }
 .npg-jewel-details {
   flex: 0 0 ${JEWELLERY.detailsZoneMm}mm;
@@ -199,26 +192,28 @@ export const JEWELLERY_TAG_CSS = `
   flex-direction: column;
   align-items: flex-start;
   justify-content: flex-start;
-  padding: 1.5mm 1mm 0.8mm 1mm;
+  padding: 1.2mm 0.6mm 0.4mm 0.9mm;
   overflow: hidden;
 }
 .npg-jewel-mrp {
-  font-size: 7.4pt;
-  font-weight: 900;
+  font-family: Arial, sans-serif;
+  font-size: 8.8pt;
+  font-weight: 600;
   line-height: 1;
-  letter-spacing: -0.2px;
+  letter-spacing: -0.25px;
   white-space: nowrap;
 }
 .npg-jewel-meta {
-  font-size: 4.8pt;
-  font-weight: 800;
-  line-height: 1.15;
+  font-family: Arial, sans-serif;
+  font-size: 6.6pt;
+  font-weight: 600;
+  line-height: 1.12;
   white-space: normal;
   word-break: break-word;
   overflow: hidden;
-  max-height: 3.6mm;
+  max-height: 4.9mm;
   max-width: 100%;
-  margin-top: 0.6mm;
+  margin-top: 0.5mm;
 }
 .npg-jewel-tail {
   flex: 0 0 ${JEWELLERY.tailMm}mm;
@@ -245,14 +240,14 @@ export function renderJewelleryStickerHTML(item, options = {}) {
     ? clamp(options.topMarginMm, 0, 3, JEWELLERY.defaultTopMarginMm)
     : JEWELLERY.defaultTopMarginMm;
   const topPadAttr = hasExplicitTop ? ` style="padding-top:${topMarginMm}mm;"` : '';
-  const divBottomMm = Math.max(0.5, Number((JEWELLERY.heightMm - topMarginMm - 7.5).toFixed(2)));
-  const dividerStyleAttr = hasExplicitTop ? ` style="margin:${topMarginMm}mm 0 ${divBottomMm}mm 0;"` : '';
   const nudgeStyle = offsetX !== 0 || offsetY !== 0
     ? ` style="transform:translate(${offsetX}mm,${offsetY}mm);"`
     : '';
 
+  const barcodeDisplay = String(fields.barcode || '').trim();
+  const humanStyleAttr = barcodeDisplay.length >= 12 ? ' style="font-size:6.0pt;"' : '';
   const aliasText = fields.arrivalCode ? String(fields.arrivalCode).trim().slice(0, 18) : '';
-  const aliasStyleAttr = aliasText.length >= 11 ? ' style="font-size:3.8pt;"' : '';
+  const aliasStyleAttr = aliasText.length >= 10 ? ' style="font-size:5.5pt;"' : '';
   const arrivalHtml = aliasText
     ? `<span class="npg-jewel-alias"${aliasStyleAttr}>${escapeHtml(aliasText)}</span>`
     : '';
@@ -269,11 +264,10 @@ export function renderJewelleryStickerHTML(item, options = {}) {
       <div class="npg-jewel-barcode-zone"${topPadAttr}>
         <div class="npg-jewel-bars">${svgHtml}</div>
         <div class="npg-jewel-info-row">
-          <span class="npg-jewel-human">${escapeHtml(fields.barcode)}</span>
+          <span class="npg-jewel-human"${humanStyleAttr}>${escapeHtml(barcodeDisplay)}</span>
           ${arrivalHtml}
         </div>
       </div>
-      <div class="npg-jewel-divider"${dividerStyleAttr}></div>
       <div class="npg-jewel-details"${topPadAttr}>
         <div class="npg-jewel-mrp">MRP:&#8377;${escapeHtml(fields.mrp)}</div>
         ${metaHtml}
@@ -575,10 +569,9 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
     pushText(`BARCODE ${barX},${contentTop},"128",${barHeight},0,0,${narrow},${wide},"${barcode}"`);
     pushText(`TEXT ${barX},${humanY},"1",0,1,1,"${barcodeDisplay}"`);
     if (aliasText) {
-      const aliasX = Math.max(aliasLeftMin, aliasRight - aliasText.length * 8);
+      const aliasX = Math.min(aliasLeftMin, Math.max(barX + barcodeDisplay.length * 8 + 8, aliasRight - aliasText.length * 8));
       pushText(`TEXT ${aliasX},${humanY},"1",0,1,1,"${aliasText}"`);
     }
-    pushText(`BAR ${dividerX},${contentTop},2,60`);
     pushText(`TEXT ${detailsX},${mrpY},"2",0,1,1,"MRP:"`);
 
     const bitmapPrefix = `BITMAP ${rupeeX},${mrpY},2,18,0,`;

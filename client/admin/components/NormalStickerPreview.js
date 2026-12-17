@@ -65,7 +65,8 @@ export function NormalStickerPreview({
           border-radius: 1.2mm;
           border: 0.25mm solid #94a3b8 !important;
           color: #000000;
-          font-family: Arial, Helvetica, sans-serif;
+          font-family: Arial, sans-serif;
+          font-weight: 600;
         }
       `}</style>
       <div

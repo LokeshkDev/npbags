@@ -286,7 +286,7 @@ export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' }
     padding-right: 1mm;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    justify-content: flex-start;
     align-items: center;
     text-align: center;
     page-break-inside: avoid;
@@ -294,14 +294,17 @@ export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' }
     overflow: hidden;
     background: #ffffff !important;
     box-sizing: border-box;
+    font-family: Arial, sans-serif;
+    font-weight: 600;
   }
   ${s}.barcode-sticker > * {
     transform: ${safeX !== 0 ? `translateX(${safeX.toFixed(2)}mm)` : 'none'};
   }
   ${s}.product-name {
     width: 100%;
+    font-family: Arial, sans-serif;
     font-size: 6.5pt;
-    font-weight: 800;
+    font-weight: 600;
     line-height: 1.1;
     text-align: center;
     white-space: nowrap;
@@ -309,7 +312,8 @@ export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' }
     text-overflow: ellipsis;
     color: #000000 !important;
     padding: 0 0.5mm;
-    margin-bottom: 0.2mm;
+    margin-top: 0.9mm;
+    margin-bottom: 0.35mm;
   }
   ${s}.barcode-bars-block {
     width: 29mm;
@@ -355,8 +359,8 @@ export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' }
   }
   ${s}.code-text {
     font-size: 5.8pt;
-    font-weight: 700;
-    font-family: monospace;
+    font-weight: 600;
+    font-family: Arial, sans-serif;
     letter-spacing: -0.1px;
     text-align: left;
     max-width: 50%;
@@ -370,8 +374,8 @@ export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' }
   }
   ${s}.variant-text {
     font-size: 5.6pt;
-    font-weight: 800;
-    font-family: Arial, Helvetica, sans-serif;
+    font-weight: 600;
+    font-family: Arial, sans-serif;
     letter-spacing: 0;
     line-height: 1;
     max-width: 50%;
@@ -386,8 +390,9 @@ export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' }
   }
   ${s}.mrp-text {
     width: 100%;
+    font-family: Arial, sans-serif;
     font-size: 9.5pt;
-    font-weight: 900;
+    font-weight: 600;
     line-height: 1;
     letter-spacing: -0.2px;
     white-space: nowrap;
@@ -395,18 +400,20 @@ export function buildNormalStickerCss({ offsetY = 7.0, offsetX = 0, scope = '' }
     align-items: center;
     justify-content: center;
     gap: 1.5mm;
-    margin-top: 0.2mm;
+    margin-top: 0.45mm;
     position: relative;
-    top: -2px;
+    top: -1px;
   }
   ${s}.mrp-text .mrp-label {
+    font-family: Arial, sans-serif;
     font-size: 6.8pt;
-    font-weight: 900;
+    font-weight: 600;
     letter-spacing: 0;
   }
   ${s}.size-badge {
+    font-family: Arial, sans-serif;
     font-size: 7.5pt;
-    font-weight: 900;
+    font-weight: 600;
     border: 0.8px solid #000000;
     padding: 0.2mm 1.2mm;
     border-radius: 0.5mm;
@@ -494,11 +501,11 @@ export async function buildStickerPrintHtml(items, copiesPerItem = 1, options = 
     margin: 0 !important;
     padding: 0 !important;
     width: 110mm;
-    font-family: Arial, Helvetica, sans-serif;
+    font-family: Arial, sans-serif;
     background: #ffffff;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
-    font-weight: 700;
+    font-weight: 600;
   }
   .sticker-grid {
     display: block;
