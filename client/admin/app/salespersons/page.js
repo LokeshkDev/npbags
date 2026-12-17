@@ -2,11 +2,13 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
-import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
+
+const Modal = dynamic(() => import('../../components/Modal').then((m) => m.Modal), { ssr: false });
 import {
   getAdminSalespersonReport,
   createAdminSalesperson,

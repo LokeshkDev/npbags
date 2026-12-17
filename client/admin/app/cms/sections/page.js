@@ -5,10 +5,13 @@ import dynamic from 'next/dynamic';
 import { Sidebar } from '../../../components/Sidebar';
 import { Topbar } from '../../../components/Topbar';
 import { Icon } from '../../../components/Icons';
-import { ExistingImageButton } from '../../../components/ExistingImageButton';
 import { compressImageFile } from '../../../lib/imageCapture';
 import { getAdminCMSSections, updateAdminCMSSection, uploadCMSMedia, reorderAdminCMSSections, getAdminCategories } from '../../../lib/api';
 
+const ExistingImageButton = dynamic(
+  () => import('../../../components/ExistingImageButton').then((m) => m.ExistingImageButton),
+  { ssr: false }
+);
 const CameraCaptureModal = dynamic(
   () => import('../../../components/CameraCaptureModal').then((m) => m.CameraCaptureModal),
   { ssr: false }

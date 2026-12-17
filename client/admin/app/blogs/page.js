@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
-import { Modal } from '../../components/Modal';
-import { ImageUploader } from '../../components/ImageUploader';
 import { Icon } from '../../components/Icons';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
+
+const Modal = dynamic(() => import('../../components/Modal').then((m) => m.Modal), { ssr: false });
+const ImageUploader = dynamic(() => import('../../components/ImageUploader').then((m) => m.ImageUploader), { ssr: false });
 import { getAdminBlogs, createAdminBlog, deleteAdminBlog } from '../../lib/api';
 
 export default function AdminBlogsPage() {

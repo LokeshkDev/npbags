@@ -6,10 +6,20 @@ const {
   resolveProductByScan,
   createProductFromScan
 } = require('../utils/purchaseScan');
+const { resolveRequestBranchId } = require('../utils/branchStock');
 
 async function applyBranchStock(result, branchId) {
   if (!branchId || !result || !result.product_id) return;
   try {
+    if (Number(branchId) > 1 && result.variant?.id) {
+      const bvsRows = await query(
+        'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? LIMIT 1',
+        [branchId, result.product_id, result.variant.id]
+      );
+      if (Array.isArray(bvsRows) && bvsRows.length > 0) {
+        result.branch_variant_stock = parseInt(bvsRows[0].stock, 10) || 0;
+      }
+    }
     const rows = await query(
       'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
       [branchId, result.product_id]
@@ -56,11 +66,12 @@ async function createPurchaseScanProduct(req, res, next) {
     const body = req.body || {};
     const vendorId = body.vendor_id ? parseInt(body.vendor_id, 10) || null : null;
     const userId = req.user ? req.user.id : null;
+    const branchId = resolveRequestBranchId(req, body.branch_id, 1);
 
     const result = await withTransaction((tx) => createProductFromScan(
       (sql, params) => tx.query(sql, params),
       body,
-      { vendorId, userId }
+      { vendorId, userId, branchId }
     ));
 
     return sendSuccess(res, result, 'Scanned product added to the catalog.', 201);
@@ -79,9 +90,7 @@ async function applyScanStock(req, res, next) {
     const quantity = Math.max(1, parseInt(body.quantity, 10) || 1);
     const direction = Number(body.direction) === -1 ? -1 : 1;
     const variantId = body.variant_id ? parseInt(body.variant_id, 10) || null : null;
-    const branchId = body.branch_id
-      ? parseInt(body.branch_id, 10) || null
-      : (req.user && req.user.branch_id ? req.user.branch_id : null);
+    const branchId = resolveRequestBranchId(req, body.branch_id, 1);
     const userId = req.user ? req.user.id : null;
     const code = normalizeScanCode(body.scanned_code || body.code || '');
     const reference = code ? `SCAN-${code}` : 'SCAN-STOCK';
@@ -108,25 +117,39 @@ async function applyScanStock(req, res, next) {
       );
     });
 
-    const stockRows = variantId
-      ? await query('SELECT stock_quantity AS stock FROM product_variants WHERE id = ? LIMIT 1', [variantId])
-      : await query('SELECT stock FROM products WHERE id = ? LIMIT 1', [productId]);
-
-    const result = {
-      product_id: productId,
-      variant_id: variantId,
-      quantity,
-      direction,
-      stock: parseInt(stockRows?.[0]?.stock, 10) || 0
-    };
-
-    if (branchId) {
+    let effectiveStock = 0;
+    let branchStockVal = null;
+    if (branchId > 1) {
+      if (variantId) {
+        const bvsRows = await query(
+          'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? LIMIT 1',
+          [branchId, productId, variantId]
+        );
+        effectiveStock = bvsRows.length > 0 ? (parseInt(bvsRows[0].stock, 10) || 0) : 0;
+      }
       const branchRows = await query(
         'SELECT stock FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
         [branchId, productId]
       );
-      result.branch_stock = branchRows.length > 0 ? parseInt(branchRows[0].stock, 10) || 0 : null;
+      branchStockVal = branchRows.length > 0 ? (parseInt(branchRows[0].stock, 10) || 0) : 0;
+      if (!variantId) effectiveStock = branchStockVal;
+    } else {
+      const stockRows = variantId
+        ? await query('SELECT stock_quantity AS stock FROM product_variants WHERE id = ? LIMIT 1', [variantId])
+        : await query('SELECT stock FROM products WHERE id = ? LIMIT 1', [productId]);
+      effectiveStock = parseInt(stockRows?.[0]?.stock, 10) || 0;
+      branchStockVal = effectiveStock;
     }
+
+    const result = {
+      product_id: productId,
+      variant_id: variantId,
+      branch_id: branchId,
+      quantity,
+      direction,
+      stock: effectiveStock,
+      branch_stock: branchStockVal
+    };
 
     return sendSuccess(res, result, direction < 0 ? 'Scanned stock reverted' : 'Stock updated from scan');
   } catch (error) {

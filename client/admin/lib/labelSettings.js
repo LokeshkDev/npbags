@@ -23,7 +23,8 @@ export const LABEL_SETTINGS_KEYS = {
   normalOffsetY: 'npgrand_normal_offset_y',
   normalOffsetX: 'npgrand_normal_offset_x',
   normalGapMm: 'npgrand_normal_gap_mm',
-  normalHeaderPreset: 'npgrand_normal_header_preset'
+  normalHeaderPreset: 'npgrand_normal_header_preset',
+  jewelBarWidthReduction: 'npgrand_jewel_bwr'
 };
 
 export const ALLOWED_PRINT_METHODS = ['browser', 'te244_usb', 'cloud_queue'];
@@ -42,7 +43,8 @@ export const LABEL_SETTINGS_DEFAULTS = {
   normalOffsetY: 7.0, // 7.0mm top offset to print below pre-printed 'NP SIGNATURE' header
   normalOffsetX: 0,
   normalGapMm: 2,
-  normalHeaderPreset: 'preprinted'
+  normalHeaderPreset: 'preprinted',
+  jewelBarWidthReduction: 0.16 // Thermal ink-bleed trim (module fraction) so 1X white spaces stay open
 };
 
 const NUMERIC_SETTING_SPECS = [
@@ -53,7 +55,8 @@ const NUMERIC_SETTING_SPECS = [
   ['driverOffsetX', -20, 25],
   ['normalOffsetY', 0, 15],
   ['normalOffsetX', -5, 5],
-  ['normalGapMm', 0, 8]
+  ['normalGapMm', 0, 8],
+  ['jewelBarWidthReduction', 0, 0.35]
 ];
 
 export function hasExplicitPrintMethodPreference() {

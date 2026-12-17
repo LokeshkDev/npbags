@@ -1,4 +1,6 @@
 const slugify = require('slugify');
+const { normalizeBarcodeText, toCode128Text } = require('./barcode');
+const { syncBranchVisibilityOnCreate } = require('./branchStock');
 
 const DEFAULT_GST_RATE = 18;
 const DEFAULT_GST_TYPE = 'exclusive';
@@ -36,12 +38,19 @@ function toDateInput(value) {
 function normalizeScanCode(raw) {
   let value = Array.isArray(raw) ? raw[0] : raw;
   if (value === null || value === undefined) return '';
-  value = String(value).trim();
+  value = normalizeBarcodeText(value);
   if (!value) return '';
   if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-    value = value.slice(1, -1).trim();
+    value = normalizeBarcodeText(value.slice(1, -1));
   }
   return value;
+}
+
+function buildScanCandidates(rawCode) {
+  const code = normalizeBarcodeText(rawCode);
+  const ascii = toCode128Text(rawCode);
+  const set = new Set([code, ascii].filter(Boolean));
+  return Array.from(set);
 }
 
 function extractScanCode(raw) {
@@ -56,11 +65,11 @@ function extractScanCode(raw) {
       const parsed = JSON.parse(normalized);
       const obj = Array.isArray(parsed) ? parsed[0] : parsed;
       if (obj && typeof obj === 'object') {
-        const keys = ['barcode', 'code', 'sku', 'product_id', 'productId', 'id'];
+        const keys = ['barcode', 'code', 'sku', 'model_name', 'model', 'product_id', 'productId', 'id'];
         for (const key of keys) {
           const candidate = obj[key];
-          if (candidate !== undefined && candidate !== null && String(candidate).trim()) {
-            return { code: String(candidate).trim(), source: 'qr', payload: obj };
+          if (candidate !== undefined && candidate !== null && normalizeBarcodeText(candidate)) {
+            return { code: normalizeBarcodeText(candidate), source: 'qr', payload: obj };
           }
         }
       }
@@ -72,15 +81,15 @@ function extractScanCode(raw) {
   if (/^https?:\/\//i.test(normalized)) {
     try {
       const url = new URL(normalized);
-      for (const key of ['barcode', 'code', 'sku', 'id', 'p', 'product_id', 'pid']) {
+      for (const key of ['barcode', 'code', 'sku', 'model', 'model_name', 'id', 'p', 'product_id', 'pid']) {
         const candidate = url.searchParams.get(key);
-        if (candidate && candidate.trim()) {
-          return { code: candidate.trim(), source: 'qr', payload: normalized };
+        if (candidate && normalizeBarcodeText(candidate)) {
+          return { code: normalizeBarcodeText(candidate), source: 'qr', payload: normalized };
         }
       }
       const segments = url.pathname.split('/').filter(Boolean);
       if (segments.length > 0) {
-        const last = decodeURIComponent(segments[segments.length - 1]).trim();
+        const last = normalizeBarcodeText(decodeURIComponent(segments[segments.length - 1]));
         if (last && last.length >= 2) {
           return { code: last, source: 'qr', payload: normalized };
         }
@@ -90,16 +99,16 @@ function extractScanCode(raw) {
     }
   }
 
-  // 3. Prefixed QR Code (e.g. "BARCODE: NP-1048", "CODE: NP-1048", "QR: NP-1048")
-  const prefixMatch = normalized.match(/^(?:barcode|code|qr|sku)\s*[:=-]\s*([^\s]+)/i);
+  // 3. Prefixed QR Code (e.g. "BARCODE: NP-1048", "CODE: NP-1048", "SKU=HB-01", "QR - NP-1048")
+  const prefixMatch = normalized.match(/^(?:barcode|code|qr|sku|model)(?:\s*[:=]\s*|\s+-\s+)([^\s]+)/i);
   if (prefixMatch && prefixMatch[1]) {
-    return { code: prefixMatch[1].trim(), source: 'qr', payload: normalized };
+    return { code: normalizeBarcodeText(prefixMatch[1]), source: 'qr', payload: normalized };
   }
 
-  // 4. Pattern match for standard NP- or SKU- barcode inside longer string (e.g. scanner noise)
-  const npMatch = normalized.match(/\b((?:NP|SKU)-[A-Za-z0-9_-]+)\b/i);
+  // 4. Pattern match for NP- or SKU- barcode inside longer string without truncating '.', '/', or '+'
+  const npMatch = normalized.match(/(?:^|[\s([{"'])((?:NP|SKU)-[A-Za-z0-9_.\-/+]+)(?=$|[\s)\]}",'!?;])/i);
   if (npMatch && npMatch[1] && npMatch[1].toUpperCase() !== normalized.toUpperCase()) {
-    return { code: npMatch[1].trim(), source: 'qr', payload: normalized };
+    return { code: normalizeBarcodeText(npMatch[1]), source: 'qr', payload: normalized };
   }
 
   return { code: normalized, source: 'plain', payload: null };
@@ -253,6 +262,9 @@ async function resolveProductByScan(queryFn, rawCode) {
     };
   }
 
+  const candidates = buildScanCandidates(code);
+  const inPlaceholders = candidates.map(() => '?').join(', ');
+
   const barcodeRows = await queryFn(
     `SELECT p.*, pb.barcode AS matched_barcode, pb.is_primary,
             COALESCE(pv.purchase_price, p.purchased_rate, p.purchase_price) AS purchased_rate,
@@ -268,9 +280,9 @@ async function resolveProductByScan(queryFn, rawCode) {
      FROM product_barcodes pb
      JOIN products p ON pb.product_id = p.id
      LEFT JOIN product_variants pv ON pb.variant_id = pv.id
-     WHERE pb.barcode = ? AND pb.status = 'active'
+     WHERE pb.barcode IN (${inPlaceholders}) AND pb.status = 'active'
      LIMIT 1`,
-    [code]
+    candidates
   );
 
   if (Array.isArray(barcodeRows) && barcodeRows.length > 0) {
@@ -291,22 +303,28 @@ async function resolveProductByScan(queryFn, rawCode) {
             pv.purchase_price AS matched_variant_purchase_price
      FROM product_variants pv
      JOIN products p ON pv.product_id = p.id
-     WHERE pv.sku = ?
+     WHERE pv.sku IN (${inPlaceholders}) OR pv.model_name IN (${inPlaceholders})
+     ORDER BY CASE WHEN pv.sku IN (${inPlaceholders}) THEN 0 ELSE 1 END, pv.id ASC
      LIMIT 1`,
-    [code]
+    [...candidates, ...candidates, ...candidates]
   );
 
   if (Array.isArray(skuRows) && skuRows.length > 0) {
-    return buildFoundResult(skuRows[0], 'sku', code, source, payload, code);
+    const row = skuRows[0];
+    const matchKind = row.matched_variant_sku && candidates.some(c => c.toLowerCase() === String(row.matched_variant_sku).trim().toLowerCase())
+      ? 'sku'
+      : 'model';
+    return buildFoundResult(row, matchKind, code, source, payload, code);
   }
 
   const productRows = await queryFn(
     `SELECT p.*, NULL AS matched_variant_id, NULL AS matched_variant_sku,
+            NULL AS matched_model_name,
             NULL AS matched_color_name, NULL AS matched_size_name, NULL AS matched_variant_stock
      FROM products p
-     WHERE (p.id = ? OR p.slug = ? OR p.barcode_short_name = ?)
+     WHERE (p.id IN (${inPlaceholders}) OR p.slug IN (${inPlaceholders}) OR p.barcode_short_name IN (${inPlaceholders}))
      LIMIT 1`,
-    [code, code, code]
+    [...candidates, ...candidates, ...candidates]
   );
 
   if (Array.isArray(productRows) && productRows.length > 0) {
@@ -346,12 +364,17 @@ async function createProductFromScan(queryFn, payload, options = {}) {
   }
   const productId = slug;
 
+  const targetBranchId = Math.max(1, parseInt(options.branchId, 10) || 1);
+  const isRegional = targetBranchId > 1;
+  const masterStock = isRegional ? 0 : normalized.stock;
+  const isOnlineVal = isRegional ? 0 : (normalized.is_online ? 1 : 0);
+
   await queryFn(
     `INSERT INTO products (
        id, slug, name, category_id, price, sale_price, mrp, purchase_price, purchased_rate,
-       vendor_id, stock, low_stock_threshold, gst_type, gst_rate, hsn_code, barcode_short_name,
+       vendor_id, branch_id, stock, low_stock_threshold, gst_type, gst_rate, hsn_code, barcode_short_name,
        description, is_active, is_online, is_offline, is_featured
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, 0)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, 0)`,
     [
       productId,
       slug,
@@ -363,16 +386,19 @@ async function createProductFromScan(queryFn, payload, options = {}) {
       normalized.purchase_price,
       normalized.purchased_rate,
       options.vendorId || null,
-      normalized.stock,
+      targetBranchId,
+      masterStock,
       normalized.low_stock_threshold,
       normalized.gst_type,
       normalized.gst_rate,
       normalized.hsn_code,
       normalized.barcode_short_name,
       normalized.description,
-      normalized.is_online ? 1 : 0
+      isOnlineVal
     ]
   );
+
+  await syncBranchVisibilityOnCreate({ query: queryFn }, productId, targetBranchId, isRegional ? normalized.stock : 0);
 
   const sequenceRows = await queryFn('SELECT COALESCE(MAX(barcode_sequence), 0) AS max_sequence FROM product_barcodes');
   const nextSequence = (parseInt(sequenceRows?.[0]?.max_sequence, 10) || 0) + 1;
@@ -413,6 +439,7 @@ module.exports = {
   DEFAULT_GST_TYPE,
   DEFAULT_HSN_CODE,
   normalizeScanCode,
+  buildScanCandidates,
   extractScanCode,
   normalizeNewProductPayload,
   buildPurchaseItemFromScan,

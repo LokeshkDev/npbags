@@ -2,13 +2,15 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
-import { Modal } from '../../components/Modal';
-import { ImageUploader } from '../../components/ImageUploader';
 import { Icon } from '../../components/Icons';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
+
+const Modal = dynamic(() => import('../../components/Modal').then((m) => m.Modal), { ssr: false });
+const ImageUploader = dynamic(() => import('../../components/ImageUploader').then((m) => m.ImageUploader), { ssr: false });
 import { getAdminCategories, createAdminCategory, updateAdminCategory, deleteAdminCategory } from '../../lib/api';
 
 export default function AdminCategoriesPage() {

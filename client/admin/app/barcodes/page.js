@@ -6,7 +6,8 @@ import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { lookupBarcode, getAdminProducts, getProductBarcodes, generateProductBarcodes, getAdminAllBarcodes } from '../../lib/api';
-import { printBarcodeLabels, getLabelDetails, getCleanBarcodeSVG } from '../../lib/barcodeLabel';
+import { getLabelDetails, getCleanBarcodeSVG } from '../../lib/labelDisplay';
+import { lazyPrintBarcodeLabels } from '../../lib/lazyPrint';
 import useScannerInput from '../../hooks/useScannerInput';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { extractScanCode } from '../../lib/scanCodeUtils';
@@ -200,7 +201,7 @@ export default function AdminBarcodesPage() {
 
   // Open thermal sticker print dialog
   const printStickers = (barcodeItem, copies = 3, format = stickerFormat) => {
-    printBarcodeLabels(barcodeItem, copies, {
+    lazyPrintBarcodeLabels(barcodeItem, copies, {
       stickerType: format
     });
   };
@@ -211,7 +212,7 @@ export default function AdminBarcodesPage() {
       alert('Please select at least one barcode sticker to print.');
       return;
     }
-    printBarcodeLabels(itemsToPrint, copiesPerItem, {
+    lazyPrintBarcodeLabels(itemsToPrint, copiesPerItem, {
       stickerType: format
     });
   };
@@ -573,8 +574,10 @@ export default function AdminBarcodesPage() {
                               </span>
                             </div>
                             <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                              {b.model_name && <span style={{ marginRight: '6px', fontWeight: 700, color: '#0f172a' }}>Model: {b.model_name}</span>}
                               {b.color_name && <span style={{ marginRight: '6px' }}>{b.color_name}</span>}
                               {b.size_name && <span>{b.size_name}</span>}
+                              {b.sku && <span style={{ marginLeft: '6px', color: '#94a3b8' }}>({b.sku})</span>}
                             </div>
                           </div>
 
@@ -865,6 +868,7 @@ export default function AdminBarcodesPage() {
                               {b.is_primary ? 'PRIMARY' : 'VARIANT'}
                             </span>
                             <div style={{ fontSize: '11.5px', color: '#64748b' }}>
+                              {b.model_name && <div style={{ fontSize: '11px', fontWeight: 700, color: '#0f172a' }}>Model: {b.model_name}</div>}
                               {b.color_name && <span style={{ marginRight: '6px' }}>Color: {b.color_name}</span>}
                               {b.size_name && <span>Size: {b.size_name}</span>}
                               {b.sku && <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>SKU: {b.sku}</div>}

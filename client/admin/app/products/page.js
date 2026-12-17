@@ -6,12 +6,13 @@ import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
-import { Modal } from '../../components/Modal';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
-import { ImageUploader } from '../../components/ImageUploader';
-import { CameraButton } from '../../components/CameraButton';
-import { ExistingImageButton } from '../../components/ExistingImageButton';
 import { Icon } from '../../components/Icons';
+
+const Modal = dynamic(() => import('../../components/Modal').then((m) => m.Modal), { ssr: false });
+const ImageUploader = dynamic(() => import('../../components/ImageUploader').then((m) => m.ImageUploader), { ssr: false });
+const CameraButton = dynamic(() => import('../../components/CameraButton').then((m) => m.CameraButton), { ssr: false });
+const ExistingImageButton = dynamic(() => import('../../components/ExistingImageButton').then((m) => m.ExistingImageButton), { ssr: false });
 import {
   getAdminProducts,
   getAdminProductById,
@@ -40,7 +41,8 @@ import {
 } from '../../lib/api';
 import { useAdminAuth } from '../../lib/auth';
 import useScannerInput from '../../hooks/useScannerInput';
-import { printBarcodeLabels, getCleanBarcodeSVG } from '../../lib/barcodeLabel';
+import { getCleanBarcodeSVG } from '../../lib/labelDisplay';
+import { lazyPrintBarcodeLabels } from '../../lib/lazyPrint';
 import { extractScanCode } from '../../lib/scanCodeUtils';
 
 const VariantImageColorPickerModal = dynamic(
@@ -1015,7 +1017,7 @@ export default function AdminProductsPage() {
   // Print thermal barcode sticker using standardized 35x25mm (or 80x12mm jewellery) engine
   const printProductThermalSticker = (barcodeItem, copies = 3, format = barcodeStickerFormat) => {
     const itemToPrint = buildProductThermalItem(barcodeItem);
-    printBarcodeLabels(itemToPrint, copies, {
+    lazyPrintBarcodeLabels(itemToPrint, copies, {
       stickerType: format,
       topLogoOffsetMm: 4.8
     });
@@ -1024,7 +1026,7 @@ export default function AdminProductsPage() {
   const printAllProductThermalStickers = (barcodeList, copiesPerItem = 3, format = barcodeStickerFormat) => {
     const prepared = (barcodeList || []).map(buildProductThermalItem).filter(i => i.barcode);
     if (prepared.length === 0) return;
-    printBarcodeLabels(prepared, copiesPerItem, {
+    lazyPrintBarcodeLabels(prepared, copiesPerItem, {
       stickerType: format,
       topLogoOffsetMm: 4.8
     });

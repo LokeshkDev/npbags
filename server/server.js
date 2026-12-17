@@ -247,6 +247,8 @@ async function startServer() {
     await ensurePrintQueueTables();
     const { migratePerfIndexes } = require('./src/scripts/migrate-perf-indexes');
     await migratePerfIndexes();
+    const { ensureBranchIsolationColumns } = require('./src/scripts/migrate-branch-isolation');
+    await ensureBranchIsolationColumns();
     await ensureLaunchScreenColumns();
   } catch (migErr) {
     console.warn('[DB Auto-Migration] Warning during startup table check:', migErr.message);

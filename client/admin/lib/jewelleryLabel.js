@@ -1,7 +1,7 @@
 // NPGrand jewellery barcode tag engine — 80mm x 12mm, W/O folding, 3mm tail, 1-up.
 // Single source of truth for the browser (HTML) print, the raw TSPL (TSC TE244)
 // print and the on-screen preview. Replaces the old folded-dumbbell engine.
-import { generateCode128SVG } from './code128.js';
+import { generateCode128SVG, estimateCode128AutoModules, toCode128Text } from './code128.js';
 
 export const JEWELLERY = {
   widthMm: 80,
@@ -80,33 +80,6 @@ function buildMetaLine(fields, maxChars = 34) {
   return combined.length > maxChars ? combined.slice(0, maxChars) : combined;
 }
 
-function estimateCode128AutoModules(text) {
-  const clean = String(text || '').trim();
-  if (!clean) return 0;
-  let mode = /^\d{4,}/.test(clean) ? 'C' : 'B';
-  let symbols = 1; // start
-  let i = 0;
-  while (i < clean.length) {
-    if (mode === 'B') {
-      if (/^\d{4,}/.test(clean.slice(i))) {
-        mode = 'C';
-        symbols += 1;
-        continue;
-      }
-      symbols += 1;
-      i += 1;
-    } else if (i + 1 < clean.length && /^\d{2}$/.test(clean.slice(i, i + 2))) {
-      symbols += 1;
-      i += 2;
-    } else {
-      mode = 'B';
-      symbols += 1;
-    }
-  }
-  symbols += 2; // checksum + stop
-  return symbols * 11 + 2;
-}
-
 /** Shared tag CSS. Used by both the print document and the live preview. */
 export const JEWELLERY_TAG_CSS = `
 .npg-jewel-tag {
@@ -119,7 +92,9 @@ export const JEWELLERY_TAG_CSS = `
   background: transparent;
   color: #000000;
   font-family: Arial, sans-serif;
-  font-weight: 600;
+  font-weight: 400;
+  -webkit-font-smoothing: none;
+  text-rendering: optimizeSpeed;
   box-sizing: border-box;
 }
 .npg-jewel-tag * { box-sizing: border-box; }
@@ -146,6 +121,7 @@ export const JEWELLERY_TAG_CSS = `
   width: 100% !important;
   height: 100% !important;
   display: block;
+  image-rendering: crisp-edges;
 }
 .npg-jewel-bars svg rect {
   stroke: none !important;
@@ -166,8 +142,8 @@ export const JEWELLERY_TAG_CSS = `
   font-family: Arial, sans-serif;
   font-variant-numeric: tabular-nums;
   font-size: 7.4pt;
-  font-weight: 600;
-  letter-spacing: 0;
+  font-weight: 400;
+  letter-spacing: 0.15px;
   line-height: 1;
   white-space: nowrap;
 }
@@ -176,8 +152,8 @@ export const JEWELLERY_TAG_CSS = `
   min-width: 0;
   font-family: Arial, sans-serif;
   font-size: 6.7pt;
-  font-weight: 600;
-  letter-spacing: -0.2px;
+  font-weight: 400;
+  letter-spacing: 0;
   line-height: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -197,16 +173,16 @@ export const JEWELLERY_TAG_CSS = `
 }
 .npg-jewel-mrp {
   font-family: Arial, sans-serif;
-  font-size: 8.8pt;
-  font-weight: 600;
+  font-size: 8.6pt;
+  font-weight: 500;
   line-height: 1;
-  letter-spacing: -0.25px;
+  letter-spacing: 0;
   white-space: nowrap;
 }
 .npg-jewel-meta {
   font-family: Arial, sans-serif;
-  font-size: 6.6pt;
-  font-weight: 600;
+  font-size: 6.5pt;
+  font-weight: 400;
   line-height: 1.12;
   white-space: normal;
   word-break: break-word;
@@ -228,9 +204,14 @@ export const JEWELLERY_TAG_CSS = `
  */
 export function renderJewelleryStickerHTML(item, options = {}) {
   const fields = getJewelleryFields(item, options);
-  const svgHtml = generateCode128SVG(fields.barcode || 'NO BARCODE', {
+  const canonicalBarcode = toCode128Text(fields.barcode) || fields.barcode;
+  const barWidthReduction = options.barWidthReduction !== undefined
+    ? clamp(options.barWidthReduction, 0, 0.35, 0.16)
+    : 0.16;
+  const svgHtml = generateCode128SVG(canonicalBarcode || 'NO BARCODE', {
     height: 24,
-    quietZone: 2,
+    quietZone: 5,
+    barWidthReduction,
     preserveAspectRatio: 'xMinYMid meet'
   });
   const offsetX = Number.isFinite(Number(options.offsetX)) ? Number(options.offsetX) : 0;
@@ -244,7 +225,7 @@ export function renderJewelleryStickerHTML(item, options = {}) {
     ? ` style="transform:translate(${offsetX}mm,${offsetY}mm);"`
     : '';
 
-  const barcodeDisplay = String(fields.barcode || '').trim();
+  const barcodeDisplay = String(canonicalBarcode || '').trim();
   const humanStyleAttr = barcodeDisplay.length >= 12 ? ' style="font-size:6.0pt;"' : '';
   const aliasText = fields.arrivalCode ? String(fields.arrivalCode).trim().slice(0, 18) : '';
   const aliasStyleAttr = aliasText.length >= 10 ? ' style="font-size:5.5pt;"' : '';
@@ -509,7 +490,7 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
   const tsplGapCmd = isContinuousPitch
     ? 'GAP 0 mm, 0 mm'
     : (gapMm < 0 ? `GAP 0 mm, ${gapMm} mm` : `GAP ${gapMm} mm, 0 mm`);
-  const density = Math.round(clamp(options.density, 1, 15, 11));
+  const density = Math.round(clamp(options.density, 1, 15, 8));
   const speed = Math.round(clamp(options.speed, 1, 6, 2));
 
   const contentTop = Math.max(0, Math.min(CONTENT_TOP_MAX_DOTS, topMarginDots + offsetYDots));
@@ -551,7 +532,7 @@ export function buildJewelleryTspl(items, copiesPerItem = 1, options = {}) {
     const copies = Math.max(1, Number.isFinite(requested) ? requested : 1);
     totalLabels += copies;
 
-    const barcode = cleanTsplText(fields.barcode);
+    const barcode = cleanTsplText(toCode128Text(fields.barcode) || fields.barcode);
     // Use actual Code 128 module width so long alphanumeric barcodes never cross the divider at 244 dots
     const modules = estimateCode128AutoModules(barcode);
     const narrow = modules * 2 <= 222 ? 2 : 1;

@@ -23,17 +23,47 @@ const CODE128_PATTERNS = CODE128_WIDTHS.map((w) => {
   return res;
 });
 
-/**
- * Generates an ISO/IEC 15417 compliant Code 128 Auto SVG barcode.
- * Uses Code Set C for digits to compress bar density by up to 40% for laser/CCD scanners.
- * Includes a pure white quiet-zone background and crispEdges styling for instant hardware scanner recognition.
- */
-export function generateCode128SVG(text, options = {}) {
-  if (!text) return '';
-  const clean = String(text).trim();
-  const tokens = [];
+const PATTERN_TO_CODE128_INDEX = new Map(CODE128_PATTERNS.map((p, idx) => [p, idx]));
 
-  // Code 128 Auto: Start with Code C (105) if beginning with 4+ digits, else Code B (104)
+/**
+ * Normalizes barcode/SKU/model strings cleanly for Unicode dashes, spaces, quotes,
+ * full-width glyphs, and invisible zero-width characters.
+ */
+export function normalizeBarcodeText(text) {
+  if (text === null || text === undefined) return '';
+  return String(text)
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .trim();
+}
+
+/**
+ * Converts a barcode/model string into canonical printable ASCII (Code 128B 32..126)
+ * so encoded bars always match the printed human-readable string.
+ */
+export function toCode128Text(text) {
+  const normalized = normalizeBarcodeText(text);
+  if (!normalized) return '';
+  return normalized
+    .replace(/\u20B9/g, 'Rs.')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, '');
+}
+
+/**
+ * Encodes text to Code 128 Auto tokens and binary bar pattern.
+ * Uses printable ASCII 32..126 (token values 0..94, avoiding DEL/FNC3 control symbol 95).
+ */
+export function encodeCode128(text) {
+  const clean = toCode128Text(text);
+  if (!clean) return { text: '', tokens: [], encoding: '' };
+
+  const tokens = [];
   const startsWith4Digits = /^\d{4,}/.test(clean);
   let mode = startsWith4Digits ? 'C' : 'B';
   tokens.push(mode === 'C' ? 105 : 104);
@@ -49,12 +79,11 @@ export function generateCode128SVG(text, options = {}) {
       }
       const charCode = clean.charCodeAt(i);
       const val = charCode - 32;
-      if (val >= 0 && val <= 95) {
+      if (val >= 0 && val <= 94) {
         tokens.push(val);
       }
       i++;
     } else {
-      // Mode C: encode pairs of digits
       if (i + 1 < clean.length && /^\d{2}$/.test(clean.slice(i, i + 2))) {
         const val = parseInt(clean.slice(i, i + 2), 10);
         tokens.push(val);
@@ -66,7 +95,6 @@ export function generateCode128SVG(text, options = {}) {
     }
   }
 
-  // Check digit calculation
   let check = tokens[0];
   for (let idx = 1; idx < tokens.length; idx++) {
     check = (check + idx * tokens[idx]) % 103;
@@ -78,15 +106,102 @@ export function generateCode128SVG(text, options = {}) {
   for (const token of tokens) {
     encoding += CODE128_PATTERNS[token];
   }
+  return { text: clean, tokens, encoding };
+}
+
+export function estimateCode128AutoModules(text) {
+  const { encoding } = encodeCode128(text);
+  return encoding.length;
+}
+
+/**
+ * Decodes a binary Code 128 module string (with or without quiet-zone '0's)
+ * and verifies the modulo-103 check digit. Returns null if invalid.
+ */
+export function decodeCode128Bars(binaryPattern) {
+  if (!binaryPattern) return null;
+  const firstBar = binaryPattern.indexOf('1');
+  const lastBar = binaryPattern.lastIndexOf('1');
+  if (firstBar === -1 || lastBar <= firstBar) return null;
+  const trimmed = binaryPattern.slice(firstBar, lastBar + 1);
+  if (trimmed.length < 35) return null;
+
+  const stopBits = CODE128_PATTERNS[106];
+  if (!trimmed.endsWith(stopBits)) return null;
+  const body = trimmed.slice(0, trimmed.length - stopBits.length);
+  if (body.length % 11 !== 0 || body.length < 22) return null;
+
+  const symbols = [];
+  for (let pos = 0; pos < body.length; pos += 11) {
+    const idx = PATTERN_TO_CODE128_INDEX.get(body.slice(pos, pos + 11));
+    if (idx === undefined) return null;
+    symbols.push(idx);
+  }
+
+  const checkExpected = symbols[symbols.length - 1];
+  const dataSymbols = symbols.slice(0, -1);
+  let check = dataSymbols[0];
+  for (let idx = 1; idx < dataSymbols.length; idx++) {
+    check = (check + idx * dataSymbols[idx]) % 103;
+  }
+  if (check !== checkExpected) return null;
+
+  let mode = dataSymbols[0] === 105 ? 'C' : (dataSymbols[0] === 104 ? 'B' : (dataSymbols[0] === 103 ? 'A' : null));
+  if (!mode) return null;
+
+  let out = '';
+  for (let idx = 1; idx < dataSymbols.length; idx++) {
+    const sym = dataSymbols[idx];
+    if (sym === 99) { mode = 'C'; continue; }
+    if (sym === 100 && mode !== 'B') { mode = 'B'; continue; }
+    if (sym === 101 && mode !== 'A') { mode = 'A'; continue; }
+    if (mode === 'C') {
+      if (sym < 0 || sym > 99) return null;
+      out += String(sym).padStart(2, '0');
+    } else if (mode === 'B') {
+      if (sym >= 0 && sym <= 94) {
+        out += String.fromCharCode(sym + 32);
+      } else {
+        return null;
+      }
+    } else if (mode === 'A') {
+      if (sym >= 0 && sym <= 63) {
+        out += String.fromCharCode(sym + 32);
+      } else if (sym >= 64 && sym <= 95) {
+        out += String.fromCharCode(sym - 64);
+      } else {
+        return null;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Generates an ISO/IEC 15417 compliant Code 128 Auto SVG barcode.
+ * Uses Code Set C for digits to compress bar density by up to 40% for laser/CCD scanners.
+ * Includes a pure white quiet-zone background and crispEdges styling for instant hardware scanner recognition.
+ */
+export function generateCode128SVG(text, options = {}) {
+  const { encoding } = encodeCode128(text);
+  if (!encoding) return '';
 
   const height = options.height || 50;
   const quietZone = options.quietZone !== undefined ? options.quietZone : 12;
+  const bwr = Math.max(0, Math.min(0.45, Number(options.barWidthReduction) || 0));
   const totalModules = encoding.length + (quietZone * 2);
 
   let rects = `<rect width="${totalModules}" height="${height}" fill="#ffffff" />`;
   let currentX = quietZone;
   let inBar = false;
   let barStart = 0;
+
+  const pushBarRect = (start, rawWidth) => {
+    const padX = bwr > 0 ? Number((bwr / 2).toFixed(3)) : 0;
+    const adjustedW = bwr > 0 ? Number(Math.max(0.55, rawWidth - bwr).toFixed(3)) : rawWidth;
+    const adjustedX = bwr > 0 ? Number((start + padX).toFixed(3)) : start;
+    rects += `<rect x="${adjustedX}" y="0" width="${adjustedW}" height="${height}" fill="#000000" stroke="none" shape-rendering="crispEdges" />`;
+  };
 
   for (let i = 0; i < encoding.length; i++) {
     if (encoding[i] === '1') {
@@ -96,16 +211,14 @@ export function generateCode128SVG(text, options = {}) {
       }
     } else {
       if (inBar) {
-        const barW = currentX - barStart;
-        rects += `<rect x="${barStart}" y="0" width="${barW}" height="${height}" fill="#000000" stroke="none" shape-rendering="crispEdges" />`;
+        pushBarRect(barStart, currentX - barStart);
         inBar = false;
       }
     }
     currentX += 1;
   }
   if (inBar) {
-    const barW = currentX - barStart;
-    rects += `<rect x="${barStart}" y="0" width="${barW}" height="${height}" fill="#000000" stroke="none" shape-rendering="crispEdges" />`;
+    pushBarRect(barStart, currentX - barStart);
   }
 
   const preserveAspectRatio = options.preserveAspectRatio || 'xMidYMid meet';

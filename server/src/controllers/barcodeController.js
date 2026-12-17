@@ -6,11 +6,30 @@
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const {
+  normalizeBarcodeText,
   generateBarcodeSVG,
   generateProductBarcodes
 } = require('../utils/barcode');
 const { DEFAULT_PRODUCT_IMAGE } = require('../utils/productDefaults');
-const { extractScanCode } = require('../utils/purchaseScan');
+const { extractScanCode, buildScanCandidates } = require('../utils/purchaseScan');
+const { resolveRequestBranchId } = require('../utils/branchStock');
+
+function buildVariantPayload(variantRow, stockOverride = null) {
+  if (!variantRow) return null;
+  const resolvedStock = (stockOverride !== null && stockOverride !== undefined)
+    ? stockOverride
+    : (variantRow.stock_quantity !== null && variantRow.stock_quantity !== undefined ? variantRow.stock_quantity : 0);
+  return {
+    id: variantRow.variant_id || variantRow.id,
+    sku: variantRow.sku || null,
+    model_name: variantRow.model_name || null,
+    color: variantRow.color_name || null,
+    color_hex: variantRow.color_hex || null,
+    size: variantRow.size_name || null,
+    stock: resolvedStock,
+    stock_quantity: resolvedStock
+  };
+}
 
 // Admin: Get all barcodes assigned to a product (primary + variants)
 async function getProductBarcodes(req, res, next) {
@@ -18,7 +37,8 @@ async function getProductBarcodes(req, res, next) {
     const { id: productId } = req.params;
 
     const barcodes = await query(
-      `SELECT pb.*, pv.sku, pv.color_name, pv.size_name, pv.stock_quantity,
+      `SELECT pb.*, pv.sku, pv.model_name, pv.color_name, pv.size_name, pv.stock_quantity,
+              COALESCE(NULLIF(pv.purchase_rate_alias, ''), p.purchase_rate_alias) AS purchase_rate_alias,
               COALESCE(pv.price, p.price) AS price,
               COALESCE(pv.sale_price, p.sale_price) AS sale_price,
               COALESCE(pv.mrp, p.mrp, p.price) AS mrp,
@@ -64,7 +84,8 @@ async function generateBarcodesForProduct(req, res, next) {
 
     // Fetch the full active list after generation (newest first)
     const barcodes = await query(
-      `SELECT pb.*, pv.sku, pv.color_name, pv.size_name, pv.stock_quantity,
+      `SELECT pb.*, pv.sku, pv.model_name, pv.color_name, pv.size_name, pv.stock_quantity,
+              COALESCE(NULLIF(pv.purchase_rate_alias, ''), p.purchase_rate_alias) AS purchase_rate_alias,
               COALESCE(pv.price, p.price) AS price,
               COALESCE(pv.sale_price, p.sale_price) AS sale_price,
               COALESCE(pv.mrp, p.mrp, p.price) AS mrp,
@@ -105,9 +126,18 @@ async function lookupBarcode(req, res, next) {
     const branch_id = req.query.branch_id || (req.user && req.user.role !== 'admin' ? req.user.branch_id : null);
     const isRegionalBranch = Boolean(branch_id && Number(branch_id) > 1);
 
-    const getBranchStock = async (productId) => {
+    const getBranchStock = async (productId, variantId = null) => {
       if (!isRegionalBranch || !productId) return null;
       try {
+        if (variantId) {
+          const bvsRows = await query(
+            'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? LIMIT 1',
+            [branch_id, productId, variantId]
+          );
+          if (bvsRows.length > 0 && bvsRows[0].stock !== null && bvsRows[0].stock !== undefined) {
+            return bvsRows[0].stock;
+          }
+        }
         const rows = await query('SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1', [branch_id, productId]);
         if (rows.length === 0) return null;
         if (Number(rows[0].is_active) !== 1) return null;
@@ -117,6 +147,9 @@ async function lookupBarcode(req, res, next) {
       }
     };
 
+    const candidates = buildScanCandidates(code);
+    const inPlaceholders = candidates.map(() => '?').join(', ');
+
     // 1. Direct barcode match in product_barcodes
     const barcodeRows = await query(
       `SELECT pb.*, p.name AS product_name, p.slug,
@@ -124,15 +157,18 @@ async function lookupBarcode(req, res, next) {
               COALESCE(pv.sale_price, p.sale_price) AS sale_price,
               p.hsn_code, p.barcode_short_name,
               COALESCE(pv.mrp, p.mrp, p.price) AS mrp,
-              p.purchase_price, p.purchased_rate, p.stock AS product_stock,
-              pv.id AS variant_id, pv.sku, pv.color_name, pv.color_hex,
+              COALESCE(pv.purchase_price, p.purchase_price) AS purchase_price,
+              p.purchased_rate,
+              COALESCE(NULLIF(pv.purchase_rate_alias, ''), p.purchase_rate_alias) AS purchase_rate_alias,
+              p.stock AS product_stock,
+              pv.id AS variant_id, pv.sku, pv.model_name, pv.color_name, pv.color_hex,
               pv.size_name, pv.stock_quantity, pv.image_url AS variant_image
        FROM product_barcodes pb
        JOIN products p ON pb.product_id = p.id
        LEFT JOIN product_variants pv ON pb.variant_id = pv.id
-       WHERE pb.barcode = ? AND pb.status = 'active'
+       WHERE pb.barcode IN (${inPlaceholders}) AND pb.status = 'active'
        LIMIT 1`,
-      [code]
+      candidates
     );
 
     if (barcodeRows.length > 0) {
@@ -166,24 +202,23 @@ async function lookupBarcode(req, res, next) {
 
       const effectivePrice = row.sale_price > 0 ? parseFloat(row.sale_price) : parseFloat(row.price);
 
-      const branchStockVal = isRegionalBranch ? (branchStockQuantity !== null ? branchStockQuantity : await getBranchStock(row.product_id)) : null;
+      const branchStockVal = isRegionalBranch ? await getBranchStock(row.product_id, row.variant_id) : null;
       let baseStock = row.variant_id ? row.stock_quantity : row.product_stock;
 
-      let resolvedVariant = row.variant_id ? {
-        id: row.variant_id,
-        sku: row.sku,
-        color: row.color_name,
-        color_hex: row.color_hex,
-        size: row.size_name,
-        stock: (row.stock_quantity !== null && row.stock_quantity !== undefined) ? row.stock_quantity : (branchStockVal !== null ? branchStockVal : baseStock),
-        stock_quantity: (row.stock_quantity !== null && row.stock_quantity !== undefined) ? row.stock_quantity : (branchStockVal !== null ? branchStockVal : baseStock)
-      } : null;
+      let resolvedVariant = row.variant_id
+        ? buildVariantPayload(
+            row,
+            (branchStockVal !== null)
+              ? branchStockVal
+              : ((row.stock_quantity !== null && row.stock_quantity !== undefined) ? row.stock_quantity : baseStock)
+          )
+        : null;
 
-      // Single-variant or variant stock fallback if primary barcode has null variant_id
+      // Variant matching / stock fallback when pb.variant_id is null
       if (!row.variant_id) {
         try {
           const vRows = await query(
-            'SELECT id, sku, color_name, color_hex, size_name, stock_quantity FROM product_variants WHERE product_id = ?',
+            'SELECT id, sku, model_name, color_name, color_hex, size_name, stock_quantity, price, sale_price, mrp, purchase_rate_alias, image_url FROM product_variants WHERE product_id = ?',
             [row.product_id]
           );
           if (vRows.length > 0) {
@@ -191,23 +226,30 @@ async function lookupBarcode(req, res, next) {
             if ((!baseStock || Number(baseStock) <= 0) && vTotal > 0) {
               baseStock = vTotal;
             }
-            if (vRows.length === 1) {
-              resolvedVariant = {
-                id: vRows[0].id,
-                sku: vRows[0].sku,
-                color: vRows[0].color_name,
-                color_hex: vRows[0].color_hex,
-                size: vRows[0].size_name,
-                stock: (vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined) ? vRows[0].stock_quantity : (branchStockVal !== null ? branchStockVal : baseStock),
-                stock_quantity: (vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined) ? vRows[0].stock_quantity : (branchStockVal !== null ? branchStockVal : baseStock)
-              };
+            let matchedRow = vRows.length === 1 ? vRows[0] : null;
+            if (!matchedRow && (row.color || row.size)) {
+              const colorSizeMatches = vRows.filter(v =>
+                (!row.color || normalizeBarcodeText(v.color_name).toLowerCase() === normalizeBarcodeText(row.color).toLowerCase()) &&
+                (!row.size || normalizeBarcodeText(v.size_name).toLowerCase() === normalizeBarcodeText(row.size).toLowerCase())
+              );
+              if (colorSizeMatches.length === 1) {
+                matchedRow = colorSizeMatches[0];
+              }
+            }
+            if (matchedRow) {
+              const vBranchStock = isRegionalBranch ? await getBranchStock(row.product_id, matchedRow.id) : null;
+              const vStock = vBranchStock !== null
+                ? vBranchStock
+                : ((matchedRow.stock_quantity !== null && matchedRow.stock_quantity !== undefined) ? matchedRow.stock_quantity : baseStock);
+              resolvedVariant = buildVariantPayload(matchedRow, vStock);
+              if (matchedRow.image_url) displayImage = matchedRow.image_url;
             }
           }
         } catch (_) {}
       }
 
-      const effectiveStock = (row.variant_id && row.stock_quantity !== null && row.stock_quantity !== undefined)
-        ? row.stock_quantity
+      const effectiveStock = resolvedVariant
+        ? resolvedVariant.stock_quantity
         : (branchStockVal !== null
           ? branchStockVal
           : (baseStock !== undefined && baseStock !== null ? baseStock : 0));
@@ -222,6 +264,7 @@ async function lookupBarcode(req, res, next) {
         slug: row.slug,
         barcode_short_name: row.barcode_short_name || row.product_name,
         barcode_sequence: row.barcode_sequence || null,
+        purchase_rate_alias: row.purchase_rate_alias || null,
         mrp: row.mrp !== null && row.mrp !== undefined ? parseFloat(row.mrp) : null,
         purchase_price: row.purchase_price !== null && row.purchase_price !== undefined ? parseFloat(row.purchase_price) : null,
         purchased_rate: row.purchased_rate || (row.purchase_price !== null && row.purchase_price !== undefined ? String(parseFloat(row.purchase_price)) : null),
@@ -237,19 +280,32 @@ async function lookupBarcode(req, res, next) {
       });
     }
 
-    // 2. Fallback: Lookup by variant SKU
+    // 2. Fallback: Lookup by variant SKU or unique variant model_name
     const skuRows = await query(
-      `SELECT pv.*, p.name AS product_name, p.slug, p.price, p.sale_price, p.hsn_code, p.barcode_short_name,
-              p.mrp, p.purchase_price, p.purchased_rate
+      `SELECT pv.id, pv.product_id, pv.sku, pv.model_name, pv.color_name, pv.color_hex, pv.size_name,
+              pv.stock_quantity, pv.image_url AS variant_image,
+              COALESCE(pv.price, p.price) AS price,
+              COALESCE(pv.sale_price, p.sale_price) AS sale_price,
+              COALESCE(pv.mrp, p.mrp, p.price) AS mrp,
+              COALESCE(pv.purchase_price, p.purchase_price) AS purchase_price,
+              COALESCE(NULLIF(pv.purchase_rate_alias, ''), p.purchase_rate_alias) AS purchase_rate_alias,
+              p.name AS product_name, p.slug, p.hsn_code, p.barcode_short_name, p.purchased_rate,
+              (SELECT barcode FROM product_barcodes WHERE variant_id = pv.id AND status = 'active' LIMIT 1) AS variant_barcode
        FROM product_variants pv
        JOIN products p ON pv.product_id = p.id
-       WHERE pv.sku = ?
-       LIMIT 1`,
-      [code]
+       WHERE p.is_active = TRUE AND (pv.sku IN (${inPlaceholders}) OR pv.model_name IN (${inPlaceholders}))
+       ORDER BY CASE WHEN pv.sku IN (${inPlaceholders}) THEN 0 ELSE 1 END, pv.id ASC
+       LIMIT 10`,
+      [...candidates, ...candidates, ...candidates]
     );
 
     if (skuRows.length > 0) {
       const row = skuRows[0];
+      const matchedBySku = row.sku && candidates.some(c => c.toLowerCase() === normalizeBarcodeText(row.sku).toLowerCase());
+      const sameProdModelRows = !matchedBySku
+        ? skuRows.filter(r => String(r.product_id) === String(row.product_id))
+        : [row];
+      const singleOrExactVariant = (matchedBySku || sameProdModelRows.length === 1) ? row : null;
 
       // Regional branch check: verify product stock in this branch
       let isBranchActive = true;
@@ -271,39 +327,41 @@ async function lookupBarcode(req, res, next) {
         `SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, display_order ASC LIMIT 1`,
         [row.product_id]
       );
-      const displayImage = row.image_url || imgs[0]?.image_url || DEFAULT_PRODUCT_IMAGE;
+      const displayImage = (singleOrExactVariant?.variant_image) || imgs[0]?.image_url || DEFAULT_PRODUCT_IMAGE;
       const effectivePrice = row.sale_price > 0 ? parseFloat(row.sale_price) : parseFloat(row.price);
+      const resolvedBarcode = singleOrExactVariant?.variant_barcode || row.sku || code;
 
-      const branchStockVal = branchStockQuantity !== null ? branchStockQuantity : await getBranchStock(row.product_id);
-      const effectiveStock = branchStockVal !== null ? branchStockVal : (row.stock_quantity !== undefined && row.stock_quantity !== null ? row.stock_quantity : 0);
+      const branchStockVal = isRegionalBranch
+        ? await getBranchStock(row.product_id, singleOrExactVariant ? singleOrExactVariant.id : null)
+        : null;
+      const effectiveStock = branchStockVal !== null
+        ? branchStockVal
+        : (singleOrExactVariant && singleOrExactVariant.stock_quantity !== undefined && singleOrExactVariant.stock_quantity !== null
+          ? singleOrExactVariant.stock_quantity
+          : sameProdModelRows.reduce((s, r) => s + (parseInt(r.stock_quantity, 10) || 0), 0));
 
       return sendSuccess(res, {
-        found_by: 'sku',
-        barcode: code,
-        svg: generateBarcodeSVG(code, { height: 45, moduleWidth: 2 }),
+        found_by: matchedBySku ? 'sku' : 'model_name',
+        barcode: resolvedBarcode,
+        svg: generateBarcodeSVG(resolvedBarcode, { height: 45, moduleWidth: 2 }),
         is_primary: false,
         product_id: row.product_id,
         product_name: row.product_name,
         slug: row.slug,
         barcode_short_name: row.barcode_short_name || row.product_name,
         barcode_sequence: null,
+        purchase_rate_alias: row.purchase_rate_alias || null,
         mrp: row.mrp !== null && row.mrp !== undefined ? parseFloat(row.mrp) : null,
         purchase_price: row.purchase_price !== null && row.purchase_price !== undefined ? parseFloat(row.purchase_price) : null,
         purchased_rate: row.purchased_rate || (row.purchase_price !== null && row.purchase_price !== undefined ? String(parseFloat(row.purchase_price)) : null),
         price: effectivePrice,
         regular_price: parseFloat(row.price),
+        sale_price: row.sale_price > 0 ? parseFloat(row.sale_price) : null,
         hsn_code: row.hsn_code || '4202',
         image: displayImage,
         branch_is_active: isBranchActive,
         branch_stock: branchStockQuantity,
-        variant: {
-          id: row.id,
-          sku: row.sku,
-          color: row.color_name,
-          color_hex: row.color_hex,
-          size: row.size_name,
-          stock: branchStockVal !== null ? branchStockVal : row.stock_quantity
-        },
+        variant: singleOrExactVariant ? buildVariantPayload(singleOrExactVariant, effectiveStock) : null,
         stock_quantity: effectiveStock
       });
     }
@@ -313,15 +371,15 @@ async function lookupBarcode(req, res, next) {
       `SELECT p.*,
               (SELECT barcode FROM product_barcodes WHERE product_id = p.id AND is_primary = 1 AND status = 'active' LIMIT 1) AS primary_barcode
        FROM products p
-       WHERE (p.id = ? OR p.slug = ?) AND p.is_active = TRUE
+       WHERE (p.id IN (${inPlaceholders}) OR p.slug IN (${inPlaceholders})) AND p.is_active = TRUE
        LIMIT 1`,
-      [code, code]
+      [...candidates, ...candidates]
     );
 
     if (prodRows.length > 0) {
       const p = prodRows[0];
 
-      // Regional branch check: verify product is active in this branch
+      // Branch visibility check: Main Branch hides Manali-only products; regional branches check branch_stocks
       if (branch_id && Number(branch_id) > 1) {
         const branchCheck = await query(
           'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
@@ -329,6 +387,14 @@ async function lookupBarcode(req, res, next) {
         );
         if (branchCheck.length === 0 || Number(branchCheck[0].is_active) !== 1) {
           return sendError(res, 'This product is not active or available for this branch.', 404);
+        }
+      } else if (Number(p.branch_id || 1) > 1) {
+        const mainCheck = await query(
+          'SELECT is_active FROM branch_stocks WHERE branch_id = 1 AND product_id = ? AND is_active = 1 LIMIT 1',
+          [p.id]
+        );
+        if (mainCheck.length === 0) {
+          return sendError(res, 'This product belongs to another branch.', 404);
         }
       }
 
@@ -343,21 +409,15 @@ async function lookupBarcode(req, res, next) {
       let baseStock = p.stock !== null && p.stock !== undefined ? p.stock : 0;
       let singleVariant = null;
       try {
-        const vRows = await query('SELECT id, sku, color_name, color_hex, size_name, stock_quantity FROM product_variants WHERE product_id = ?', [p.id]);
+        const vRows = await query('SELECT id, sku, model_name, color_name, color_hex, size_name, stock_quantity FROM product_variants WHERE product_id = ?', [p.id]);
         if (vRows.length > 0) {
           const vTotal = vRows.reduce((sum, v) => sum + (parseInt(v.stock_quantity, 10) || 0), 0);
           if ((!baseStock || Number(baseStock) <= 0) && vTotal > 0) {
             baseStock = vTotal;
           }
           if (vRows.length === 1) {
-            singleVariant = {
-              id: vRows[0].id,
-              sku: vRows[0].sku,
-              color: vRows[0].color_name,
-              color_hex: vRows[0].color_hex,
-              size: vRows[0].size_name,
-              stock: branchStockVal !== null ? branchStockVal : (vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined ? vRows[0].stock_quantity : baseStock)
-            };
+            const vStock = branchStockVal !== null ? branchStockVal : (vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined ? vRows[0].stock_quantity : baseStock);
+            singleVariant = buildVariantPayload(vRows[0], vStock);
           }
         }
       } catch (_) {}
@@ -422,21 +482,15 @@ async function lookupBarcode(req, res, next) {
         let baseStock = p.stock !== null && p.stock !== undefined ? p.stock : 0;
         let singleVariant = null;
         try {
-          const vRows = await query('SELECT id, sku, color_name, color_hex, size_name, stock_quantity FROM product_variants WHERE product_id = ?', [p.id]);
+          const vRows = await query('SELECT id, sku, model_name, color_name, color_hex, size_name, stock_quantity FROM product_variants WHERE product_id = ?', [p.id]);
           if (vRows.length > 0) {
             const vTotal = vRows.reduce((sum, v) => sum + (parseInt(v.stock_quantity, 10) || 0), 0);
             if ((!baseStock || Number(baseStock) <= 0) && vTotal > 0) {
               baseStock = vTotal;
             }
             if (vRows.length === 1) {
-              singleVariant = {
-                id: vRows[0].id,
-                sku: vRows[0].sku,
-                color: vRows[0].color_name,
-                color_hex: vRows[0].color_hex,
-                size: vRows[0].size_name,
-                stock: branchStockVal !== null ? branchStockVal : (vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined ? vRows[0].stock_quantity : baseStock)
-              };
+              const vStock = branchStockVal !== null ? branchStockVal : (vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined ? vRows[0].stock_quantity : baseStock);
+              singleVariant = buildVariantPayload(vRows[0], vStock);
             }
           }
         } catch (_) {}
@@ -511,27 +565,43 @@ async function getBarcodeSvg(req, res, next) {
   }
 }
 
-// Admin: Get all generated barcodes across all products
+// Admin: Get all generated barcodes across all products (branch-scoped)
 async function getAllBarcodesAdmin(req, res, next) {
   try {
     const { search, limit = 200, page = 1, include_svg } = req.query;
     const includeSvg = include_svg !== '0' && include_svg !== 'false';
+    const hasBranchParam = (req.user && req.user.role !== 'admin' && req.user.branch_id) ||
+      (req.query.branch_id && req.query.branch_id !== 'all');
+    const branchId = hasBranchParam ? resolveRequestBranchId(req, req.query.branch_id, 1) : null;
+    const isRegional = Boolean(branchId && branchId > 1);
+
     let sql = `
       SELECT pb.*, p.name AS product_name, p.price, p.sale_price, p.hsn_code,
              p.barcode_short_name, p.mrp, p.purchase_price, p.purchased_rate,
+             COALESCE(NULLIF(pv.purchase_rate_alias, ''), p.purchase_rate_alias) AS purchase_rate_alias,
              c.name AS category_name, c.slug AS category_slug,
-             pv.sku, pv.color_name, pv.size_name, pv.stock_quantity
+             pv.sku, pv.model_name, pv.color_name, pv.size_name,
+             ${isRegional ? 'COALESCE(bvs.stock, bs.stock, 0)' : 'pv.stock_quantity'} AS stock_quantity
       FROM product_barcodes pb
       JOIN products p ON pb.product_id = p.id
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN product_variants pv ON pb.variant_id = pv.id
+      ${isRegional
+        ? 'INNER JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ? AND bs.is_active = 1 LEFT JOIN branch_variant_stocks bvs ON bvs.branch_id = ? AND bvs.variant_id = pv.id'
+        : ''}
       WHERE pb.status = 'active'
     `;
     const params = [];
+    if (isRegional) {
+      params.push(branchId, branchId);
+    } else if (branchId === 1) {
+      sql += ` AND (p.branch_id IS NULL OR p.branch_id = 1 OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = 1 AND bsm.is_active = 1))`;
+    }
     if (search && search.trim()) {
-      sql += ` AND (pb.barcode LIKE ? OR p.name LIKE ? OR pv.sku LIKE ? OR p.barcode_short_name LIKE ?)`;
-      const term = `%${search.trim()}%`;
-      params.push(term, term, term, term);
+      const normalizedSearch = normalizeBarcodeText(search);
+      sql += ` AND (pb.barcode LIKE ? OR p.name LIKE ? OR pv.sku LIKE ? OR pv.model_name LIKE ? OR p.barcode_short_name LIKE ?)`;
+      const term = `%${normalizedSearch}%`;
+      params.push(term, term, term, term, term);
     }
     sql += ` ORDER BY pb.is_primary DESC, pb.id DESC LIMIT ? OFFSET ?`;
     params.push(parseInt(limit, 10), (parseInt(page, 10) - 1) * parseInt(limit, 10));

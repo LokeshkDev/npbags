@@ -3,7 +3,47 @@ const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { processUploadedFile, deleteUploadedFile } = require('../middleware/upload');
 const { DEFAULT_PRODUCT_IMAGE } = require('../utils/productDefaults');
-const { generateProductBarcodes, assignVariantBarcode } = require('../utils/barcode');
+const { normalizeBarcodeText, generateProductBarcodes, assignVariantBarcode } = require('../utils/barcode');
+const { resolveRequestBranchId, syncBranchVisibilityOnCreate } = require('../utils/branchStock');
+
+/**
+ * Finds an unused active variant barcode snapshot matching an updated variant row
+ * so editing a product never orphans existing variant barcodes.
+ */
+function findMatchingBarcodeSnapshot(snapshots, usedBarcodeIds, variant, normalizedSize) {
+  if (!Array.isArray(snapshots) || snapshots.length === 0) return null;
+  const available = snapshots.filter(s => !usedBarcodeIds.has(s.id));
+  if (available.length === 0) return null;
+
+  const vColor = normalizeBarcodeText(variant.color_name || 'Standard').toLowerCase();
+  const vSize = normalizeBarcodeText(normalizedSize || '').toLowerCase();
+  const vSku = normalizeBarcodeText(variant.sku || '').toLowerCase();
+  const vModel = normalizeBarcodeText(variant.model_name || '').toLowerCase();
+
+  let match = variant.id
+    ? available.find(s => s.variant_id && String(s.variant_id) === String(variant.id))
+    : null;
+  if (!match && vSku) {
+    match = available.find(s => s.sku && normalizeBarcodeText(s.sku).toLowerCase() === vSku);
+  }
+  if (!match && vModel) {
+    match = available.find(s =>
+      s.model_name &&
+      normalizeBarcodeText(s.model_name).toLowerCase() === vModel &&
+      normalizeBarcodeText(s.color_name || s.color || 'Standard').toLowerCase() === vColor &&
+      normalizeBarcodeText(s.size_name || s.size || '').toLowerCase() === vSize
+    );
+  }
+  if (!match) {
+    match = available.find(s =>
+      normalizeBarcodeText(s.color_name || s.color || 'Standard').toLowerCase() === vColor &&
+      normalizeBarcodeText(s.size_name || s.size || '').toLowerCase() === vSize &&
+      (!vModel || !s.model_name)
+    );
+  }
+  if (match) usedBarcodeIds.add(match.id);
+  return match || null;
+}
 
 // Every regional branch gets a branch_stocks row for a product so it shows up
 // in the branch catalog as Hidden (is_active = 0) until explicitly made visible.
@@ -126,25 +166,29 @@ async function getAllProducts(req, res, next) {
     const isSummaryView = view === 'summary' || view === 'picker';
 
     const branch_id = queryBranchId || (req.user && req.user.role !== 'admin' ? req.user.branch_id : null);
-    const isRegionalBranch = Boolean(branch_id && Number(branch_id) > 1);
+    const parsedBranchId = branch_id && branch_id !== 'all' ? (parseInt(branch_id, 10) || null) : null;
+    const isRegionalBranch = Boolean(parsedBranchId && parsedBranchId > 1);
     const params = [];
 
     let branchSelect = '';
     let branchJoin = '';
+    let branchWhere = '';
     if (isRegionalBranch) {
       branchSelect = `, COALESCE(bs.stock, 0) AS branch_stock, bs.low_stock_threshold AS branch_low_stock_threshold, COALESCE(bs.is_active, 0) AS is_branch_active`;
       if (include_inactive !== '1' && include_inactive !== 'true' && req.query.include_inactive_branch !== '1') {
-        // For regional branches, only return products that have been explicitly assigned and are active in this branch
         branchJoin = ` INNER JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ? AND bs.is_active = 1`;
       } else {
         branchJoin = ` LEFT JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ?`;
       }
-      params.push(branch_id);
-    } else if (branch_id) {
-      // Main store / branch 1: stock is warehouse stock p.stock
+      params.push(parsedBranchId);
+    } else if (parsedBranchId === 1) {
       branchSelect = `, COALESCE(bs.stock, p.stock) AS branch_stock, bs.low_stock_threshold AS branch_low_stock_threshold, COALESCE(bs.is_active, 1) AS is_branch_active`;
       branchJoin = ` LEFT JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ?`;
-      params.push(branch_id);
+      params.push(parsedBranchId);
+      branchWhere = ` AND (p.branch_id IS NULL OR p.branch_id = 1 OR bs.is_active = 1)`;
+    } else {
+      // Storefront or unscoped super-admin main catalog: hide regional-only products unless explicitly marked active for Main Branch (1)
+      branchWhere = ` AND (p.branch_id IS NULL OR p.branch_id = 1 OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = 1 AND bsm.is_active = 1))`;
     }
 
     const productColumns = isSummaryView
@@ -164,7 +208,7 @@ async function getAllProducts(req, res, next) {
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN categories parent ON c.parent_id = parent.id
       LEFT JOIN vendors v ON p.vendor_id = v.id
-      WHERE 1=1
+      WHERE 1=1${branchWhere}
     `;
 
     // Status filter: Active vs Inactive (Admin can view all or filter, Storefront views active)
@@ -307,10 +351,11 @@ async function getAllProducts(req, res, next) {
     const variantsByProd = new Map();
     const primaryBarcodeByProd = new Map();
     const barcodeByVar = new Map();
+    const branchVarStockByVar = new Map();
     if (products.length > 0) {
       const prodIds = products.map(p => p.id);
       const idPlaceholders = prodIds.map(() => '?').join(',');
-      const [allImages, allVariants, allBarcodes] = await Promise.all([
+      const [allImages, allVariants, allBarcodes, allBvs] = await Promise.all([
         query(
           `SELECT id, product_id, image_url, color_name, is_primary, display_order FROM product_images WHERE product_id IN (${idPlaceholders}) ORDER BY is_primary DESC, display_order ASC, id ASC`,
           prodIds
@@ -327,8 +372,17 @@ async function getAllProducts(req, res, next) {
            WHERE product_id IN (${idPlaceholders}) AND status = 'active'
            ORDER BY is_primary DESC, id ASC`,
           prodIds
-        )
+        ),
+        isRegionalBranch
+          ? query(
+              `SELECT variant_id, stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id IN (${idPlaceholders})`,
+              [parsedBranchId, ...prodIds]
+            ).catch(() => [])
+          : Promise.resolve([])
       ]);
+      for (const bvsRow of allBvs) {
+        branchVarStockByVar.set(bvsRow.variant_id, parseInt(bvsRow.stock, 10) || 0);
+      }
       for (const img of allImages) {
         if (!imagesByProd.has(img.product_id)) imagesByProd.set(img.product_id, []);
         imagesByProd.get(img.product_id).push(img);
@@ -343,6 +397,12 @@ async function getAllProducts(req, res, next) {
       }
       for (const v of allVariants) {
         v.barcode = barcodeByVar.get(v.id) || null;
+        if (isRegionalBranch) {
+          const bStock = branchVarStockByVar.get(v.id) ?? 0;
+          v.warehouse_stock = v.stock_quantity;
+          v.branch_stock = bStock;
+          v.stock_quantity = bStock;
+        }
         if (!variantsByProd.has(v.product_id)) variantsByProd.set(v.product_id, []);
         variantsByProd.get(v.product_id).push(v);
       }
@@ -434,9 +494,14 @@ async function getAllProducts(req, res, next) {
         }
       }
 
-      // If product has variants, calculate total variant stock across variants
+      // If product has variants, calculate total variant stock (branch-scoped when regional)
       const variantTotalStock = variants.reduce((sum, v) => sum + (Number(v.stock_quantity) || 0), 0);
-      if (variants.length > 0 && (!prod.stock || Number(prod.stock) === 0) && variantTotalStock > 0) {
+      if (isRegionalBranch) {
+        if (variants.length > 0 && variantTotalStock > 0) {
+          prod.stock = variantTotalStock;
+          prod.branch_stock = variantTotalStock;
+        }
+      } else if (variants.length > 0 && (!prod.stock || Number(prod.stock) === 0) && variantTotalStock > 0) {
         prod.stock = variantTotalStock;
       }
       prod.stock_quantity = prod.stock;
@@ -481,7 +546,7 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
     const product = rows[0];
 
     // Fetch images, variants, variant branch stocks, reviews, related products & branch stocks in parallel
-    const [images, variants, bvsRows, reviews, related, branchStocks] = await Promise.all([
+    const [images, variants, bvsRows, reviews, related, branchStocks, productBarcodes] = await Promise.all([
       query(
         `SELECT id, image_url, color_name, is_primary, display_order
          FROM product_images
@@ -522,8 +587,28 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
          JOIN branches b ON bs.branch_id = b.id
          WHERE bs.product_id = ?`,
         [product.id]
+      ).catch(() => []),
+      query(
+        `SELECT variant_id, barcode, is_primary
+         FROM product_barcodes
+         WHERE product_id = ? AND status = 'active'
+         ORDER BY is_primary DESC, id ASC`,
+        [product.id]
       ).catch(() => [])
     ]);
+
+    const barcodeByVar = new Map();
+    let primaryBarcode = null;
+    for (const pb of productBarcodes) {
+      if (!primaryBarcode && pb.is_primary) primaryBarcode = pb.barcode;
+      if (pb.variant_id && !barcodeByVar.has(pb.variant_id)) {
+        barcodeByVar.set(pb.variant_id, pb.barcode);
+      }
+    }
+    if (!primaryBarcode && productBarcodes.length > 0) {
+      primaryBarcode = productBarcodes[0].barcode;
+    }
+    product.barcode = primaryBarcode;
 
     product.gallery = images.map(i => i.image_url);
     product.primary_image = images.length > 0 ? images[0].image_url : null;
@@ -550,6 +635,7 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
       bvsMap.get(row.variant_id).push(row);
     }
     variants.forEach(v => {
+      v.barcode = barcodeByVar.get(v.id) || null;
       v.branch_stocks = bvsMap.get(v.id) || [];
     });
 
@@ -729,8 +815,12 @@ async function createProduct(req, res, next) {
     const isNewArrivalVal = (is_new_arrival === true || is_new_arrival === 'true' || is_new_arrival === '1' || is_new_arrival === 1) ? 1 : 0;
     const isBestSellingVal = (is_best_selling === true || is_best_selling === 'true' || is_best_selling === '1' || is_best_selling === 1) ? 1 : 0;
     const isFeaturedVal = (is_featured === true || is_featured === 'true' || is_featured === '1' || is_featured === 1) ? 1 : 0;
+    const ownerBranchId = resolveRequestBranchId(req, req.body.branch_id, 1);
+    const isRegionalOwner = ownerBranchId > 1;
     const isActiveVal = (is_active === false || is_active === 'false' || is_active === '0' || is_active === 0) ? 0 : 1;
-    const isOnlineVal = (is_online === false || is_online === 'false' || is_online === '0' || is_online === 0) ? 0 : 1;
+    const isOnlineVal = isRegionalOwner && is_online === undefined
+      ? 0
+      : ((is_online === false || is_online === 'false' || is_online === '0' || is_online === 0) ? 0 : 1);
 
     const costing = calculateProductCosting({
       purchasePrice: purchase_price,
@@ -750,9 +840,9 @@ async function createProduct(req, res, next) {
          description, features, materials, care_instructions, dimensions, dimension_w, dimension_h, dimension_l,
          shipping_info, manufacturing_date, expiry_date, seo_title, seo_description, seo_keywords,
          is_featured, is_new_arrival, is_best_selling, is_active, is_online,
-         vendor_id, mrp, purchase_price, purchased_rate, gst_type, gst_rate, landing_cost, purchase_margin, landing_margin
+         vendor_id, branch_id, mrp, purchase_price, purchased_rate, gst_type, gst_rate, landing_cost, purchase_margin, landing_margin
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         slug,
@@ -784,6 +874,7 @@ async function createProduct(req, res, next) {
         isActiveVal,
         isOnlineVal,
         vendor_id ? parseInt(vendor_id, 10) : null,
+        ownerBranchId,
         mrp ? parseFloat(mrp) : null,
         purchase_price ? parseFloat(purchase_price) : null,
         purchased_rate !== undefined && purchased_rate !== null && String(purchased_rate).trim() !== '' ? String(purchased_rate).trim() : null,
@@ -856,14 +947,14 @@ async function createProduct(req, res, next) {
           id,
           v.color_name || 'Standard',
           v.color_hex || '#000000',
-          v.model_name || null,
+          normalizeBarcodeText(v.model_name) || null,
           normalizedSize,
           v.stock_quantity !== undefined && v.stock_quantity !== null ? parseInt(v.stock_quantity, 10) : 0,
           vPurchasePrice,
           vPrice,
           vSalePrice,
           vMrp,
-          v.sku || null,
+          normalizeBarcodeText(v.sku) || null,
           v.image_url || null
         ]
       );
@@ -921,7 +1012,7 @@ async function createProduct(req, res, next) {
 
     // Attach the scanned barcode to the new product. If the barcode is already
     // linked to another product, generate a fresh unique primary barcode instead.
-    const scannedBarcode = String(barcode || scanned_code || '').trim();
+    const scannedBarcode = normalizeBarcodeText(barcode || scanned_code || '');
     if (scannedBarcode) {
       try {
         const existingBarcode = await query('SELECT id FROM product_barcodes WHERE barcode = ? LIMIT 1', [scannedBarcode]);
@@ -945,8 +1036,15 @@ async function createProduct(req, res, next) {
       }
     }
 
-    // Make sure the product exists in every regional branch (hidden by default)
-    await ensureRegionalBranchProductRows(id);
+    // Automatically ensure a unique active barcode exists for primary & every variant
+    try {
+      await generateProductBarcodes(id, [], req.user?.id || null, { query });
+    } catch (genErr) {
+      console.warn('[Product Create] Could not auto-sync variant barcodes:', genErr.message);
+    }
+
+    // Initialize regional branch rows (owning regional branch active, others hidden by default)
+    await syncBranchVisibilityOnCreate({ query }, id, ownerBranchId, 0);
 
     // Save initial branch stock allocation & visibility if provided
     if (req.body.branch_id) {
@@ -1254,15 +1352,25 @@ async function updateProduct(req, res, next) {
       }
     }
 
-    // Update variants if provided
+    // Update variants if provided (preserve existing per-variant barcode links across variant recreation)
+    let parsedVariants = [];
     if (variants !== undefined) {
-      let parsedVariants = [];
       try {
         parsedVariants = typeof variants === 'string' ? JSON.parse(variants) : variants;
       } catch (e) {
         parsedVariants = [];
       }
       if (Array.isArray(parsedVariants)) {
+        const existingBarcodeSnapshots = await query(
+          `SELECT pb.id, pb.variant_id, pb.barcode, pb.size, pb.color,
+                  pv.sku, pv.model_name, pv.color_name, pv.size_name
+           FROM product_barcodes pb
+           LEFT JOIN product_variants pv ON pb.variant_id = pv.id
+           WHERE pb.product_id = ? AND pb.status = 'active' AND pb.is_primary = 0`,
+          [id]
+        ).catch(() => []);
+        const usedSnapshotIds = new Set();
+
         await query(`DELETE FROM product_variants WHERE product_id = ?`, [id]);
         await query(`DELETE FROM branch_variant_stocks WHERE product_id = ?`, [id]);
         for (const v of parsedVariants) {
@@ -1271,6 +1379,8 @@ async function updateProduct(req, res, next) {
           const vSalePrice = v.sale_price !== undefined && v.sale_price !== null && v.sale_price !== '' ? parseFloat(v.sale_price) : (sale_price !== undefined && sale_price !== null && sale_price !== '' ? parseFloat(sale_price) : null);
           const vMrp = v.mrp !== undefined && v.mrp !== null && v.mrp !== '' ? parseFloat(v.mrp) : (mrp ? parseFloat(mrp) : (price ? parseFloat(price) : null));
           const vPurchasePrice = v.purchase_price !== undefined && v.purchase_price !== null && v.purchase_price !== '' ? parseFloat(v.purchase_price) : (purchase_price ? parseFloat(purchase_price) : null);
+          const cleanModelName = normalizeBarcodeText(v.model_name) || null;
+          const cleanSku = normalizeBarcodeText(v.sku) || null;
 
           const variantResult = await query(
             `INSERT INTO product_variants (product_id, color_name, color_hex, model_name, size_name, stock_quantity, purchase_price, price, sale_price, mrp, sku, image_url)
@@ -1279,30 +1389,48 @@ async function updateProduct(req, res, next) {
               id,
               v.color_name || 'Standard',
               v.color_hex || '#000000',
-              v.model_name || null,
+              cleanModelName,
               normalizedSize,
               v.stock_quantity !== undefined && v.stock_quantity !== null ? parseInt(v.stock_quantity, 10) : 0,
               vPurchasePrice,
               vPrice,
               vSalePrice,
               vMrp,
-              v.sku || null,
+              cleanSku,
               v.image_url || null
             ]
           );
 
-          // Persist / re-link a scanner-captured barcode for this variant
-          if (v.barcode && String(v.barcode).trim()) {
+          // Persist / re-link a scanner-captured barcode or preserved snapshot for this variant
+          const explicitBarcode = normalizeBarcodeText(v.barcode || '');
+          if (explicitBarcode) {
             try {
               await assignVariantBarcode(
                 { query },
                 id,
                 variantResult.insertId,
-                { size: normalizedSize, color: v.color_name || 'Standard', barcode: v.barcode },
+                { size: normalizedSize, color: v.color_name || 'Standard', barcode: explicitBarcode },
                 req.user?.id || null
               );
             } catch (bErr) {
               console.warn('[Product Update] Could not assign variant barcode:', bErr.message);
+            }
+          } else {
+            const matchedSnapshot = findMatchingBarcodeSnapshot(
+              existingBarcodeSnapshots,
+              usedSnapshotIds,
+              { ...v, sku: cleanSku, model_name: cleanModelName },
+              normalizedSize
+            );
+            if (matchedSnapshot) {
+              try {
+                await query(
+                  `UPDATE product_barcodes SET variant_id = ?, size = ?, color = ? WHERE id = ?`,
+                  [variantResult.insertId, normalizedSize, v.color_name || 'Standard', matchedSnapshot.id]
+                );
+              } catch (bErr) {
+                console.warn('[Product Update] Could not re-link variant barcode:', bErr.message);
+              }
             }
           }
 
@@ -1391,7 +1519,7 @@ async function updateProduct(req, res, next) {
     }
 
     // Attach/ensure the scanned barcode if provided during edit
-    const scannedBarcode = String(req.body.barcode || req.body.scanned_code || '').trim();
+    const scannedBarcode = normalizeBarcodeText(req.body.barcode || req.body.scanned_code || '');
     if (scannedBarcode) {
       try {
         const existingBarcode = await query('SELECT id, product_id FROM product_barcodes WHERE barcode = ? LIMIT 1', [scannedBarcode]);
@@ -1409,6 +1537,13 @@ async function updateProduct(req, res, next) {
       } catch (barcodeError) {
         console.warn('[Product Update] Could not link scanned barcode:', barcodeError.message);
       }
+    }
+
+    // Automatically ensure a unique barcode exists for primary & every variant
+    try {
+      await generateProductBarcodes(id, [], req.user?.id || null, { query });
+    } catch (genErr) {
+      console.warn('[Product Update] Could not auto-sync variant barcodes:', genErr.message);
     }
 
     // Record audit log for update / price changes

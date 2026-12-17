@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
-import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
+
+const Modal = dynamic(() => import('../../components/Modal').then((m) => m.Modal), { ssr: false });
 import { usePOSModal } from '../../lib/pos-modal-context';
 import { useAdminAuth } from '../../lib/auth';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
@@ -148,7 +150,10 @@ export default function AdminOrdersPage() {
   // Load catalog products only when inline editPOSOrder modal is opened
   useEffect(() => {
     if (!editPOSOrder || catalogProducts.length > 0) return;
-    getAdminProducts({ limit: 150 })
+    const branchParam = isSuperAdmin
+      ? (selectedBranchId && selectedBranchId !== 'all' ? selectedBranchId : undefined)
+      : (userBranchId || undefined);
+    getAdminProducts({ limit: 150, view: 'summary', ...(branchParam ? { branch_id: branchParam } : {}) })
       .then(res => {
         const list = res?.products || res || [];
         if (Array.isArray(list)) setCatalogProducts(list);

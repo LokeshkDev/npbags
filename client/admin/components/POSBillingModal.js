@@ -24,6 +24,7 @@ import {
   adjustAdminVariantStock
 } from '../lib/api';
 import { extractScanCode, looksLikeBarcodeOrQR } from '../lib/scanCodeUtils';
+import { normalizeBarcodeText } from '../lib/code128';
 
 const RECEIPT_STORE_NAME = 'NP Grand Shopping';
 const POS_DRAFT_KEY = 'npgrand_pos_active_bill_draft';
@@ -167,21 +168,41 @@ function findProductMatches(allProducts, query, limit = 15) {
 }
 
 function findExactProductMatch(allProducts, query) {
-  const q = String(query || '').trim().toLowerCase();
+  const q = normalizeBarcodeText(query).toLowerCase();
   if (!q) return null;
 
   for (const product of allProducts) {
-    if (String(product.barcode || '').toLowerCase() === q || String(product.sku || '').toLowerCase() === q) {
+    if (
+      normalizeBarcodeText(product.barcode || '').toLowerCase() === q ||
+      normalizeBarcodeText(product.sku || '').toLowerCase() === q
+    ) {
       return { product, matchedVariant: null, score: 250 };
     }
-    if (String(product.name || '').trim().toLowerCase() === q || String(product.barcode_short_name || '').trim().toLowerCase() === q) {
-      return { product, matchedVariant: null, score: 210 };
-    }
     if (Array.isArray(product.variants)) {
-      const variant = product.variants.find(v =>
-        String(v.barcode || '').toLowerCase() === q || String(v.sku || '').toLowerCase() === q
+      // Exact variant barcode or SKU wins immediately
+      const codeVariant = product.variants.find(v =>
+        normalizeBarcodeText(v.barcode || '').toLowerCase() === q ||
+        normalizeBarcodeText(v.sku || '').toLowerCase() === q
       );
-      if (variant) return { product, matchedVariant: variant, score: 200 };
+      if (codeVariant) return { product, matchedVariant: codeVariant, score: 240 };
+
+      // Unique variant model_name match within the product resolves directly to that variant
+      const modelVariants = product.variants.filter(v =>
+        normalizeBarcodeText(v.model_name || '').toLowerCase() === q
+      );
+      if (modelVariants.length === 1) {
+        return { product, matchedVariant: modelVariants[0], score: 225 };
+      }
+      if (modelVariants.length > 1) {
+        return { product, matchedVariant: null, score: 215 };
+      }
+    }
+    if (
+      normalizeBarcodeText(product.name || '').toLowerCase() === q ||
+      normalizeBarcodeText(product.barcode_short_name || '').toLowerCase() === q ||
+      normalizeBarcodeText(product.model_name || '').toLowerCase() === q
+    ) {
+      return { product, matchedVariant: null, score: 210 };
     }
   }
   return null;

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useCallback } from 'react';
+import { normalizeBarcodeText } from '../lib/code128';
 
 /**
  * useScannerInput Hook
@@ -13,7 +14,7 @@ export default function useScannerInput(onScan, options = {}) {
     debounceMs = 400,
     minLength = 3,
     maxLength = 1024, // Support long 2D QR codes (URLs, JSON, unicode payloads)
-    charIntervalThreshold = 65, // ms between characters from hardware scanner
+    charIntervalThreshold = 85, // ms between characters from USB/Bluetooth hardware scanner
     enabled = true
   } = options;
 
@@ -39,7 +40,7 @@ export default function useScannerInput(onScan, options = {}) {
 
     // Check for scanner terminator (Enter or Tab)
     if (e.key === 'Enter' || e.key === 'Tab') {
-      const code = bufferRef.current.trim();
+      const code = normalizeBarcodeText(bufferRef.current);
       const timestamps = timestampsRef.current;
       const isFast = isFastBurst(timestamps, charIntervalThreshold);
 
@@ -58,7 +59,7 @@ export default function useScannerInput(onScan, options = {}) {
         code.startsWith('{') ||
         code.startsWith('[') ||
         /^https?:\/\//i.test(code) ||
-        /^(?:barcode|code|qr|sku)\s*[:=-]/i.test(code);
+        /^(?:barcode|code|qr|sku|model)(?:\s*[:=]|(?:\s+-\s+))/i.test(code);
 
       // Trigger if fast burst OR recognized code OR scan input is active
       if (
@@ -83,8 +84,14 @@ export default function useScannerInput(onScan, options = {}) {
       return;
     }
 
-    // Capture printable characters (alphanumeric, punctuation, spaces, JSON, URLs, QR unicode)
-    if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (e.key === 'Backspace' && bufferRef.current.length > 0) {
+      bufferRef.current = Array.from(bufferRef.current).slice(0, -1).join('');
+      timestampsRef.current = timestampsRef.current.slice(0, -1);
+      return;
+    }
+
+    // Capture printable Unicode scalar characters cleanly (skip Dead/Unidentified/modifier key names)
+    if (e.key && e.key !== 'Dead' && e.key !== 'Unidentified' && Array.from(e.key).length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
       bufferRef.current += e.key;
       timestampsRef.current.push(now);
 

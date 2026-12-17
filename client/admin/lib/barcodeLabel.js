@@ -1,6 +1,7 @@
 // Canonical ISO/IEC 15417 Code 128 Symbol Widths (Indices 0 to 106)
 import { getLabelSettings } from './labelSettings.js';
-import { generateCode128SVG } from './code128.js';
+import { generateCode128SVG, toCode128Text } from './code128.js';
+import { getCleanBarcodeSVG, formatLabelMoney, getLabelDetails, firstNonEmpty } from './labelDisplay.js';
 import {
   buildJewelleryPrintHtml,
   buildJewelleryTspl,
@@ -8,129 +9,11 @@ import {
   buildJewellerySensorCalibrateTspl
 } from './jewelleryLabel.js';
 
-export { generateCode128SVG };
-
-export function getCleanBarcodeSVG(item, options = {}) {
-  if (item?.barcode) {
-    return generateCode128SVG(item.barcode, options);
-  }
-  return item?.svg || '';
-}
-
-function firstNonEmpty(...values) {
-  for (const value of values) {
-    if (value !== null && value !== undefined && value !== '') return value;
-  }
-  return null;
-}
-
-export function formatLabelMoney(value, fallback = '') {
-  if (value === null || value === undefined || value === '') return fallback;
-  const num = Number(value);
-  if (!Number.isFinite(num)) return String(value);
-  return num.toLocaleString('en-IN');
-}
-
-export function getLabelDetails(item, options = {}) {
-  const showPurchaseRate = options.showPurchaseRate !== false;
-  const mrpValue = firstNonEmpty(item?.mrp, item?.variant_mrp, item?.catalog_mrp, item?.price, item?.sale_price);
-  const sellingPriceValue = firstNonEmpty(item?.sale_price, item?.variant_sale_price, item?.price, item?.variant_price, item?.item_price);
-  const aliasValue = firstNonEmpty(
-    item?.purchase_rate_alias,
-    item?.rate_alias,
-    item?.alias
-  );
-  const rateValue = firstNonEmpty(
-    aliasValue,
-    item?.purchased_rate,
-    item?.purchase_rate,
-    item?.purchase_price,
-    item?.rate_value
-  );
-  const sequence = item?.barcode_sequence !== null && item?.barcode_sequence !== undefined
-    ? String(item.barcode_sequence).padStart(6, '0')
-    : '';
-
-  let rate = '';
-  if (aliasValue) {
-    rate = String(aliasValue).trim();
-  } else if (rateValue !== null && rateValue !== undefined && rateValue !== '') {
-    rate = Number.isFinite(Number(rateValue)) ? `&#8377;${formatLabelMoney(rateValue)}` : String(rateValue);
-  }
-
-  const productName = firstNonEmpty(
-    item?.product_name,
-    item?.name,
-    item?.title,
-    item?.item_name,
-    ''
-  );
-
-  // Arrival code: strictly only if entered in the field
-  const rawAlias = firstNonEmpty(
-    item?.purchase_rate_alias,
-    item?.rate_alias,
-    item?.alias,
-    options?.arrivalCode
-  );
-  const arrivalCode = rawAlias ? String(rawAlias).trim() : '';
-  const hasArrivalCode = Boolean(arrivalCode);
-
-  const categoryStr = [
-    item?.category_name,
-    item?.category_slug,
-    item?.category,
-    options?.category_name,
-    options?.category_slug,
-    options?.category
-  ].filter(Boolean).join(' ');
-
-  const isFootwear = /footwear|shoe|chappal|sandal|slipper|boot|croc|heel|flat|loafer|sneaker/i.test(categoryStr);
-
-  const rawSize = firstNonEmpty(
-    item?.size_name,
-    item?.size,
-    item?.variant_size,
-    item?.chosen_size
-  );
-
-  let size = '';
-  if (rawSize) {
-    const sStr = String(rawSize).trim();
-    if (!/^(standard|one\s*size|free\s*size|default|none|n\/?a)$/i.test(sStr)) {
-      size = sStr;
-    }
-  }
-
-  // Fallback: extract size from variant_info if footwear
-  if (!size && item?.variant_info && isFootwear) {
-    const parts = String(item.variant_info).split(/[\/,|]/);
-    for (const p of parts) {
-      const trimmed = p.trim();
-      const m = trimmed.match(/(?:size[:\s]*|sz[:\s]*|^)([0-9]{1,2}(?:\.[0-9])?|[0-9]{1,2}\s*(?:uk|us|ind|eu)?|(?:uk|us|ind|eu)\s*[0-9]{1,2})/i);
-      if (m && m[1]) {
-        size = m[1].toUpperCase();
-        break;
-      }
-    }
-  }
-
-  return {
-    mrp: formatLabelMoney(mrpValue, '—'),
-    sellingPrice: '',
-    rate: showPurchaseRate ? rate : '',
-    sequence: String(sequence || ''),
-    productName: productName ? String(productName).trim() : '',
-    arrivalCode: arrivalCode ? String(arrivalCode).trim() : '',
-    hasArrivalCode,
-    isFootwear,
-    size
-  };
-}
+export { generateCode128SVG, getCleanBarcodeSVG, formatLabelMoney, getLabelDetails };
 
 export function renderToySticker(item, options = {}) {
   const label = getLabelDetails(item, options);
-  const barcodeText = item.barcode || 'NO BARCODE';
+  const barcodeText = item?.barcode ? (toCode128Text(item.barcode) || item.barcode) : 'NO BARCODE';
   const svgHtml = getCleanBarcodeSVG(item, { height: 22, quietZone: 12 });
 
   // Arrival code line (if any)
@@ -170,7 +53,8 @@ export function renderNormalSticker(item, options = {}) {
     ? `<span class="variant-text" title="${arrivalCodeText}">${arrivalCodeText.length > 20 ? arrivalCodeText.slice(0, 20) : arrivalCodeText}</span>`
     : '<span class="variant-text"></span>';
 
-  const svgHtml = getCleanBarcodeSVG(item, { height: 20, quietZone: 0 });
+  const svgHtml = getCleanBarcodeSVG(item, { height: 20, quietZone: 6 });
+  const encodedBarcodeText = item?.barcode ? (toCode128Text(item.barcode) || item.barcode) : 'NO BARCODE';
 
   const sizeBadgeHtml = (label.isFootwear && label.size && !arrivalCodeText.includes(label.size))
     ? `<span class="size-badge">SZ: ${label.size}</span>`
@@ -187,7 +71,7 @@ export function renderNormalSticker(item, options = {}) {
       <div class="barcode-bars-block">
         <div class="barcode-svg-container">${svgHtml}</div>
         <div class="info-row">
-          <span class="code-text">${item.barcode || 'NO BARCODE'}</span>
+          <span class="code-text">${encodedBarcodeText}</span>
           ${rightColHtml}
         </div>
       </div>
@@ -214,6 +98,11 @@ function mergeJewelleryOptions(options = {}, settings = getLabelSettings()) {
     : (options.driverOffsetX !== undefined ? Number(options.driverOffsetX) : settings.driverOffsetX);
   const rollFeedMode = options.jewelRollFeedMode || options.rollFeedMode || settings.rollFeedMode || 'per_label';
   const tsplPitchMode = options.jewelTsplPitchMode || options.tsplPitchMode || settings.tsplPitchMode || 'gap';
+  const barWidthReduction = options.jewelBarWidthReduction !== undefined
+    ? Number(options.jewelBarWidthReduction)
+    : (options.barWidthReduction !== undefined
+      ? Number(options.barWidthReduction)
+      : (settings.jewelBarWidthReduction ?? 0.16));
 
   return {
     ...options,
@@ -222,6 +111,7 @@ function mergeJewelleryOptions(options = {}, settings = getLabelSettings()) {
     topMarginMm: Number.isFinite(topMarginMm) ? topMarginMm : settings.topMarginMm,
     gapMm: Number.isFinite(gapMm) ? gapMm : settings.gapMm,
     driverOffsetX: Number.isFinite(driverOffsetX) ? driverOffsetX : (settings.driverOffsetX || 0),
+    barWidthReduction: Number.isFinite(barWidthReduction) ? barWidthReduction : 0.16,
     rollFeedMode: rollFeedMode === 'strip' ? 'strip' : 'per_label',
     tsplPitchMode: tsplPitchMode === 'continuous' ? 'continuous' : 'gap'
   };

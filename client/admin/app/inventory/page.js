@@ -299,10 +299,12 @@ export default function AdminInventoryPage() {
   const [scanLoading, setScanLoading] = useState(false);
   const [scannedBarcode, setScannedBarcode] = useState('');
 
-  // Load variant stock
+  // Load variant stock (strictly branch-scoped)
   const loadStock = (overrides = {}) => {
+    const targetBranch = overrides.branch_id || (isSuperAdmin ? selectedBranchId : userBranchId);
     const params = {};
     if (overrides.barcode) params.barcode = overrides.barcode;
+    if (targetBranch && targetBranch !== 'all') params.branch_id = targetBranch;
     setLoading(true);
     getAdminVariantStock(params)
       .then(res => {
@@ -315,10 +317,13 @@ export default function AdminInventoryPage() {
       .finally(() => setLoading(false));
   };
 
-  // Load audit transactions
+  // Load audit transactions (strictly branch-scoped)
   const loadTransactions = () => {
+    const targetBranch = isSuperAdmin ? selectedBranchId : userBranchId;
+    const params = { limit: 100 };
+    if (targetBranch && targetBranch !== 'all') params.branch_id = targetBranch;
     setLoading(true);
-    getAdminInventoryTransactions({ limit: 100 })
+    getAdminInventoryTransactions(params)
       .then(res => {
         const list = res?.transactions || res || [];
         if (Array.isArray(list)) setTransactions(list);
@@ -455,7 +460,8 @@ export default function AdminInventoryPage() {
       await adjustAdminVariantStock({
         variant_id: adjustModalItem.id,
         new_stock: parseInt(newStockVal, 10),
-        reason: adjustReason.trim() || 'Manual Adjustment'
+        reason: adjustReason.trim() || 'Manual Adjustment',
+        branch_id: Number(isSuperAdmin ? selectedBranchId : userBranchId) || 1
       });
       setAdjustModalItem(null);
       loadStock();

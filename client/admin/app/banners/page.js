@@ -2,12 +2,14 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
-import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
-import { CameraButton } from '../../components/CameraButton';
-import { ExistingImageButton } from '../../components/ExistingImageButton';
+
+const Modal = dynamic(() => import('../../components/Modal').then((m) => m.Modal), { ssr: false });
+const CameraButton = dynamic(() => import('../../components/CameraButton').then((m) => m.CameraButton), { ssr: false });
+const ExistingImageButton = dynamic(() => import('../../components/ExistingImageButton').then((m) => m.ExistingImageButton), { ssr: false });
 import {
   getAdminBanners,
   createAdminBanner,

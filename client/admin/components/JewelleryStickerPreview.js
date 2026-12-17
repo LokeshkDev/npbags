@@ -71,6 +71,9 @@ export function JewelleryStickerPreview({
   const offsetX = Number(settings?.offsetX || 0);
   const offsetY = Number(settings?.offsetY || 0);
   const topMarginMm = settings?.topMarginMm !== undefined ? Number(settings.topMarginMm) : JEWELLERY.defaultTopMarginMm;
+  const barWidthReduction = settings?.jewelBarWidthReduction !== undefined
+    ? Number(settings.jewelBarWidthReduction)
+    : 0.16;
   const rawGap = settings?.gapMm !== undefined && settings?.gapMm !== null ? Number(settings.gapMm) : JEWELLERY.gapMm;
   const gapMm = Math.max(-6, Math.min(6, Number.isFinite(rawGap) ? rawGap : JEWELLERY.gapMm));
 
@@ -83,7 +86,7 @@ export function JewelleryStickerPreview({
     : [rawList[0]];
 
   const renderedStickers = stickerItems.map((entry) =>
-    renderJewelleryStickerHTML(entry, { offsetX, offsetY, topMarginMm })
+    renderJewelleryStickerHTML(entry, { offsetX, offsetY, topMarginMm, barWidthReduction })
   );
 
   const scale = Number(zoom) || 0.94;

@@ -142,6 +142,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
     topMarginMm: settings.topMarginMm !== undefined ? Number(settings.topMarginMm) : LABEL_SETTINGS_DEFAULTS.topMarginMm,
     gapMm: savedGap,
     driverOffsetX: savedDriverX,
+    jewelBarWidthReduction: settings.jewelBarWidthReduction !== undefined ? Number(settings.jewelBarWidthReduction) : LABEL_SETTINGS_DEFAULTS.jewelBarWidthReduction,
     rollFeedMode: savedRollMode,
     tsplPitchMode: savedPitchMode
   }));
@@ -161,10 +162,11 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       topMarginMm: settings.topMarginMm !== undefined ? Number(settings.topMarginMm) : LABEL_SETTINGS_DEFAULTS.topMarginMm,
       gapMm: savedGap,
       driverOffsetX: savedDriverX,
+      jewelBarWidthReduction: settings.jewelBarWidthReduction !== undefined ? Number(settings.jewelBarWidthReduction) : LABEL_SETTINGS_DEFAULTS.jewelBarWidthReduction,
       rollFeedMode: savedRollMode,
       tsplPitchMode: savedPitchMode
     });
-  }, [settings.offsetX, settings.offsetY, settings.topMarginMm, savedGap, savedDriverX, savedRollMode, savedPitchMode]);
+  }, [settings.offsetX, settings.offsetY, settings.topMarginMm, savedGap, savedDriverX, settings.jewelBarWidthReduction, savedRollMode, savedPitchMode]);
 
   const isDirty =
     draft.offsetX !== Number(settings.offsetX || 0) ||
@@ -172,6 +174,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
     draft.topMarginMm !== Number(settings.topMarginMm ?? LABEL_SETTINGS_DEFAULTS.topMarginMm) ||
     draft.gapMm !== savedGap ||
     draft.driverOffsetX !== savedDriverX ||
+    draft.jewelBarWidthReduction !== Number(settings.jewelBarWidthReduction ?? LABEL_SETTINGS_DEFAULTS.jewelBarWidthReduction) ||
     draft.rollFeedMode !== savedRollMode ||
     draft.tsplPitchMode !== savedPitchMode;
 
@@ -280,6 +283,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       jewelTopMarginMm: draft.topMarginMm,
       jewelGapMm: draft.gapMm,
       jewelDriverOffsetX: draft.driverOffsetX,
+      jewelBarWidthReduction: draft.jewelBarWidthReduction,
       jewelRollFeedMode: draft.rollFeedMode,
       jewelTsplPitchMode: draft.tsplPitchMode
     });
@@ -294,6 +298,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
         topMarginMm: draft.topMarginMm,
         gapMm: draft.gapMm,
         driverOffsetX: draft.driverOffsetX,
+        jewelBarWidthReduction: draft.jewelBarWidthReduction,
         rollFeedMode: draft.rollFeedMode,
         rollFeedModeV2: true,
         tsplPitchMode: draft.tsplPitchMode,
@@ -313,6 +318,7 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
       offsetY: LABEL_SETTINGS_DEFAULTS.offsetY,
       gapMm: LABEL_SETTINGS_DEFAULTS.gapMm,
       driverOffsetX: LABEL_SETTINGS_DEFAULTS.driverOffsetX,
+      jewelBarWidthReduction: LABEL_SETTINGS_DEFAULTS.jewelBarWidthReduction,
       rollFeedMode: LABEL_SETTINGS_DEFAULTS.rollFeedMode,
       rollFeedModeV2: true,
       tsplPitchMode: LABEL_SETTINGS_DEFAULTS.tsplPitchMode
@@ -502,6 +508,34 @@ export function JewelleryLabelControls({ style, previewItem = null, previewItems
                 onChange={(val) => setDraft((prev) => ({ ...prev, driverOffsetX: val }))}
               />
             )}
+          </div>
+
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '10.5px', fontWeight: 800 }}>Barcode Ink Weight:</span>
+            <ModePill
+              active={Math.abs((draft.jewelBarWidthReduction ?? 0.16) - 0.24) < 0.02}
+              onClick={() => setDraft((prev) => ({ ...prev, jewelBarWidthReduction: 0.24 }))}
+            >
+              Extra Crisp
+            </ModePill>
+            <ModePill
+              active={Math.abs((draft.jewelBarWidthReduction ?? 0.16) - 0.16) < 0.02}
+              onClick={() => setDraft((prev) => ({ ...prev, jewelBarWidthReduction: 0.16 }))}
+            >
+              Crisp (Recommended)
+            </ModePill>
+            <ModePill
+              active={Math.abs((draft.jewelBarWidthReduction ?? 0.16) - 0.08) < 0.02}
+              onClick={() => setDraft((prev) => ({ ...prev, jewelBarWidthReduction: 0.08 }))}
+            >
+              Medium
+            </ModePill>
+            <ModePill
+              active={(draft.jewelBarWidthReduction ?? 0.16) === 0}
+              onClick={() => setDraft((prev) => ({ ...prev, jewelBarWidthReduction: 0 }))}
+            >
+              Full
+            </ModePill>
           </div>
 
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>

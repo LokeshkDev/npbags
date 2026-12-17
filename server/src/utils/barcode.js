@@ -29,12 +29,44 @@ const CODE128_PATTERNS = CODE128_WIDTHS.map((w) => {
   return res;
 });
 
+const PATTERN_TO_CODE128_INDEX = new Map(CODE128_PATTERNS.map((p, idx) => [p, idx]));
+
 /**
- * Encodes string to Code 128 Auto binary pattern (Set C for digits, Set B for text)
+ * Normalizes barcode/SKU/model strings for Unicode dashes, spaces, quotes,
+ * full-width glyphs, and invisible zero-width characters.
+ */
+function normalizeBarcodeText(text) {
+  if (text === null || text === undefined) return '';
+  return String(text)
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .trim();
+}
+
+/**
+ * Converts text into printable ASCII (Code 128B 32..126) matching printed human text.
+ */
+function toCode128Text(text) {
+  const normalized = normalizeBarcodeText(text);
+  if (!normalized) return '';
+  return normalized
+    .replace(/\u20B9/g, 'Rs.')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, '');
+}
+
+/**
+ * Encodes string to Code 128 Auto binary pattern (Set C for digits, Set B for text).
+ * Only emits printable ASCII tokens 0..94 (avoids DEL/FNC3 control symbol 95).
  */
 function encodeCode128(text) {
-  if (!text) return '';
-  const clean = String(text).trim();
+  const clean = toCode128Text(text);
+  if (!clean) return '';
   const tokens = [];
 
   const startsWith4Digits = /^\d{4,}/.test(clean);
@@ -52,7 +84,7 @@ function encodeCode128(text) {
       }
       const charCode = clean.charCodeAt(i);
       const val = charCode - 32;
-      if (val >= 0 && val <= 95) {
+      if (val >= 0 && val <= 94) {
         tokens.push(val);
       }
       i++;
@@ -80,6 +112,59 @@ function encodeCode128(text) {
     encoding += CODE128_PATTERNS[token];
   }
   return encoding;
+}
+
+/**
+ * Decodes a binary Code 128 module string and validates modulo-103 checksum.
+ */
+function decodeCode128Bars(binaryPattern) {
+  if (!binaryPattern) return null;
+  const firstBar = binaryPattern.indexOf('1');
+  const lastBar = binaryPattern.lastIndexOf('1');
+  if (firstBar === -1 || lastBar <= firstBar) return null;
+  const trimmed = binaryPattern.slice(firstBar, lastBar + 1);
+  const stopBits = CODE128_PATTERNS[106];
+  if (trimmed.length < 35 || !trimmed.endsWith(stopBits)) return null;
+  const body = trimmed.slice(0, trimmed.length - stopBits.length);
+  if (body.length % 11 !== 0 || body.length < 22) return null;
+
+  const symbols = [];
+  for (let pos = 0; pos < body.length; pos += 11) {
+    const idx = PATTERN_TO_CODE128_INDEX.get(body.slice(pos, pos + 11));
+    if (idx === undefined) return null;
+    symbols.push(idx);
+  }
+
+  const checkExpected = symbols[symbols.length - 1];
+  const dataSymbols = symbols.slice(0, -1);
+  let check = dataSymbols[0];
+  for (let idx = 1; idx < dataSymbols.length; idx++) {
+    check = (check + idx * dataSymbols[idx]) % 103;
+  }
+  if (check !== checkExpected) return null;
+
+  let mode = dataSymbols[0] === 105 ? 'C' : (dataSymbols[0] === 104 ? 'B' : (dataSymbols[0] === 103 ? 'A' : null));
+  if (!mode) return null;
+
+  let out = '';
+  for (let idx = 1; idx < dataSymbols.length; idx++) {
+    const sym = dataSymbols[idx];
+    if (sym === 99) { mode = 'C'; continue; }
+    if (sym === 100 && mode !== 'B') { mode = 'B'; continue; }
+    if (sym === 101 && mode !== 'A') { mode = 'A'; continue; }
+    if (mode === 'C') {
+      if (sym < 0 || sym > 99) return null;
+      out += String(sym).padStart(2, '0');
+    } else if (mode === 'B') {
+      if (sym >= 0 && sym <= 94) out += String.fromCharCode(sym + 32);
+      else return null;
+    } else if (mode === 'A') {
+      if (sym >= 0 && sym <= 63) out += String.fromCharCode(sym + 32);
+      else if (sym >= 64 && sym <= 95) out += String.fromCharCode(sym - 64);
+      else return null;
+    }
+  }
+  return out;
 }
 
 /**
@@ -197,6 +282,66 @@ async function insertBarcodeWithSequence(pool, fields, userId) {
   }
 
   throw lastError || new Error('Unable to allocate a unique barcode sequence');
+}
+
+/**
+ * Re-links orphaned non-primary barcodes to matching variants (unique (color, size) match)
+ * and generates missing primary/variant barcodes across the catalog idempotently.
+ */
+async function relinkAndBackfillVariantBarcodes(pool) {
+  let relinked = 0;
+  let generatedCount = 0;
+
+  const orphans = await pool.query(
+    `SELECT id, product_id, size, color
+     FROM product_barcodes
+     WHERE is_primary = 0 AND variant_id IS NULL AND status = 'active'`
+  );
+
+  for (const ob of orphans) {
+    const vars = await pool.query(
+      `SELECT pv.id, pv.color_name, pv.size_name
+       FROM product_variants pv
+       WHERE pv.product_id = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM product_barcodes pb WHERE pb.variant_id = pv.id AND pb.status = 'active'
+         )`,
+      [ob.product_id]
+    );
+    if (!Array.isArray(vars) || vars.length === 0) continue;
+
+    const obColor = normalizeBarcodeText(ob.color || 'Standard').toLowerCase();
+    const obSize = normalizeBarcodeText(ob.size || '').toLowerCase();
+    const matches = vars.filter((v) =>
+      normalizeBarcodeText(v.color_name || 'Standard').toLowerCase() === obColor &&
+      normalizeBarcodeText(v.size_name || '').toLowerCase() === obSize
+    );
+    const target = matches.length === 1 ? matches[0] : (vars.length === 1 && obColor === 'standard' && !obSize ? vars[0] : null);
+    if (target) {
+      await pool.query('UPDATE product_barcodes SET variant_id = ? WHERE id = ?', [target.id, ob.id]);
+      relinked += 1;
+    }
+  }
+
+  const prodRows = await pool.query(
+    `SELECT DISTINCT p.id
+     FROM products p
+     LEFT JOIN product_variants pv ON pv.product_id = p.id
+     WHERE NOT EXISTS (
+       SELECT 1 FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.is_primary = 1 AND pb.status = 'active'
+     ) OR (
+       pv.id IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM product_barcodes pb WHERE pb.variant_id = pv.id AND pb.status = 'active'
+       )
+     )`
+  );
+
+  for (const p of prodRows) {
+    const created = await generateProductBarcodes(p.id, [], null, pool);
+    generatedCount += Array.isArray(created) ? created.length : 0;
+  }
+
+  return { relinked, generatedCount };
 }
 
 /**
@@ -321,7 +466,7 @@ async function generateProductBarcodes(productId, variants = [], userId = null, 
  * - Silently ignores codes that belong to a different product / are invalid.
  */
 async function assignVariantBarcode(pool, productId, variantId, { size, color, barcode } = {}, userId = null) {
-  const code = String(barcode || '').trim();
+  const code = normalizeBarcodeText(barcode || '');
   if (!code) return null;
 
   const existing = await pool.query('SELECT id, product_id FROM product_barcodes WHERE barcode = ? LIMIT 1', [code]);
@@ -353,10 +498,14 @@ async function assignVariantBarcode(pool, productId, variantId, { size, color, b
 }
 
 module.exports = {
+  normalizeBarcodeText,
+  toCode128Text,
   encodeCode128,
+  decodeCode128Bars,
   generateBarcodeSVG,
   generateUniqueBarcodeNumber,
   getNextBarcodeSequence,
   generateProductBarcodes,
-  assignVariantBarcode
+  assignVariantBarcode,
+  relinkAndBackfillVariantBarcodes
 };

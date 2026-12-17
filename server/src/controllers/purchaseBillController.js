@@ -10,6 +10,12 @@ const {
   itemQuantity,
   itemAppliedQty
 } = require('../utils/purchaseStock');
+const {
+  resolveRequestBranchId,
+  assertBranchAccess,
+  syncBranchVisibilityOnCreate,
+  adjustRegionalBranchStock
+} = require('../utils/branchStock');
 
 function toMoney(value) {
   const num = Number(value);
@@ -139,7 +145,9 @@ async function generateBillNumber(tx) {
   return `PB-${Date.now()}`;
 }
 
-async function resolveProductForItem(tx, item, vendorId, userId) {
+async function resolveProductForItem(tx, item, vendorId, userId, targetBranchId = 1) {
+  const branchId = Math.max(1, parseInt(targetBranchId, 10) || 1);
+  const isRegional = branchId > 1;
   let productId = item.product_id || item.id || null;
   let product = null;
   const scannedBarcode = normalizeScanCode(item.scanned_barcode || item.barcode || '');
@@ -150,9 +158,16 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
   }
 
   if (!product && item.product_name) {
+    // Prefer a product belonging to the target branch or shared catalog
     const rows = await tx.query(
-      'SELECT * FROM products WHERE LOWER(name) = LOWER(?) OR LOWER(slug) = LOWER(?) LIMIT 1',
-      [String(item.product_name).trim(), slugify(String(item.product_name), { lower: true, strict: true })]
+      `SELECT * FROM products
+       WHERE (LOWER(name) = LOWER(?) OR LOWER(slug) = LOWER(?))
+         AND (branch_id IS NULL OR branch_id = ? OR EXISTS (
+           SELECT 1 FROM branch_stocks bs WHERE bs.product_id = products.id AND bs.branch_id = ? AND bs.is_active = 1
+         ))
+       ORDER BY CASE WHEN branch_id = ? THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`,
+      [String(item.product_name).trim(), slugify(String(item.product_name), { lower: true, strict: true }), branchId, branchId, branchId]
     );
     if (rows.length > 0) product = rows[0];
   }
@@ -187,8 +202,8 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
     await tx.query(
       `INSERT INTO products (
         id, slug, name, category_id, price, sale_price, mrp, purchase_price, purchased_rate,
-        vendor_id, stock, is_active, is_online, is_offline, is_featured
-      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, 1, 1, 1, 0)`,
+        vendor_id, branch_id, stock, is_active, is_online, is_offline, is_featured
+      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 0, 1, ?, 1, 0)`,
       [
         productIdToCreate,
         baseSlug,
@@ -198,12 +213,15 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
         item.mrp ? toMoney(item.mrp) : price,
         rateValue,
         item.purchase_rate !== undefined ? String(item.purchase_rate) : (item.rate_value !== undefined ? String(item.rate_value) : null),
-        vendorId || null
+        vendorId || null,
+        branchId,
+        isRegional ? 0 : 1
       ]
     );
 
     const rows = await tx.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productIdToCreate]);
     product = rows[0];
+    await syncBranchVisibilityOnCreate(tx, productIdToCreate, branchId, 0);
 
     if (scannedBarcode) {
       try {
@@ -222,6 +240,8 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
       }
     }
   }
+
+  const canMutateMasterMetadata = !isRegional || Number(product.branch_id || 1) === branchId;
 
   let variantId = item.variant_id ? parseInt(item.variant_id, 10) : null;
   let variantInfo = item.variant_info || null;
@@ -272,25 +292,27 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
 
     if (existingMatch) {
       variantId = existingMatch.id;
-      await tx.query(
-        `UPDATE product_variants
-         SET model_name = COALESCE(?, model_name),
-             purchase_price = COALESCE(?, purchase_price),
-             purchase_rate_alias = COALESCE(?, purchase_rate_alias),
-             mrp = COALESCE(?, mrp),
-             price = COALESCE(?, price),
-             sale_price = COALESCE(?, sale_price)
-         WHERE id = ?`,
-        [
-          modelName && (!existingMatch.model_name || !existingMatch.model_name.trim()) ? modelName : null,
-          vPurchaseRate,
-          vPurchaseRateAlias,
-          vMrp,
-          vPrice,
-          vSalePrice,
-          variantId
-        ]
-      );
+      if (canMutateMasterMetadata) {
+        await tx.query(
+          `UPDATE product_variants
+           SET model_name = COALESCE(?, model_name),
+               purchase_price = COALESCE(?, purchase_price),
+               purchase_rate_alias = COALESCE(?, purchase_rate_alias),
+               mrp = COALESCE(?, mrp),
+               price = COALESCE(?, price),
+               sale_price = COALESCE(?, sale_price)
+           WHERE id = ?`,
+          [
+            modelName && (!existingMatch.model_name || !existingMatch.model_name.trim()) ? modelName : null,
+            vPurchaseRate,
+            vPurchaseRateAlias,
+            vMrp,
+            vPrice,
+            vSalePrice,
+            variantId
+          ]
+        );
+      }
     } else {
       // DO NOT OVERRIDE! Create brand new entry in product_variants for this product
       const requestedSku = String(requestedNewVariant.sku || '').trim();
@@ -369,7 +391,7 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
       );
       if (existingModelVar.length > 0) {
         variantId = existingModelVar[0].id;
-        if (itemRateAlias !== null || vPurchaseRate !== null || vMrp !== null || vPrice !== null || vSalePrice !== null) {
+        if (canMutateMasterMetadata && (itemRateAlias !== null || vPurchaseRate !== null || vMrp !== null || vPrice !== null || vSalePrice !== null)) {
           await tx.query(
             `UPDATE product_variants
              SET purchase_rate_alias = COALESCE(?, purchase_rate_alias),
@@ -406,18 +428,20 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
         resolvedVariantMrp = vMrp;
       }
     } else {
-      // Matches or was empty: update prices, model_name, and rate alias
-      await tx.query(
-        `UPDATE product_variants
-         SET model_name = COALESCE(?, model_name),
-             purchase_price = COALESCE(?, purchase_price),
-             purchase_rate_alias = COALESCE(?, purchase_rate_alias),
-             mrp = COALESCE(?, mrp),
-             price = COALESCE(?, price),
-             sale_price = COALESCE(?, sale_price)
-         WHERE id = ?`,
-        [itemModelName, vPurchaseRate, itemRateAlias, vMrp, vPrice, vSalePrice, variantId]
-      );
+      // Matches or was empty: update prices, model_name, and rate alias only when owning branch or Main
+      if (canMutateMasterMetadata) {
+        await tx.query(
+          `UPDATE product_variants
+           SET model_name = COALESCE(?, model_name),
+               purchase_price = COALESCE(?, purchase_price),
+               purchase_rate_alias = COALESCE(?, purchase_rate_alias),
+               mrp = COALESCE(?, mrp),
+               price = COALESCE(?, price),
+               sale_price = COALESCE(?, sale_price)
+           WHERE id = ?`,
+          [itemModelName, vPurchaseRate, itemRateAlias, vMrp, vPrice, vSalePrice, variantId]
+        );
+      }
       resolvedVariantMrp = vMrp ?? parseNullableField(variant.mrp);
     }
     const finalModelName = itemModelName || variant.model_name || null;
@@ -435,7 +459,7 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
     );
     if (existingModelVars.length > 0) {
       variantId = existingModelVars[0].id;
-      if (itemRateAlias !== null || vPurchaseRate !== null || vMrp !== null || vPrice !== null || vSalePrice !== null) {
+      if (canMutateMasterMetadata && (itemRateAlias !== null || vPurchaseRate !== null || vMrp !== null || vPrice !== null || vSalePrice !== null)) {
         await tx.query(
           `UPDATE product_variants
            SET purchase_rate_alias = COALESCE(?, purchase_rate_alias),
@@ -455,17 +479,19 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
         [product.id]
       );
       if (allVariants.length === 1 && (!allVariants[0].model_name || !allVariants[0].model_name.trim())) {
-        await tx.query(
-          `UPDATE product_variants
-           SET model_name = ?,
-               purchase_rate_alias = COALESCE(?, purchase_rate_alias),
-               purchase_price = COALESCE(?, purchase_price),
-               mrp = COALESCE(?, mrp),
-               price = COALESCE(?, price),
-               sale_price = COALESCE(?, sale_price)
-           WHERE id = ?`,
-          [itemModelName, itemRateAlias, vPurchaseRate, vMrp, vPrice, vSalePrice, allVariants[0].id]
-        );
+        if (canMutateMasterMetadata) {
+          await tx.query(
+            `UPDATE product_variants
+             SET model_name = ?,
+                 purchase_rate_alias = COALESCE(?, purchase_rate_alias),
+                 purchase_price = COALESCE(?, purchase_price),
+                 mrp = COALESCE(?, mrp),
+                 price = COALESCE(?, price),
+                 sale_price = COALESCE(?, sale_price)
+             WHERE id = ?`,
+            [itemModelName, itemRateAlias, vPurchaseRate, vMrp, vPrice, vSalePrice, allVariants[0].id]
+          );
+        }
         variantId = allVariants[0].id;
         resolvedVariantMrp = vMrp ?? parseNullableField(allVariants[0].mrp);
       } else {
@@ -495,15 +521,13 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
     }
   }
 
-  // Also update products.purchase_rate_alias if given
-  if (itemRateAlias) {
+  if (canMutateMasterMetadata && itemRateAlias) {
     try {
       await tx.query('UPDATE products SET purchase_rate_alias = COALESCE(?, purchase_rate_alias) WHERE id = ?', [itemRateAlias, product.id]);
     } catch (_) {}
   }
 
-  // Also update products.barcode_short_name to match model_name if empty
-  if (itemModelName && (!product.barcode_short_name || product.barcode_short_name === product.name)) {
+  if (canMutateMasterMetadata && itemModelName && (!product.barcode_short_name || product.barcode_short_name === product.name)) {
     try {
       await tx.query('UPDATE products SET barcode_short_name = ? WHERE id = ?', [itemModelName, product.id]);
     } catch (_) {}
@@ -511,6 +535,7 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
 
   return {
     product_id: product.id,
+    product_branch_id: product.branch_id ? parseInt(product.branch_id, 10) : 1,
     variant_id: variantId,
     product_name: product.name,
     variant_info: variantInfo,
@@ -524,25 +549,46 @@ async function resolveProductForItem(tx, item, vendorId, userId) {
   };
 }
 
+async function recordPurchaseInventoryTx(tx, {
+  productId,
+  variantSku,
+  direction,
+  signedQty,
+  balanceAfter,
+  billNumber,
+  deltaQty,
+  size = null,
+  color = null,
+  before = 0,
+  userId = null,
+  branchId = 1
+}) {
+  await tx.query(
+    `INSERT INTO inventory_transactions (
+      product_id, variant_sku, type, change_qty, balance_after, reference, notes,
+      size, color, quantity_before, source, user_id, branch_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'purchase', ?, ?)`,
+    [
+      productId,
+      variantSku,
+      direction > 0 ? 'Purchase Bill' : 'Purchase Bill Reversal',
+      signedQty,
+      balanceAfter,
+      billNumber,
+      `${direction > 0 ? 'Received' : 'Reversed'} ${deltaQty} units against purchase bill ${billNumber}`,
+      size,
+      color,
+      before,
+      userId || null,
+      branchId
+    ]
+  );
+}
+
 async function applyStockForBill(tx, bill, items, direction, userId) {
   const legacyFull = isLegacyFullyAppliedBill(bill, items);
-
-  // Branch stock is tracked per product (not per variant), so every stock
-  // movement for a regional-branch bill must also update branch_stocks.
-  const syncBranchStock = async (productId, signedQty) => {
-    const targetBranchId = bill && bill.branch_id ? parseInt(bill.branch_id, 10) : 1;
-    if (!(targetBranchId > 1)) return;
-    try {
-      await tx.query(
-        `INSERT INTO branch_stocks (branch_id, product_id, stock, is_active)
-         VALUES (?, ?, ?, 1)
-         ON DUPLICATE KEY UPDATE stock = GREATEST(0, stock + ?)`,
-        [targetBranchId, productId, Math.max(0, signedQty), signedQty]
-      );
-    } catch (bsErr) {
-      console.warn('[PurchaseBill] branch_stocks sync warning:', bsErr.message);
-    }
-  };
+  const targetBranchId = Math.max(1, parseInt(bill && bill.branch_id ? bill.branch_id : 1, 10) || 1);
+  const isRegionalBranch = targetBranchId > 1;
 
   for (const item of items) {
     if (!item.product_id) continue;
@@ -551,123 +597,130 @@ async function applyStockForBill(tx, bill, items, direction, userId) {
     if (deltaQty <= 0) continue;
     const signedQty = direction > 0 ? deltaQty : -deltaQty;
 
+    // Resolve target variant (explicit, primary variant, or lazy default variant creation)
+    let variant = null;
     if (item.variant_id) {
       const variants = await tx.query(
         'SELECT * FROM product_variants WHERE id = ? AND product_id = ? FOR UPDATE',
         [item.variant_id, item.product_id]
       );
-      if (variants.length > 0) {
-        const variant = variants[0];
-        const before = parseInt(variant.stock_quantity, 10) || 0;
-        const after = Math.max(0, before + signedQty);
-        await tx.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [after, variant.id]);
-        const sumRows = await tx.query(
-          'SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?',
-          [item.product_id]
-        );
-        await tx.query('UPDATE products SET stock = ? WHERE id = ?', [parseInt(sumRows[0]?.total || 0, 10), item.product_id]);
-        await tx.query(
-          `INSERT INTO inventory_transactions (
-            product_id, variant_sku, type, change_qty, balance_after, reference, notes,
-            size, color, quantity_before, source, user_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'purchase', ?)`,
-          [
-            item.product_id,
-            variant.sku || `${variant.size_name || 'Standard'}-${variant.color_name || 'Standard'}`,
-            direction > 0 ? 'Purchase Bill' : 'Purchase Bill Reversal',
-            signedQty,
-            after,
-            bill.bill_number,
-            `${direction > 0 ? 'Received' : 'Reversed'} ${deltaQty} units against purchase bill ${bill.bill_number}`,
-            variant.size_name || null,
-            variant.color_name || null,
-            before,
-            userId || null
-          ]
-        );
-        await syncBranchStock(item.product_id, signedQty);
-        continue;
+      if (variants.length > 0) variant = variants[0];
+    }
+    if (!variant) {
+      const existingVariants = await tx.query(
+        'SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC FOR UPDATE',
+        [item.product_id]
+      );
+      if (existingVariants.length > 0) {
+        variant = existingVariants[0];
       }
     }
 
-    // Fallback if variant_id was not explicitly passed:
-    // Check if the product has existing variants in product_variants
-    const existingVariants = await tx.query(
-      'SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC FOR UPDATE',
-      [item.product_id]
-    );
+    if (!variant) {
+      const products = await tx.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [item.product_id]);
+      if (products.length === 0) continue;
+      const product = products[0];
 
-    if (existingVariants.length > 0) {
-      // Apply stock to the first/primary variant when no specific variant was passed
-      const primaryVariant = existingVariants[0];
-      const beforeV = parseInt(primaryVariant.stock_quantity, 10) || 0;
-      const afterV = Math.max(0, beforeV + signedQty);
-      await tx.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [afterV, primaryVariant.id]);
-
-      // Keep products.stock synchronized to the sum of all variants
-      const sumRows = await tx.query(
-        'SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?',
-        [item.product_id]
-      );
-      const totalStock = parseInt(sumRows[0]?.total || 0, 10);
-      await tx.query('UPDATE products SET stock = ? WHERE id = ?', [totalStock, item.product_id]);
-
-      await tx.query(
-        `INSERT INTO inventory_transactions (
-          product_id, variant_sku, type, change_qty, balance_after, reference, notes,
-          size, color, quantity_before, source, user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'purchase', ?)`,
-        [
-          item.product_id,
-          primaryVariant.sku || `${primaryVariant.size_name || 'Standard'}-${primaryVariant.color_name || 'Standard'}`,
-          direction > 0 ? 'Purchase Bill' : 'Purchase Bill Reversal',
+      if (isRegionalBranch) {
+        // Ensure a default variant row with 0 Main stock so Main Branch stock is untouched
+        const insVar = await tx.query(
+          `INSERT INTO product_variants (product_id, color_name, color_hex, size_name, stock_quantity, sku)
+           VALUES (?, 'Standard', '#000000', 'Standard', 0, ?)`,
+          [product.id, `NP-${product.id}-STD`]
+        );
+        const branchUpdate = await adjustRegionalBranchStock(tx, {
+          targetBranchId,
+          productId: product.id,
+          variantId: insVar.insertId,
+          signedQty
+        });
+        await recordPurchaseInventoryTx(tx, {
+          productId: product.id,
+          variantSku: `NP-${product.id}-STD`,
+          direction,
           signedQty,
-          afterV,
-          bill.bill_number,
-          `${direction > 0 ? 'Received' : 'Reversed'} ${deltaQty} units against purchase bill ${bill.bill_number}`,
-          primaryVariant.size_name || null,
-          primaryVariant.color_name || null,
-          beforeV,
-          userId || null
-        ]
+          balanceAfter: branchUpdate?.after ?? 0,
+          billNumber: bill.bill_number,
+          deltaQty,
+          before: branchUpdate?.before ?? 0,
+          userId,
+          branchId: targetBranchId
+        });
+        continue;
+      }
+
+      const before = parseInt(product.stock, 10) || 0;
+      const after = direction > 0 ? before + deltaQty : Math.max(0, before - deltaQty);
+      await tx.query('UPDATE products SET stock = ? WHERE id = ?', [after, product.id]);
+      await tx.query(
+        `INSERT INTO product_variants (product_id, color_name, color_hex, size_name, stock_quantity, sku)
+         VALUES (?, 'Standard', '#000000', 'Standard', ?, ?)`,
+        [product.id, after, `NP-${product.id}-STD`]
       );
-      await syncBranchStock(item.product_id, signedQty);
+      await recordPurchaseInventoryTx(tx, {
+        productId: product.id,
+        variantSku: 'DEFAULT',
+        direction,
+        signedQty,
+        balanceAfter: after,
+        billNumber: bill.bill_number,
+        deltaQty,
+        before,
+        userId,
+        branchId: 1
+      });
       continue;
     }
 
-    const products = await tx.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [item.product_id]);
-    if (products.length === 0) continue;
-    const product = products[0];
-    const before = parseInt(product.stock, 10) || 0;
-    const after = direction > 0 ? before + deltaQty : Math.max(0, before - deltaQty);
-    await tx.query('UPDATE products SET stock = ? WHERE id = ?', [after, product.id]);
-
-    // Also ensure a default variant is recorded so catalog inventory functions see it
-    await tx.query(
-      `INSERT INTO product_variants (product_id, color_name, color_hex, size_name, stock_quantity, sku)
-       VALUES (?, 'Standard', '#000000', 'Standard', ?, ?)`,
-      [product.id, after, `NP-${product.id}-STD`]
-    );
-
-    await tx.query(
-      `INSERT INTO inventory_transactions (
-        product_id, variant_sku, type, change_qty, balance_after, reference, notes,
-        quantity_before, source, user_id
-      ) VALUES (?, 'DEFAULT', ?, ?, ?, ?, ?, ?, 'purchase', ?)`,
-      [
-        product.id,
-        direction > 0 ? 'Purchase Bill' : 'Purchase Bill Reversal',
+    const variantSku = variant.sku || `${variant.size_name || 'Standard'}-${variant.color_name || 'Standard'}`;
+    if (isRegionalBranch) {
+      // Regional branch: mutate ONLY branch_variant_stocks & branch_stocks, NEVER Main products.stock / product_variants.stock_quantity
+      const branchUpdate = await adjustRegionalBranchStock(tx, {
+        targetBranchId,
+        productId: item.product_id,
+        variantId: variant.id,
+        signedQty
+      });
+      await recordPurchaseInventoryTx(tx, {
+        productId: item.product_id,
+        variantSku,
+        direction,
         signedQty,
-        after,
-        bill.bill_number,
-        `${direction > 0 ? 'Received' : 'Reversed'} ${deltaQty} units against purchase bill ${bill.bill_number}`,
-        before,
-        userId || null
-      ]
-    );
+        balanceAfter: branchUpdate?.after ?? 0,
+        billNumber: bill.bill_number,
+        deltaQty,
+        size: variant.size_name || null,
+        color: variant.color_name || null,
+        before: branchUpdate?.before ?? 0,
+        userId,
+        branchId: targetBranchId
+      });
+      continue;
+    }
 
-    // If purchase bill belongs to a regional branch (e.g. Manali Branch), update branch_stocks
-    await syncBranchStock(item.product_id, signedQty);
+    // Main branch (branch_id === 1): mutate product_variants.stock_quantity & products.stock ONLY
+    const before = parseInt(variant.stock_quantity, 10) || 0;
+    const after = Math.max(0, before + signedQty);
+    await tx.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [after, variant.id]);
+    const sumRows = await tx.query(
+      'SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?',
+      [item.product_id]
+    );
+    await tx.query('UPDATE products SET stock = ? WHERE id = ?', [parseInt(sumRows[0]?.total || 0, 10), item.product_id]);
+    await recordPurchaseInventoryTx(tx, {
+      productId: item.product_id,
+      variantSku,
+      direction,
+      signedQty,
+      balanceAfter: after,
+      billNumber: bill.bill_number,
+      deltaQty,
+      size: variant.size_name || null,
+      color: variant.color_name || null,
+      before,
+      userId,
+      branchId: 1
+    });
   }
 }
 
@@ -1125,6 +1178,11 @@ async function getPurchaseBillById(req, res, next) {
     );
     if (rows.length === 0) return sendError(res, 'Purchase bill not found', 404);
 
+    const bill = rows[0];
+    assertBranchAccess(req, bill.branch_id);
+    const billBranchId = Math.max(1, parseInt(bill.branch_id || 1, 10) || 1);
+    const isRegionalBill = billBranchId > 1;
+
     const [items, payments] = await Promise.all([
       query(
         `SELECT pbi.*, p.slug AS product_slug,
@@ -1134,18 +1192,21 @@ async function getPurchaseBillById(req, res, next) {
                 COALESCE(pbi.price, pv.price, pv.sale_price, p.price) AS price,
                 COALESCE(pbi.sale_price, pv.sale_price, pv.price, p.sale_price) AS sale_price,
                 COALESCE(pbi.purchase_rate_alias, pv.purchase_rate_alias, p.purchase_rate_alias) AS purchase_rate_alias,
-                p.stock AS product_stock,
-                COALESCE(pv.stock_quantity, p.stock, 0) AS current_stock,
+                ${isRegionalBill ? 'COALESCE(bs.stock, 0)' : 'p.stock'} AS product_stock,
+                ${isRegionalBill ? 'COALESCE(bvs.stock, bs.stock, 0)' : 'COALESCE(pv.stock_quantity, p.stock, 0)'} AS current_stock,
                 COALESCE(pbi.model_name, pv.model_name) AS model_name,
                 pv.model_name AS variant_model_name,
                 pv.color_name, pv.size_name, pv.sku,
-                pv.stock_quantity AS variant_stock_quantity
+                ${isRegionalBill ? 'COALESCE(bvs.stock, 0)' : 'pv.stock_quantity'} AS variant_stock_quantity
          FROM purchase_bill_items pbi
          LEFT JOIN products p ON pbi.product_id = p.id
          LEFT JOIN product_variants pv ON pbi.variant_id = pv.id
+         ${isRegionalBill
+           ? 'LEFT JOIN branch_stocks bs ON bs.branch_id = ? AND bs.product_id = pbi.product_id LEFT JOIN branch_variant_stocks bvs ON bvs.branch_id = ? AND bvs.variant_id = pbi.variant_id'
+           : ''}
          WHERE pbi.purchase_bill_id = ?
          ORDER BY pbi.id ASC`,
-        [id]
+        isRegionalBill ? [billBranchId, billBranchId, id] : [id]
       ),
       query(
         `SELECT * FROM purchase_bill_payments WHERE purchase_bill_id = ? ORDER BY payment_date DESC, id DESC`,
@@ -1153,7 +1214,7 @@ async function getPurchaseBillById(req, res, next) {
       )
     ]);
 
-    return sendSuccess(res, { ...rows[0], items, payments });
+    return sendSuccess(res, { ...bill, items, payments });
   } catch (error) {
     next(error);
   }
@@ -1180,6 +1241,7 @@ async function createPurchaseBill(req, res, next) {
     }
 
     const userId = req.user ? req.user.id : null;
+    const assignedBranchId = resolveRequestBranchId(req, req.body.branch_id, 1);
 
     const result = await withTransaction(async (tx) => {
       const vendors = await tx.query('SELECT * FROM vendors WHERE id = ?', [vendor_id]);
@@ -1191,7 +1253,7 @@ async function createPurchaseBill(req, res, next) {
 
       const normalizedItems = [];
       for (const item of items) {
-        const resolved = await resolveProductForItem(tx, item, vendor_id, userId);
+        const resolved = await resolveProductForItem(tx, item, vendor_id, userId, assignedBranchId);
         const quantity = Math.max(1, parseInt(item.quantity, 10) || 1);
         const rateValue = parseRateValue(item.rate_value !== undefined ? item.rate_value : item.purchase_rate);
         const purchaseRate = item.purchase_rate !== undefined && item.purchase_rate !== null
@@ -1246,7 +1308,8 @@ async function createPurchaseBill(req, res, next) {
           ...lineCosting
         });
 
-        if (purchaseRate || rateValue) {
+        const canMutateProductRow = assignedBranchId === 1 || Number(resolved.product_branch_id || 1) === assignedBranchId;
+        if (canMutateProductRow && (purchaseRate || rateValue)) {
           const currentRateRows = await tx.query('SELECT purchased_rate FROM products WHERE id = ?', [resolved.product_id]);
           const oldRate = currentRateRows[0]?.purchased_rate ?? null;
           await tx.query(
@@ -1260,7 +1323,7 @@ async function createPurchaseBill(req, res, next) {
           await recordPurchaseRateHistory(tx, resolved.product_id, oldRate, purchaseRate || rateValue, userId);
         }
 
-        if (manufacturingDate || expiryDate) {
+        if (canMutateProductRow && (manufacturingDate || expiryDate)) {
           await tx.query(
             `UPDATE products
              SET manufacturing_date = COALESCE(?, manufacturing_date),
@@ -1279,10 +1342,6 @@ async function createPurchaseBill(req, res, next) {
       const paymentStatus = paymentStatusFor(grandTotal, paid);
       const outstanding = toMoney(grandTotal - paid);
       const status = confirm ? 'confirmed' : 'draft';
-
-      const assignedBranchId = (req.user && req.user.branch_id)
-        ? req.user.branch_id
-        : (req.body.branch_id ? parseInt(req.body.branch_id, 10) : 1);
 
       const insertResult = await tx.query(
         `INSERT INTO purchase_bills (
@@ -1418,7 +1477,9 @@ async function updatePurchaseBill(req, res, next) {
       const bills = await tx.query('SELECT * FROM purchase_bills WHERE id = ? FOR UPDATE', [id]);
       if (bills.length === 0) throw httpError('Purchase bill not found', 404);
       const existing = bills[0];
+      assertBranchAccess(req, existing.branch_id);
       if (existing.status === 'cancelled') throw httpError('Cancelled purchase bills cannot be edited.', 400);
+      const targetBranchId = resolveRequestBranchId(req, branch_id || existing.branch_id, existing.branch_id || 1);
 
       const billNo = (bill_number || existing.bill_number).trim();
       const duplicate = await tx.query('SELECT id FROM purchase_bills WHERE bill_number = ? AND id <> ? LIMIT 1', [billNo, id]);
@@ -1432,7 +1493,7 @@ async function updatePurchaseBill(req, res, next) {
 
       const normalizedItems = [];
       for (const item of items) {
-        const resolved = await resolveProductForItem(tx, item, existing.vendor_id, userId);
+        const resolved = await resolveProductForItem(tx, item, existing.vendor_id, userId, targetBranchId);
         const quantity = Math.max(1, parseInt(item.quantity, 10) || 1);
         const rateValue = parseRateValue(item.rate_value !== undefined ? item.rate_value : item.purchase_rate);
         const purchaseRate = item.purchase_rate !== undefined && item.purchase_rate !== null
@@ -1487,7 +1548,8 @@ async function updatePurchaseBill(req, res, next) {
           ...lineCosting
         });
 
-        if (purchaseRate || rateValue || item.purchase_rate_alias) {
+        const canMutateProductRow = targetBranchId === 1 || Number(resolved.product_branch_id || 1) === targetBranchId;
+        if (canMutateProductRow && (purchaseRate || rateValue || item.purchase_rate_alias)) {
           const currentRateRows = await tx.query('SELECT purchased_rate FROM products WHERE id = ?', [resolved.product_id]);
           const oldRate = currentRateRows[0]?.purchased_rate ?? null;
           await tx.query(
@@ -1503,7 +1565,7 @@ async function updatePurchaseBill(req, res, next) {
           }
         }
 
-        if (manufacturingDate || expiryDate) {
+        if (canMutateProductRow && (manufacturingDate || expiryDate)) {
           await tx.query(
             `UPDATE products
              SET manufacturing_date = COALESCE(?, manufacturing_date),
@@ -1525,7 +1587,6 @@ async function updatePurchaseBill(req, res, next) {
       const paymentStatus = paymentStatusFor(grandTotal, targetPaid);
       const outstanding = toMoney(grandTotal - targetPaid);
       const status = shouldConfirm ? 'confirmed' : 'draft';
-      const targetBranchId = branch_id ? (parseInt(branch_id, 10) || existing.branch_id) : existing.branch_id;
 
       await tx.query(
         `UPDATE purchase_bills SET
@@ -1644,6 +1705,7 @@ async function confirmPurchaseBill(req, res, next) {
       const bills = await tx.query('SELECT * FROM purchase_bills WHERE id = ? FOR UPDATE', [id]);
       if (bills.length === 0) throw httpError('Purchase bill not found', 404);
       const bill = bills[0];
+      assertBranchAccess(req, bill.branch_id);
       if (bill.status === 'cancelled') throw httpError('Cancelled purchase bills cannot be confirmed.', 400);
 
       const items = await loadItems(tx, id);
@@ -1690,6 +1752,7 @@ async function addPurchaseBillPayment(req, res, next) {
       const bills = await tx.query('SELECT * FROM purchase_bills WHERE id = ? FOR UPDATE', [id]);
       if (bills.length === 0) throw httpError('Purchase bill not found', 404);
       const bill = bills[0];
+      assertBranchAccess(req, bill.branch_id);
       if (bill.status === 'cancelled') throw httpError('Cannot record a payment against a cancelled bill.', 400);
 
       const outstanding = toMoney(bill.outstanding_amount);
@@ -1856,6 +1919,7 @@ async function updatePurchaseBillPayment(req, res, next) {
       const bills = await tx.query('SELECT * FROM purchase_bills WHERE id = ? FOR UPDATE', [payment.purchase_bill_id]);
       if (bills.length === 0) throw httpError('Linked purchase bill not found', 404);
       const bill = bills[0];
+      assertBranchAccess(req, bill.branch_id);
 
       const nextAmount = (amount === undefined || amount === null || amount === '')
         ? toMoney(payment.amount)
@@ -1932,6 +1996,7 @@ async function deletePurchaseBillPayment(req, res, next) {
 
       if (bills.length > 0) {
         bill = bills[0];
+        assertBranchAccess(req, bill.branch_id);
         newPaid = Math.max(0, toMoney(Number(bill.amount_paid || 0) - Number(payment.amount || 0)));
         newOutstanding = Math.max(0, toMoney(Number(bill.grand_total || 0) - newPaid));
         newStatus = paymentStatusFor(bill.grand_total, newPaid);
@@ -1971,6 +2036,7 @@ async function deletePurchaseBill(req, res, next) {
       const bills = await tx.query('SELECT * FROM purchase_bills WHERE id = ? FOR UPDATE', [id]);
       if (bills.length === 0) throw httpError('Purchase bill not found', 404);
       const bill = bills[0];
+      assertBranchAccess(req, bill.branch_id);
 
       if (Number(bill.stock_applied) === 1) {
         const items = await loadItems(tx, id);

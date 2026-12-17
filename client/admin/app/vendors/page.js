@@ -1,19 +1,33 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { Sidebar } from '../../components/Sidebar';
 import { Topbar } from '../../components/Topbar';
-import { Modal } from '../../components/Modal';
 import { Icon } from '../../components/Icons';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
 import { useAdminAuth } from '../../lib/auth';
 import useScannerInput from '../../hooks/useScannerInput';
-import { printBarcodeLabels } from '../../lib/barcodeLabel';
-import { JewelleryLabelControls } from '../../components/JewelleryLabelControls';
-import { JewelleryStickerPreview } from '../../components/JewelleryStickerPreview';
-import { NormalLabelControls } from '../../components/NormalLabelControls';
+import { lazyPrintBarcodeLabels } from '../../lib/lazyPrint';
 import { extractScanCode } from '../../lib/scanCodeUtils';
+
+const Modal = dynamic(
+  () => import('../../components/Modal').then((m) => m.Modal),
+  { ssr: false }
+);
+const JewelleryLabelControls = dynamic(
+  () => import('../../components/JewelleryLabelControls').then((m) => m.JewelleryLabelControls),
+  { ssr: false }
+);
+const JewelleryStickerPreview = dynamic(
+  () => import('../../components/JewelleryStickerPreview').then((m) => m.JewelleryStickerPreview),
+  { ssr: false }
+);
+const NormalLabelControls = dynamic(
+  () => import('../../components/NormalLabelControls').then((m) => m.NormalLabelControls),
+  { ssr: false }
+);
 import {
   getAdminVendors,
   createAdminVendor,
@@ -322,9 +336,14 @@ export default function AdminVendorsPage() {
     }
   };
 
-  const loadProducts = async () => {
+  const loadProducts = async (branchId = selectedBranchId) => {
     try {
-      const res = await getAdminProducts({ limit: 1000 });
+      const targetBranch = isSuperAdmin
+        ? (branchId && branchId !== 'all' ? branchId : null)
+        : (adminUser?.branch_id || null);
+      const params = { limit: 1000, view: 'summary' };
+      if (targetBranch) params.branch_id = targetBranch;
+      const res = await getAdminProducts(params);
       const list = res?.products || (Array.isArray(res) ? res : []);
       setProducts(Array.isArray(list) ? list : []);
     } catch (_) {
@@ -378,6 +397,7 @@ export default function AdminVendorsPage() {
     loadVendors(selectedBranchId);
     loadPurchaseBills(billFilters, selectedBranchId);
     loadOutstanding(selectedBranchId);
+    loadProducts(selectedBranchId);
   }, [selectedBranchId]);
 
   useEffect(() => {
@@ -931,7 +951,7 @@ export default function AdminVendorsPage() {
     }
     setDetectingItemIndex(index);
     try {
-      const res = await scanPurchaseBarcode(code, adminUser?.branch_id || null);
+      const res = await scanPurchaseBarcode(code, billBranchId() || null);
       if (res && res.found) {
         updateBillItem(index, {
           product_name: res.product_name,
@@ -1068,7 +1088,7 @@ export default function AdminVendorsPage() {
     }
     setDetectingNewVariantKey(key);
     try {
-      const res = await scanPurchaseBarcode(code, adminUser?.branch_id || null);
+      const res = await scanPurchaseBarcode(code, billBranchId() || null);
       if (res && res.found) {
         const v = res.variant || {};
         const fields = { barcode: code };
@@ -1121,7 +1141,7 @@ export default function AdminVendorsPage() {
     setScanLoading(true);
     setScanError('');
     try {
-      const res = await scanPurchaseBarcode(code, adminUser?.branch_id || null);
+      const res = await scanPurchaseBarcode(code, billBranchId() || null);
       if (res && res.found) {
         setScanResult(res);
         setPendingNewProduct(null);
@@ -1311,7 +1331,8 @@ export default function AdminVendorsPage() {
       setSavingScannedProduct(true);
       const res = await createProductFromScan({
         ...pendingNewProduct,
-        vendor_id: billForm.vendor_id || null
+        vendor_id: billForm.vendor_id || null,
+        branch_id: billBranchId() || 1
       });
       const product = res?.product || res;
       if (!product || !product.id) throw new Error('Product could not be created.');
@@ -1707,7 +1728,7 @@ export default function AdminVendorsPage() {
       return;
     }
 
-    printBarcodeLabels(items, 1, {
+    lazyPrintBarcodeLabels(items, 1, {
       title: `Purchase Bill ${barcodePrintBill?.bill_number || ''} Barcodes`,
       stickerType: barcodeStickerFormat
     });
