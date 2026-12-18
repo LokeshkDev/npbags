@@ -545,7 +545,9 @@ export default function AdminVendorsPage() {
   const openAddModal = () => {
     setEditingVendor(null);
     setErrorMsg('');
-    const defaultBranch = isSuperAdmin ? (selectedBranchId !== 'all' ? Number(selectedBranchId) : 1) : (Number(userBranchId) || 1);
+    const defaultBranch = isSuperAdmin
+      ? (selectedBranchId === 'all' ? 'all' : Number(selectedBranchId))
+      : (Number(userBranchId) || 1);
     setFormData({ ...emptyVendorForm, branch_id: defaultBranch });
     setIsModalOpen(true);
   };
@@ -567,7 +569,7 @@ export default function AdminVendorsPage() {
       payment_terms: vendor.payment_terms || 'Net 30',
       notes: vendor.notes || '',
       is_active: vendor.is_active !== undefined ? Boolean(vendor.is_active) : true,
-      branch_id: vendor.branch_id || 1
+      branch_id: vendor.branch_id ? Number(vendor.branch_id) : 'all'
     });
     setIsModalOpen(true);
   };
@@ -581,9 +583,12 @@ export default function AdminVendorsPage() {
     try {
       setSaving(true);
       setErrorMsg('');
+      const isAllBranches = isSuperAdmin && (formData.branch_id === 'all' || formData.branch_id === '' || formData.branch_id === null);
       const submitData = {
         ...formData,
-        branch_id: Number(formData.branch_id || (isSuperAdmin ? (selectedBranchId !== 'all' ? selectedBranchId : 1) : userBranchId) || 1)
+        branch_id: isAllBranches
+          ? null
+          : Number(formData.branch_id || (isSuperAdmin ? (selectedBranchId !== 'all' ? selectedBranchId : 1) : userBranchId) || 1)
       };
       if (editingVendor) {
         await updateAdminVendor(editingVendor.id, submitData);
@@ -2129,11 +2134,13 @@ export default function AdminVendorsPage() {
                     fontWeight: 800,
                     padding: '2px 6px',
                     borderRadius: '4px',
-                    background: vendor.branch_id > 1 ? '#eff6ff' : '#f8fafc',
-                    color: vendor.branch_id > 1 ? '#1d4ed8' : '#475569',
-                    border: `1px solid ${vendor.branch_id > 1 ? '#bfdbfe' : '#e2e8f0'}`
+                    background: !vendor.branch_id ? '#f3e8ff' : (vendor.branch_id > 1 ? '#eff6ff' : '#f8fafc'),
+                    color: !vendor.branch_id ? '#6b21a8' : (vendor.branch_id > 1 ? '#1d4ed8' : '#475569'),
+                    border: `1px solid ${!vendor.branch_id ? '#d8b4fe' : (vendor.branch_id > 1 ? '#bfdbfe' : '#e2e8f0')}`
                   }}>
-                    🏢 {vendor.branch_name || (vendor.branch_id === 3 ? 'Manali Branch' : 'Main Store')}
+                    {!vendor.branch_id
+                      ? '🌐 All Branches'
+                      : `🏢 ${vendor.branch_name || branches.find(b => Number(b.id) === Number(vendor.branch_id))?.name || 'Main Store'}`}
                   </span>
                 </div>
                 {vendor.company_name && <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>{vendor.company_name}</div>}
@@ -2755,13 +2762,17 @@ export default function AdminVendorsPage() {
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>Assigned Branch *</label>
                 {isSuperAdmin ? (
                   <select
-                    value={formData.branch_id || 1}
-                    onChange={(e) => setFormData({ ...formData, branch_id: Number(e.target.value) })}
+                    value={formData.branch_id === null || formData.branch_id === '' ? 'all' : formData.branch_id}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFormData({ ...formData, branch_id: val === 'all' ? 'all' : Number(val) });
+                    }}
                     style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1.5px solid #0ea5e9', fontSize: '13px', background: '#fff', fontWeight: 700 }}
                   >
+                    <option value="all">🌐 All Branches (Shared Across Main &amp; All Branches)</option>
                     {branches.map(b => (
                       <option key={b.id} value={b.id}>
-                        {b.name} ({b.code})
+                        🏢 {b.name} ({b.code})
                       </option>
                     ))}
                   </select>

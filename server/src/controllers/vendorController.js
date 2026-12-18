@@ -30,8 +30,8 @@ async function getAllVendors(req, res) {
     let whereClause = '';
     const params = [];
     if (effectiveBranchId) {
-      whereClause = 'WHERE (v.branch_id = ? OR (v.branch_id IS NULL AND ? = 1))';
-      params.push(effectiveBranchId, effectiveBranchId);
+      whereClause = 'WHERE (v.branch_id = ? OR v.branch_id IS NULL)';
+      params.push(effectiveBranchId);
     }
 
     const rows = await query(`
@@ -123,9 +123,16 @@ async function createVendor(req, res) {
       return res.status(400).json({ error: 'Vendor name is required' });
     }
 
-    const assignedBranchId = (req.user && req.user.branch_id)
-      ? req.user.branch_id
-      : (branch_id ? parseInt(branch_id, 10) : 1);
+    let assignedBranchId;
+    if (req.user && req.user.role !== 'admin' && req.user.branch_id) {
+      assignedBranchId = parseInt(req.user.branch_id, 10);
+    } else if (branch_id === null || branch_id === '' || String(branch_id).toLowerCase() === 'all') {
+      assignedBranchId = null;
+    } else if (branch_id !== undefined) {
+      assignedBranchId = parseInt(branch_id, 10) || 1;
+    } else {
+      assignedBranchId = req.user?.branch_id ? parseInt(req.user.branch_id, 10) : 1;
+    }
 
     const result = await query(`
       INSERT INTO vendors (
@@ -189,6 +196,18 @@ async function updateVendor(req, res) {
       branch_id
     } = req.body;
 
+    let nextBranchId = existing[0].branch_id;
+    if (req.user && req.user.role !== 'admin' && req.user.branch_id) {
+      nextBranchId = parseInt(req.user.branch_id, 10);
+    } else if (branch_id !== undefined) {
+      if (branch_id === null || branch_id === '' || String(branch_id).toLowerCase() === 'all') {
+        nextBranchId = null;
+      } else {
+        const parsedBranch = parseInt(branch_id, 10);
+        if (Number.isFinite(parsedBranch) && parsedBranch > 0) nextBranchId = parsedBranch;
+      }
+    }
+
     await query(`
       UPDATE vendors SET
         name = COALESCE(?, name),
@@ -204,7 +223,7 @@ async function updateVendor(req, res) {
         bank_details = COALESCE(?, bank_details),
         notes = COALESCE(?, notes),
         is_active = COALESCE(?, is_active),
-        branch_id = COALESCE(?, branch_id)
+        branch_id = ?
       WHERE id = ?
     `, [
       name !== undefined ? name.trim() : null,
@@ -220,7 +239,7 @@ async function updateVendor(req, res) {
       bank_details !== undefined ? bank_details : null,
       notes !== undefined ? notes : null,
       is_active !== undefined ? is_active : null,
-      branch_id !== undefined ? (parseInt(branch_id, 10) || null) : null,
+      nextBranchId,
       id
     ]);
 
