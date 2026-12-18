@@ -5,6 +5,7 @@ const env = require('../config/env');
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { deductInventoryForOrder, restoreInventoryForOrder } = require('../utils/inventory');
+const { getMainBranchId, resolveRequestBranchId, assertBranchAccess } = require('../utils/branchStock');
 const { calculateOrderTax } = require('../utils/gst');
 const { findOrCreateCustomer, cleanCustomerEmail } = require('../utils/customerHelper');
 const { DEFAULT_PRODUCT_IMAGE } = require('../utils/productDefaults');
@@ -976,8 +977,9 @@ async function getAllOrdersAdmin(req, res, next) {
       filterSql += ` AND COALESCE(o.is_accountable, 1) = 1`;
     }
     if (effectiveBranchId) {
-      filterSql += ` AND (o.branch_id = ? OR (o.branch_id IS NULL AND ? = 1))`;
-      filterParams.push(effectiveBranchId, effectiveBranchId);
+      const mainBranchId = await getMainBranchId({ query });
+      filterSql += ` AND (o.branch_id = ? OR (o.branch_id IS NULL AND ? = ?))`;
+      filterParams.push(effectiveBranchId, effectiveBranchId, mainBranchId);
     }
     if (status && status !== 'all') {
       filterSql += ` AND o.order_status = ?`;
@@ -1031,11 +1033,14 @@ async function updateOrderStatus(req, res, next) {
       return sendError(res, 'Order not found', 404);
     }
     const existing = existingOrders[0];
+    assertBranchAccess(req, existing.branch_id);
 
-    // If changing to cancelled and was not already cancelled, restock items
+    // If changing to cancelled and was not already cancelled, restock items to that order's branch
     if (order_status === 'cancelled' && existing.order_status !== 'cancelled') {
       const items = await query(`SELECT * FROM order_items WHERE order_id = ?`, [id]);
-      await restoreInventoryForOrder(items, `CANCEL-${existing.order_number}`, { query });
+      const mainBranchId = await getMainBranchId({ query });
+      const orderBranchId = existing.branch_id ? parseInt(existing.branch_id, 10) : mainBranchId;
+      await restoreInventoryForOrder(items, `CANCEL-${existing.order_number}`, { query, branchId: orderBranchId });
     }
 
     await query(
@@ -1084,12 +1089,11 @@ async function createPOSOrder(req, res, next) {
       shippingState: 'Tamil Nadu'
     });
 
-    const branch_id = (req.user && req.user.branch_id)
-      ? req.user.branch_id
-      : (req.body.branch_id ? parseInt(req.body.branch_id, 10) : null);
+    const mainBranchId = await getMainBranchId({ query });
+    const branch_id = resolveRequestBranchId(req, req.body.branch_id, mainBranchId);
 
     // Only auto-save custom items as permanent products in catalog for Main Store (not for regional branches)
-    const isMainStore = !branch_id || parseInt(branch_id, 10) === 1;
+    const isMainStore = branch_id === mainBranchId;
     if (isMainStore) {
       await ensureCustomItemsAsProducts(taxSummary.items);
     }
@@ -1204,7 +1208,7 @@ async function createPOSOrder(req, res, next) {
           orderId,
           item.product_id || item.id,
           item.product_name || item.name,
-          item.variant_info || (item.size ? `${item.color || ''} · ${item.size}` : item.color || null),
+          item.variant_info || item.model_name || (item.size ? `${item.color || ''} · ${item.size}` : item.color || null),
           item.sku || null,
           item.hsn_code || '4202',
           item.price,
@@ -1223,36 +1227,8 @@ async function createPOSOrder(req, res, next) {
       );
     }
 
-    // 3. Deduct stock from product_variants and products tables
-    await deductInventoryForOrder(taxSummary.items, order_number, { query });
-
-    // Deduct stock from branch_stocks if order is tied to a specific branch
-    if (branch_id) {
-      for (const item of taxSummary.items) {
-        const pId = item.product_id || item.id;
-        const vId = item.variant_id || null;
-        if (pId) {
-          try {
-            await query(
-              `UPDATE branch_stocks
-               SET stock = GREATEST(0, stock - ?)
-               WHERE branch_id = ? AND product_id = ?`,
-              [Number(item.quantity) || 1, branch_id, String(pId)]
-            );
-            if (vId) {
-              await query(
-                `UPDATE branch_variant_stocks
-                 SET stock = GREATEST(0, stock - ?)
-                 WHERE branch_id = ? AND variant_id = ?`,
-                [Number(item.quantity) || 1, branch_id, vId]
-              );
-            }
-          } catch (e) {
-            console.warn('[POS] Branch stock deduction warning:', e.message);
-          }
-        }
-      }
-    }
+    // 3. Deduct stock strictly within the order's target branch (Main vs Regional)
+    await deductInventoryForOrder(taxSummary.items, order_number, { query, branchId: branch_id });
 
     // 4. Log POS sale in audit logs
     try {
@@ -1316,6 +1292,9 @@ async function processOrderReturn(req, res, next) {
       return sendError(res, 'Order not found', 404);
     }
     const order = orders[0];
+    assertBranchAccess(req, order.branch_id);
+    const mainBranchId = await getMainBranchId({ query });
+    const orderBranchId = order.branch_id ? parseInt(order.branch_id, 10) : mainBranchId;
 
     // 1. Record return in order_returns table
     await query(
@@ -1335,9 +1314,9 @@ async function processOrderReturn(req, res, next) {
       ]
     );
 
-    // 2. Restore stock for returned items
+    // 2. Restore stock for returned items within the order's branch
     if (returned_items.length > 0) {
-      await restoreInventoryForOrder(returned_items, `RETURN-${order.order_number}`, { query });
+      await restoreInventoryForOrder(returned_items, `RETURN-${order.order_number}`, { query, branchId: orderBranchId });
 
       // Update returned_quantity on order_items
       for (const ret of returned_items) {
@@ -1350,9 +1329,9 @@ async function processOrderReturn(req, res, next) {
       }
     }
 
-    // 3. If replacements, deduct inventory for replacement items
+    // 3. If replacements, deduct inventory for replacement items within the order's branch
     if (replacement_items.length > 0) {
-      await deductInventoryForOrder(replacement_items, `EXCHANGE-${order.order_number}`, { query });
+      await deductInventoryForOrder(replacement_items, `EXCHANGE-${order.order_number}`, { query, branchId: orderBranchId });
     }
 
     return sendSuccess(res, { order_id: orderId, return_type }, 'Return processed successfully');
@@ -1372,12 +1351,15 @@ async function deleteOrderAdmin(req, res, next) {
       return sendError(res, 'Order not found', 404);
     }
     const order = orders[0];
+    assertBranchAccess(req, order.branch_id);
 
-    // If restock is enabled and order was not already cancelled, restore inventory
+    // If restock is enabled and order was not already cancelled, restore inventory to the order's branch
     if (restock !== 'false' && order.order_status !== 'cancelled') {
       const items = await query(`SELECT * FROM order_items WHERE order_id = ?`, [id]);
       if (items.length > 0) {
-        await restoreInventoryForOrder(items, `DELETE-${order.order_number}`, { query });
+        const mainBranchId = await getMainBranchId({ query });
+        const orderBranchId = order.branch_id ? parseInt(order.branch_id, 10) : mainBranchId;
+        await restoreInventoryForOrder(items, `DELETE-${order.order_number}`, { query, branchId: orderBranchId });
       }
     }
 
@@ -1401,6 +1383,7 @@ async function updatePOSOrderItems(req, res, next) {
       return sendError(res, 'Order not found', 404);
     }
     const order = orders[0];
+    assertBranchAccess(req, order.branch_id);
 
     if ((order.order_type || '').toLowerCase() !== 'pos') {
       return sendError(res, 'Only POS billing orders can have line items edited directly', 400);
@@ -1410,10 +1393,15 @@ async function updatePOSOrderItems(req, res, next) {
       return sendError(res, 'Order must contain at least one item', 400);
     }
 
-    // 1. Restore previous inventory for this order
+    const mainBranchId = await getMainBranchId({ query });
+    const orderBranchId = order.branch_id
+      ? parseInt(order.branch_id, 10)
+      : resolveRequestBranchId(req, req.body.branch_id, mainBranchId);
+
+    // 1. Restore previous inventory for this order inside its branch
     const oldItems = await query(`SELECT * FROM order_items WHERE order_id = ?`, [id]);
     if (oldItems.length > 0 && order.order_status !== 'cancelled') {
-      await restoreInventoryForOrder(oldItems, `POS-EDIT-RESTORE-${order.order_number}`, { query });
+      await restoreInventoryForOrder(oldItems, `POS-EDIT-RESTORE-${order.order_number}`, { query, branchId: orderBranchId });
     }
 
     // 2. Calculate updated taxes
@@ -1425,10 +1413,7 @@ async function updatePOSOrderItems(req, res, next) {
       shippingState: 'Tamil Nadu'
     });
 
-    const editBranchId = (req.user && req.user.branch_id)
-      ? req.user.branch_id
-      : (req.body.branch_id || order.branch_id);
-    const isMainStore = !editBranchId || parseInt(editBranchId, 10) === 1;
+    const isMainStore = orderBranchId === mainBranchId;
     if (isMainStore) {
       await ensureCustomItemsAsProducts(taxSummary.items);
     }
@@ -1449,7 +1434,7 @@ async function updatePOSOrderItems(req, res, next) {
           id,
           item.product_id || item.id,
           item.product_name || item.name,
-          item.variant_info || (item.size ? `${item.color || ''} · ${item.size}` : item.color || null),
+          item.variant_info || item.model_name || (item.size ? `${item.color || ''} · ${item.size}` : item.color || null),
           item.sku || null,
           item.hsn_code || '4202',
           item.price,
@@ -1491,9 +1476,9 @@ async function updatePOSOrderItems(req, res, next) {
       ]
     );
 
-    // 5. Deduct new inventory for updated items
+    // 5. Deduct new inventory for updated items inside the order's branch
     if (order.order_status !== 'cancelled') {
-      await deductInventoryForOrder(taxSummary.items, `POS-EDIT-DEDUCT-${order.order_number}`, { query });
+      await deductInventoryForOrder(taxSummary.items, `POS-EDIT-DEDUCT-${order.order_number}`, { query, branchId: orderBranchId });
     }
 
     // Fetch updated order and items

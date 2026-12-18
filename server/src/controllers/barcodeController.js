@@ -12,7 +12,7 @@ const {
 } = require('../utils/barcode');
 const { DEFAULT_PRODUCT_IMAGE } = require('../utils/productDefaults');
 const { extractScanCode, buildScanCandidates } = require('../utils/purchaseScan');
-const { resolveRequestBranchId } = require('../utils/branchStock');
+const { getMainBranchId, isProductVisibleInBranch, resolveRequestBranchId } = require('../utils/branchStock');
 
 function buildVariantPayload(variantRow, stockOverride = null) {
   if (!variantRow) return null;
@@ -123,25 +123,40 @@ async function lookupBarcode(req, res, next) {
     if (!code) {
       return sendError(res, 'Valid barcode / QR code is required', 400);
     }
+    const mainBranchId = await getMainBranchId({ query });
     const branch_id = req.query.branch_id || (req.user && req.user.role !== 'admin' ? req.user.branch_id : null);
-    const isRegionalBranch = Boolean(branch_id && Number(branch_id) > 1);
+    const parsedBranchId = branch_id && branch_id !== 'all' ? parseInt(branch_id, 10) : null;
+    const isRegionalBranch = Boolean(parsedBranchId && parsedBranchId !== mainBranchId);
 
     const getBranchStock = async (productId, variantId = null) => {
       if (!isRegionalBranch || !productId) return null;
       try {
+        const bsRows = await query(
+          'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
+          [parsedBranchId, productId]
+        );
+        if (bsRows.length === 0 || Number(bsRows[0].is_active) !== 1) return null;
+        const bsStock = parseInt(bsRows[0].stock, 10) || 0;
+
         if (variantId) {
-          const bvsRows = await query(
-            'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? LIMIT 1',
-            [branch_id, productId, variantId]
+          const allBvsRows = await query(
+            'SELECT variant_id, stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ?',
+            [parsedBranchId, productId]
           );
-          if (bvsRows.length > 0 && bvsRows[0].stock !== null && bvsRows[0].stock !== undefined) {
-            return bvsRows[0].stock;
+          const matchedBvs = allBvsRows.find(r => String(r.variant_id) === String(variantId));
+          const bvsTotal = allBvsRows.reduce((s, r) => s + (parseInt(r.stock, 10) || 0), 0);
+          if (matchedBvs && Number(matchedBvs.stock) > 0) {
+            return parseInt(matchedBvs.stock, 10) || 0;
+          }
+          // Fall back to branch_stocks.stock when variant rows have not been seeded yet
+          if (bvsTotal === 0 && bsStock > 0) {
+            return bsStock;
+          }
+          if (matchedBvs) {
+            return parseInt(matchedBvs.stock, 10) || 0;
           }
         }
-        const rows = await query('SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1', [branch_id, productId]);
-        if (rows.length === 0) return null;
-        if (Number(rows[0].is_active) !== 1) return null;
-        return rows[0].stock;
+        return bsStock;
       } catch (err) {
         return null;
       }
@@ -150,9 +165,9 @@ async function lookupBarcode(req, res, next) {
     const candidates = buildScanCandidates(code);
     const inPlaceholders = candidates.map(() => '?').join(', ');
 
-    // 1. Direct barcode match in product_barcodes
+    // 1. Direct barcode match in product_barcodes (scoped by branch visibility)
     const barcodeRows = await query(
-      `SELECT pb.*, p.name AS product_name, p.slug,
+      `SELECT pb.*, p.name AS product_name, p.slug, p.branch_id AS product_branch_id,
               COALESCE(pv.price, p.price) AS price,
               COALESCE(pv.sale_price, p.sale_price) AS sale_price,
               p.hsn_code, p.barcode_short_name,
@@ -167,20 +182,32 @@ async function lookupBarcode(req, res, next) {
        JOIN products p ON pb.product_id = p.id
        LEFT JOIN product_variants pv ON pb.variant_id = pv.id
        WHERE pb.barcode IN (${inPlaceholders}) AND pb.status = 'active'
-       LIMIT 1`,
+       ORDER BY pb.is_primary DESC, pb.id ASC
+       LIMIT 10`,
       candidates
     );
 
     if (barcodeRows.length > 0) {
-      const row = barcodeRows[0];
+      const effectiveLookupBranch = parsedBranchId || mainBranchId;
+      let visibleBarcodeRow = null;
+      for (const cand of barcodeRows) {
+        if (await isProductVisibleInBranch({ query }, cand, effectiveLookupBranch)) {
+          visibleBarcodeRow = cand;
+          break;
+        }
+      }
+      if (!visibleBarcodeRow) {
+        return sendError(res, 'This product belongs to another branch and is not active for this branch.', 404);
+      }
+      const row = visibleBarcodeRow;
 
       // Regional branch check: verify product stock in this branch
       let isBranchActive = true;
       let branchStockQuantity = null;
-      if (branch_id && Number(branch_id) > 1) {
+      if (isRegionalBranch) {
         const branchCheck = await query(
           'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
-          [branch_id, row.product_id]
+          [parsedBranchId, row.product_id]
         );
         if (branchCheck.length === 0 || Number(branchCheck[0].is_active) !== 1) {
           isBranchActive = false;
@@ -210,7 +237,9 @@ async function lookupBarcode(req, res, next) {
             row,
             (branchStockVal !== null)
               ? branchStockVal
-              : ((row.stock_quantity !== null && row.stock_quantity !== undefined) ? row.stock_quantity : baseStock)
+              : ((row.stock_quantity !== null && row.stock_quantity !== undefined && (Number(row.stock_quantity) > 0 || Number(baseStock) <= 0))
+                  ? row.stock_quantity
+                  : baseStock)
           )
         : null;
 
@@ -240,7 +269,9 @@ async function lookupBarcode(req, res, next) {
               const vBranchStock = isRegionalBranch ? await getBranchStock(row.product_id, matchedRow.id) : null;
               const vStock = vBranchStock !== null
                 ? vBranchStock
-                : ((matchedRow.stock_quantity !== null && matchedRow.stock_quantity !== undefined) ? matchedRow.stock_quantity : baseStock);
+                : ((matchedRow.stock_quantity !== null && matchedRow.stock_quantity !== undefined && (Number(matchedRow.stock_quantity) > 0 || Number(baseStock) <= 0))
+                    ? matchedRow.stock_quantity
+                    : baseStock);
               resolvedVariant = buildVariantPayload(matchedRow, vStock);
               if (matchedRow.image_url) displayImage = matchedRow.image_url;
             }
@@ -280,10 +311,10 @@ async function lookupBarcode(req, res, next) {
       });
     }
 
-    // 2. Fallback: Lookup by variant SKU or unique variant model_name
+    // 2. Fallback: Lookup by variant SKU or unique variant model_name (branch-scoped)
     const skuRows = await query(
       `SELECT pv.id, pv.product_id, pv.sku, pv.model_name, pv.color_name, pv.color_hex, pv.size_name,
-              pv.stock_quantity, pv.image_url AS variant_image,
+              pv.stock_quantity, pv.image_url AS variant_image, p.branch_id AS product_branch_id,
               COALESCE(pv.price, p.price) AS price,
               COALESCE(pv.sale_price, p.sale_price) AS sale_price,
               COALESCE(pv.mrp, p.mrp, p.price) AS mrp,
@@ -300,20 +331,30 @@ async function lookupBarcode(req, res, next) {
     );
 
     if (skuRows.length > 0) {
-      const row = skuRows[0];
+      const effectiveLookupBranch = parsedBranchId || mainBranchId;
+      const visibleSkuRows = [];
+      for (const cand of skuRows) {
+        if (await isProductVisibleInBranch({ query }, cand, effectiveLookupBranch)) {
+          visibleSkuRows.push(cand);
+        }
+      }
+      if (visibleSkuRows.length === 0) {
+        return sendError(res, 'This product belongs to another branch and is not active for this branch.', 404);
+      }
+      const row = visibleSkuRows[0];
       const matchedBySku = row.sku && candidates.some(c => c.toLowerCase() === normalizeBarcodeText(row.sku).toLowerCase());
       const sameProdModelRows = !matchedBySku
-        ? skuRows.filter(r => String(r.product_id) === String(row.product_id))
+        ? visibleSkuRows.filter(r => String(r.product_id) === String(row.product_id))
         : [row];
       const singleOrExactVariant = (matchedBySku || sameProdModelRows.length === 1) ? row : null;
 
       // Regional branch check: verify product stock in this branch
       let isBranchActive = true;
       let branchStockQuantity = null;
-      if (branch_id && Number(branch_id) > 1) {
+      if (isRegionalBranch) {
         const branchCheck = await query(
           'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
-          [branch_id, row.product_id]
+          [parsedBranchId, row.product_id]
         );
         if (branchCheck.length === 0 || Number(branchCheck[0].is_active) !== 1) {
           isBranchActive = false;
@@ -379,19 +420,19 @@ async function lookupBarcode(req, res, next) {
     if (prodRows.length > 0) {
       const p = prodRows[0];
 
-      // Branch visibility check: Main Branch hides Manali-only products; regional branches check branch_stocks
-      if (branch_id && Number(branch_id) > 1) {
+      // Branch visibility check: Main Branch hides regional-only products; regional branches check branch_stocks
+      if (isRegionalBranch) {
         const branchCheck = await query(
           'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
-          [branch_id, p.id]
+          [parsedBranchId, p.id]
         );
         if (branchCheck.length === 0 || Number(branchCheck[0].is_active) !== 1) {
           return sendError(res, 'This product is not active or available for this branch.', 404);
         }
-      } else if (Number(p.branch_id || 1) > 1) {
+      } else if (Number(p.branch_id || mainBranchId) !== mainBranchId) {
         const mainCheck = await query(
-          'SELECT is_active FROM branch_stocks WHERE branch_id = 1 AND product_id = ? AND is_active = 1 LIMIT 1',
-          [p.id]
+          'SELECT is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? AND is_active = 1 LIMIT 1',
+          [mainBranchId, p.id]
         );
         if (mainCheck.length === 0) {
           return sendError(res, 'This product belongs to another branch.', 404);
@@ -445,7 +486,7 @@ async function lookupBarcode(req, res, next) {
       });
     }
 
-    // 4. Fallback: Fuzzy match by product name if length >= 2
+    // 4. Fallback: Fuzzy match by product name if length >= 2 (branch-scoped)
     if (code.length >= 2) {
       const nameRows = await query(
         `SELECT p.*,
@@ -453,23 +494,23 @@ async function lookupBarcode(req, res, next) {
          FROM products p
          WHERE p.name LIKE ? AND p.is_active = TRUE
          ORDER BY p.is_featured DESC, p.created_at DESC
-         LIMIT 1`,
+         LIMIT 10`,
         [`%${code}%`]
       );
 
       if (nameRows.length > 0) {
-        const p = nameRows[0];
-
-        // Regional branch check: verify product is active in this branch
-        if (branch_id && Number(branch_id) > 1) {
-          const branchCheck = await query(
-            'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
-            [branch_id, p.id]
-          );
-          if (branchCheck.length === 0 || Number(branchCheck[0].is_active) !== 1) {
-            return sendError(res, 'This product is not active or available for this branch.', 404);
+        const effectiveLookupBranch = parsedBranchId || mainBranchId;
+        let visibleNameProd = null;
+        for (const cand of nameRows) {
+          if (await isProductVisibleInBranch({ query }, cand, effectiveLookupBranch)) {
+            visibleNameProd = cand;
+            break;
           }
         }
+        if (!visibleNameProd) {
+          return sendError(res, 'This product is not active or available for this branch.', 404);
+        }
+        const p = visibleNameProd;
 
         const imgs = await query(
           `SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, display_order ASC LIMIT 1`,
@@ -489,7 +530,11 @@ async function lookupBarcode(req, res, next) {
               baseStock = vTotal;
             }
             if (vRows.length === 1) {
-              const vStock = branchStockVal !== null ? branchStockVal : (vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined ? vRows[0].stock_quantity : baseStock);
+              const vStock = branchStockVal !== null
+                ? branchStockVal
+                : ((vRows[0].stock_quantity !== null && vRows[0].stock_quantity !== undefined && (Number(vRows[0].stock_quantity) > 0 || Number(baseStock) <= 0))
+                    ? vRows[0].stock_quantity
+                    : baseStock);
               singleVariant = buildVariantPayload(vRows[0], vStock);
             }
           }
@@ -570,10 +615,11 @@ async function getAllBarcodesAdmin(req, res, next) {
   try {
     const { search, limit = 200, page = 1, include_svg } = req.query;
     const includeSvg = include_svg !== '0' && include_svg !== 'false';
+    const mainBranchId = await getMainBranchId({ query });
     const hasBranchParam = (req.user && req.user.role !== 'admin' && req.user.branch_id) ||
       (req.query.branch_id && req.query.branch_id !== 'all');
-    const branchId = hasBranchParam ? resolveRequestBranchId(req, req.query.branch_id, 1) : null;
-    const isRegional = Boolean(branchId && branchId > 1);
+    const branchId = hasBranchParam ? resolveRequestBranchId(req, req.query.branch_id, mainBranchId) : null;
+    const isRegional = Boolean(branchId && branchId !== mainBranchId);
 
     let sql = `
       SELECT pb.*, p.name AS product_name, p.price, p.sale_price, p.hsn_code,
@@ -581,7 +627,13 @@ async function getAllBarcodesAdmin(req, res, next) {
              COALESCE(NULLIF(pv.purchase_rate_alias, ''), p.purchase_rate_alias) AS purchase_rate_alias,
              c.name AS category_name, c.slug AS category_slug,
              pv.sku, pv.model_name, pv.color_name, pv.size_name,
-             ${isRegional ? 'COALESCE(bvs.stock, bs.stock, 0)' : 'pv.stock_quantity'} AS stock_quantity
+             ${isRegional
+               ? `CASE
+                    WHEN COALESCE(bvs.stock, 0) > 0 THEN bvs.stock
+                    WHEN COALESCE(bs.stock, 0) > 0 AND (SELECT COUNT(*) FROM product_variants pv_c WHERE pv_c.product_id = p.id) <= 1 THEN bs.stock
+                    ELSE COALESCE(bvs.stock, 0)
+                  END`
+               : 'pv.stock_quantity'} AS stock_quantity
       FROM product_barcodes pb
       JOIN products p ON pb.product_id = p.id
       LEFT JOIN categories c ON p.category_id = c.id
@@ -594,8 +646,9 @@ async function getAllBarcodesAdmin(req, res, next) {
     const params = [];
     if (isRegional) {
       params.push(branchId, branchId);
-    } else if (branchId === 1) {
-      sql += ` AND (p.branch_id IS NULL OR p.branch_id = 1 OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = 1 AND bsm.is_active = 1))`;
+    } else if (branchId === mainBranchId) {
+      sql += ` AND (p.branch_id IS NULL OR p.branch_id = ? OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = ? AND bsm.is_active = 1))`;
+      params.push(mainBranchId, mainBranchId);
     }
     if (search && search.trim()) {
       const normalizedSearch = normalizeBarcodeText(search);

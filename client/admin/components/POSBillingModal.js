@@ -59,21 +59,40 @@ function looksLikeBarcode(value) {
   return looksLikeBarcodeOrQR(value);
 }
 
-// Module-level cache so reopening the POS register does not block on a full
-// catalog refetch before variants/stock can be resolved instantly.
-let posCatalogCache = { list: [], fetchedAt: 0 };
-const POS_CATALOG_CACHE_TTL_MS = 30 * 1000;
+// Module-level branch-keyed cache so reopening the POS register stays fast
+// while automatically invalidating whenever inventory or orders change anywhere in Admin.
+let posCatalogCache = { branchKey: '', list: [], fetchedAt: 0 };
+const POS_CATALOG_CACHE_TTL_MS = 15 * 1000;
 
-function getCachedPosCatalogProducts() {
+function invalidatePosCatalogCache() {
+  posCatalogCache = { branchKey: '', list: [], fetchedAt: 0 };
+}
+
+if (typeof window !== 'undefined' && !window.__npPosCatalogCacheHooked) {
+  window.__npPosCatalogCacheHooked = true;
+  window.addEventListener('np_inventory_updated', invalidatePosCatalogCache);
+  window.addEventListener('np_order_updated', invalidatePosCatalogCache);
+}
+
+function getCachedPosCatalogProducts(branchKey = 'main') {
   const cached = posCatalogCache;
-  if (Array.isArray(cached.list) && cached.list.length > 0 && (Date.now() - cached.fetchedAt) < POS_CATALOG_CACHE_TTL_MS) {
+  if (
+    cached.branchKey === String(branchKey) &&
+    Array.isArray(cached.list) &&
+    cached.list.length > 0 &&
+    (Date.now() - cached.fetchedAt) < POS_CATALOG_CACHE_TTL_MS
+  ) {
     return cached.list;
   }
   return null;
 }
 
-function setCachedPosCatalogProducts(list) {
-  posCatalogCache = { list: Array.isArray(list) ? list : [], fetchedAt: Date.now() };
+function setCachedPosCatalogProducts(list, branchKey = 'main') {
+  posCatalogCache = {
+    branchKey: String(branchKey),
+    list: Array.isArray(list) ? list : [],
+    fetchedAt: Date.now()
+  };
 }
 
 function mergeProductLists(...lists) {
@@ -227,8 +246,25 @@ function productStock(product) {
 function getEffectiveProductStock(prod, variant = null) {
   if (!prod) return 0;
   const pVariants = Array.isArray(prod.variants) ? prod.variants : [];
+  const rawProdStock = productStock(prod);
+  const rawBranchStock = prod.branch_stock !== undefined && prod.branch_stock !== null && !Number.isNaN(Number(prod.branch_stock))
+    ? Number(prod.branch_stock)
+    : null;
+  const prodFallback = (rawProdStock !== null && rawProdStock > 0)
+    ? Number(rawProdStock)
+    : (rawBranchStock !== null && rawBranchStock > 0 ? rawBranchStock : Number(rawProdStock ?? rawBranchStock ?? 0));
 
-  // 1. Specific variant passed
+  // 1. Single-variant or empty-variants fallback: honor branch/product stock when variant_stock has not been seeded yet
+  if (pVariants.length === 1) {
+    const vObj = variant || pVariants[0];
+    const vStock = variantStock(vObj);
+    if (vStock !== null && vStock !== undefined && !Number.isNaN(vStock) && Number(vStock) > 0) {
+      return Number(vStock);
+    }
+    return prodFallback > 0 ? prodFallback : Number(vStock ?? 0);
+  }
+
+  // 2. Specific variant passed on multi-variant product
   if (variant) {
     let vStock = variantStock(variant);
     if ((vStock === null || vStock === undefined || Number.isNaN(vStock)) && variant.id && pVariants.length > 0) {
@@ -236,21 +272,12 @@ function getEffectiveProductStock(prod, variant = null) {
       if (matched) vStock = variantStock(matched);
     }
     if (vStock !== null && vStock !== undefined && !Number.isNaN(vStock)) {
+      const allVarsZero = pVariants.length > 0 && pVariants.every(v => (Number(variantStock(v)) || 0) <= 0);
+      if (Number(vStock) <= 0 && allVarsZero && prodFallback > 0) {
+        return prodFallback;
+      }
       return Number(vStock);
     }
-  }
-
-  // 2. Single-variant product (1 variant in catalog)
-  if (pVariants.length === 1) {
-    const vStock = variantStock(pVariants[0]);
-    if (vStock !== null && vStock !== undefined && !Number.isNaN(vStock)) {
-      return Number(vStock);
-    }
-    const pStock = productStock(prod);
-    if (pStock !== null && pStock !== undefined && !Number.isNaN(pStock)) {
-      return Number(pStock);
-    }
-    return 0;
   }
 
   // 3. Multiple variants (> 1) and no specific variant passed
@@ -260,19 +287,11 @@ function getEffectiveProductStock(prod, variant = null) {
       return total + (s !== null && !Number.isNaN(s) ? Number(s) : 0);
     }, 0);
     if (sum > 0) return sum;
-    const pStock = productStock(prod);
-    return (pStock !== null && !Number.isNaN(pStock)) ? Number(pStock) : sum;
+    return prodFallback > 0 ? prodFallback : sum;
   }
 
   // 4. Zero variants (standard product)
-  const pStock = productStock(prod);
-  if (pStock !== null && pStock !== undefined && !Number.isNaN(pStock)) {
-    return Number(pStock);
-  }
-  if (prod.branch_stock !== undefined && prod.branch_stock !== null && !Number.isNaN(Number(prod.branch_stock))) {
-    return Number(prod.branch_stock);
-  }
-  return 0;
+  return prodFallback;
 }
 
 function normalizeVariant(variant) {
@@ -531,10 +550,11 @@ export function POSBillingModal() {
       .catch(() => {});
   };
 
-  // Load catalog products for POS search & autocomplete
+  // Load catalog products for POS search & autocomplete (strictly branch-keyed)
+  const activeBranchKey = adminUser?.branch_id ? String(adminUser.branch_id) : 'main';
   const loadCatalogProducts = (force = false) => {
     if (!force) {
-      const cached = getCachedPosCatalogProducts();
+      const cached = getCachedPosCatalogProducts(activeBranchKey);
       if (cached) {
         setAllProducts(cached);
         return Promise.resolve(cached);
@@ -544,7 +564,7 @@ export function POSBillingModal() {
       .then(res => {
         const list = res?.products || res?.data?.products || (Array.isArray(res) ? res : []);
         if (Array.isArray(list) && list.length > 0) {
-          setCachedPosCatalogProducts(list);
+          setCachedPosCatalogProducts(list, activeBranchKey);
           setAllProducts(list);
         }
       })
@@ -640,7 +660,7 @@ export function POSBillingModal() {
         }
       }, 120);
     }
-  }, [isPOSOpen]);
+  }, [isPOSOpen, activeBranchKey]);
 
   // Pre-populate bill data when opened in Edit Mode
   useEffect(() => {
@@ -701,13 +721,17 @@ export function POSBillingModal() {
       })
       .catch(() => {});
 
-    const handleOrderUpdated = () => {
-      setCachedPosCatalogProducts([]);
+    const handleCatalogRefresh = () => {
+      invalidatePosCatalogCache();
       loadCatalogProducts(true);
     };
     if (typeof window !== 'undefined') {
-      window.addEventListener('np_order_updated', handleOrderUpdated);
-      return () => window.removeEventListener('np_order_updated', handleOrderUpdated);
+      window.addEventListener('np_order_updated', handleCatalogRefresh);
+      window.addEventListener('np_inventory_updated', handleCatalogRefresh);
+      return () => {
+        window.removeEventListener('np_order_updated', handleCatalogRefresh);
+        window.removeEventListener('np_inventory_updated', handleCatalogRefresh);
+      };
     }
 
   }, []);
@@ -1015,11 +1039,31 @@ export function POSBillingModal() {
       return;
     }
     const stock = effectiveItemStock(item);
-    // Block if stock is 0 or below — applies to both single-variant (variant.id present)
-    // and plain products (no variant) when stock_quantity is explicitly known and zero.
+    const matchedProd = productOverride || findProductForItem(item);
+    const prodFallback = matchedProd
+      ? Math.max(0, Number(productStock(matchedProd) ?? matchedProd.branch_stock ?? 0) || 0)
+      : 0;
+    const prodVars = Array.isArray(matchedProd?.variants) ? matchedProd.variants : [];
     const variantStockValue = item.variant?.id ? variantStock(item.variant) : null;
-    const resolvedStock = item.variant?.id && variantStockValue !== null ? variantStockValue : stock;
-    if (item.variant?.id && variantStockValue !== null && item.stock_quantity !== resolvedStock) {
+
+    let resolvedStock = stock;
+    if (item.variant?.id && variantStockValue !== null) {
+      if (variantStockValue > 0) {
+        resolvedStock = variantStockValue;
+      } else if (stock > 0 && (prodVars.length <= 1 || prodVars.every(v => (variantStock(v) || 0) <= 0))) {
+        resolvedStock = stock;
+        item.variant = { ...item.variant, stock: resolvedStock, stock_quantity: resolvedStock };
+      } else if (prodFallback > 0 && (prodVars.length <= 1 || prodVars.every(v => (variantStock(v) || 0) <= 0))) {
+        resolvedStock = prodFallback;
+        item.variant = { ...item.variant, stock: resolvedStock, stock_quantity: resolvedStock };
+      } else {
+        resolvedStock = variantStockValue;
+      }
+    } else if (resolvedStock <= 0 && prodFallback > 0 && (prodVars.length <= 1 || prodVars.every(v => (variantStock(v) || 0) <= 0))) {
+      resolvedStock = prodFallback;
+    }
+
+    if (item.stock_quantity !== resolvedStock) {
       item.stock_quantity = resolvedStock;
     }
     const isOutOfStock = resolvedStock <= 0;
@@ -1345,14 +1389,16 @@ export function POSBillingModal() {
     handleBarcodeScanned(q);
   };
 
-  // Pick an autocomplete suggestion
-  const handlePickSuggestion = (prod, variant = null) => {
-    if (!prod) return;
+  // Build standardized cart item from product + optional variant (shared by search & quick modal)
+  const buildCartItemFromProduct = (prod, variant = null) => {
     const prodVariants = Array.isArray(prod.variants) ? prod.variants : [];
     const isSingleVariant = prodVariants.length === 1;
-    // For single variant, attach variant for backend stock deduction, but prioritize default product price and stock
     const effectiveVariant = variant || (isSingleVariant ? prodVariants[0] : null);
-    const normalizedVariant = normalizeVariant(effectiveVariant);
+    const stock = getEffectiveProductStock(prod, effectiveVariant);
+    let normalizedVariant = normalizeVariant(effectiveVariant);
+    if (normalizedVariant && (Number(normalizedVariant.stock_quantity) || 0) <= 0 && stock > 0 && (isSingleVariant || prodVariants.every(v => (variantStock(v) || 0) <= 0))) {
+      normalizedVariant = { ...normalizedVariant, stock, stock_quantity: stock };
+    }
 
     const price = (isSingleVariant || !effectiveVariant) && (prod.sale_price || prod.price)
       ? (Number(prod.sale_price) > 0 ? Number(prod.sale_price) : Number(prod.price))
@@ -1370,12 +1416,10 @@ export function POSBillingModal() {
       ? (prod.barcode || effectiveVariant?.barcode || `NP-${prod.id}`)
       : (effectiveVariant?.barcode || prod.barcode || `NP-${prod.id}`);
 
-    const stock = getEffectiveProductStock(prod, effectiveVariant);
-
-    addItemWithStockCheck({
+    return {
       product_id: prod.id,
       product_name: prod.name,
-      barcode: barcode,
+      barcode,
       barcode_short_name: prod.barcode_short_name || prod.name,
       price: Number(price) || 0,
       regular_price: Number(regularPrice) || Number(price) || 0,
@@ -1386,7 +1430,13 @@ export function POSBillingModal() {
       variant: normalizedVariant,
       quantity: 1,
       stock_quantity: stock
-    }, prod);
+    };
+  };
+
+  // Pick an autocomplete suggestion
+  const handlePickSuggestion = (prod, variant = null) => {
+    if (!prod) return;
+    addItemWithStockCheck(buildCartItemFromProduct(prod, variant), prod);
 
     setSearchInput('');
     setShowSuggestions(false);
@@ -1476,44 +1526,7 @@ export function POSBillingModal() {
   const handlePickSearchModalItem = (match) => {
     if (!match || !match.product) return;
     const prod = match.product;
-    const prodVariants = Array.isArray(prod.variants) ? prod.variants : [];
-    const isSingleVariant = prodVariants.length === 1;
-    const effectiveVariant = match.matchedVariant || (isSingleVariant ? prodVariants[0] : null);
-    const normalizedVariant = normalizeVariant(effectiveVariant);
-
-    const price = (isSingleVariant || !effectiveVariant) && (prod.sale_price || prod.price)
-      ? (Number(prod.sale_price) > 0 ? Number(prod.sale_price) : Number(prod.price))
-      : itemSellingPriceFor(effectiveVariant, prod);
-
-    const regularPrice = (isSingleVariant || !effectiveVariant) && prod.price
-      ? Number(prod.price)
-      : itemRegularPriceFor(effectiveVariant, prod);
-
-    const mrp = (isSingleVariant || !effectiveVariant) && prod.mrp
-      ? Number(prod.mrp)
-      : itemMrpFor(effectiveVariant, prod);
-
-    const barcode = (isSingleVariant || !effectiveVariant)
-      ? (prod.barcode || effectiveVariant?.barcode || `NP-${prod.id}`)
-      : (effectiveVariant?.barcode || prod.barcode || `NP-${prod.id}`);
-
-    const stock = getEffectiveProductStock(prod, effectiveVariant);
-
-    addItemWithStockCheck({
-      product_id: prod.id,
-      product_name: prod.name,
-      barcode: barcode,
-      barcode_short_name: prod.barcode_short_name || prod.name,
-      price: Number(price) || 0,
-      regular_price: Number(regularPrice) || Number(price) || 0,
-      mrp: Number(mrp) || Number(regularPrice) || Number(price) || 0,
-      gst_rate: Number(prod.gst_rate) || 18,
-      hsn_code: prod.hsn_code || '4202',
-      image: effectiveVariant?.image_url || prod.image,
-      variant: normalizedVariant,
-      quantity: 1,
-      stock_quantity: stock
-    }, prod);
+    addItemWithStockCheck(buildCartItemFromProduct(prod, match.matchedVariant), prod);
 
     setSearchModalQuery('');
     setSearchModalHighlighted(0);
@@ -1546,8 +1559,11 @@ export function POSBillingModal() {
       return;
     }
 
-    const variant = normalizeVariant(raw);
-    const stock = variant.stock_quantity;
+    const stock = getEffectiveProductStock(product, raw);
+    let variant = normalizeVariant(raw);
+    if (variant && (Number(variant.stock_quantity) || 0) <= 0 && stock > 0) {
+      variant = { ...variant, stock, stock_quantity: stock };
+    }
     const variantBarcode = raw.barcode
       || raw.sku
       || product?.barcode
@@ -1609,6 +1625,7 @@ export function POSBillingModal() {
     const prompt = stockPrompt;
     const target = normalizeVariant(prompt.variant);
     const isVariantTarget = Boolean(target && target.id);
+    const targetProductId = prompt.product?.id || prompt.item?.product_id || null;
     const current = Number(isVariantTarget ? variantStock(target) : (Number((prompt.item || {}).stock_quantity ?? (prompt.product || {}).stock_quantity ?? (prompt.product || {}).stock ?? 0)) || 0);
     const newStock = current + qty;
 
@@ -1619,24 +1636,37 @@ export function POSBillingModal() {
         await adjustAdminVariantStock({
           variant_id: target.id,
           new_stock: newStock,
+          branch_id: adminUser?.branch_id || undefined,
+          reason: 'POS out-of-stock stock add'
+        });
+      } else if (targetProductId) {
+        await adjustAdminVariantStock({
+          product_id: targetProductId,
+          new_stock: newStock,
+          branch_id: adminUser?.branch_id || undefined,
           reason: 'POS out-of-stock stock add'
         });
       }
 
       const applyToProductList = (list) => {
         if (!Array.isArray(list)) return list;
-        if (!isVariantTarget) return list;
         return list.map(p => {
-          if (!Array.isArray(p.variants) || !p.variants.some(v => String(v.id) === String(target.id))) {
-            return p;
+          if (isVariantTarget) {
+            if (!Array.isArray(p.variants) || !p.variants.some(v => String(v.id) === String(target.id))) {
+              return p;
+            }
+            const variants = p.variants.map(v => (
+              String(v.id) === String(target.id)
+                ? { ...v, stock_quantity: newStock, stock: newStock }
+                : v
+            ));
+            const total = variants.reduce((sum, v) => sum + (Number(variantStock(v)) || 0), 0);
+            return { ...p, variants, stock_quantity: total, stock: total, branch_stock: total };
           }
-          const variants = p.variants.map(v => (
-            String(v.id) === String(target.id)
-              ? { ...v, stock_quantity: newStock, stock: newStock }
-              : v
-          ));
-          const total = variants.reduce((sum, v) => sum + (Number(variantStock(v)) || 0), 0);
-          return { ...p, variants, stock_quantity: total, stock: total };
+          if (targetProductId && String(p.id) === String(targetProductId)) {
+            return { ...p, stock_quantity: newStock, stock: newStock, branch_stock: newStock };
+          }
+          return p;
         });
       };
 
@@ -1645,7 +1675,7 @@ export function POSBillingModal() {
       setRemoteRowProducts(prev => applyToProductList(prev));
       setRemoteModalProducts(prev => applyToProductList(prev));
 
-      const updatedVariant = { ...target, stock: newStock, stock_quantity: newStock };
+      const updatedVariant = isVariantTarget ? { ...target, stock: newStock, stock_quantity: newStock } : null;
 
       if (prompt.cartIndex >= 0) {
         setCart(prev => {
@@ -1669,7 +1699,8 @@ export function POSBillingModal() {
 
       closeStockPrompt();
       showToast(`Stock updated to ${newStock} for ${prompt.product?.name || prompt.item?.product_name || 'item'}`, 'success', 3000);
-      setCachedPosCatalogProducts([]);
+      invalidatePosCatalogCache();
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('np_inventory_updated'));
       loadCatalogProducts(true);
     } catch (err) {
       setStockError(err.message || 'Could not update stock');
@@ -2065,6 +2096,8 @@ export function POSBillingModal() {
             is_custom: Boolean(item.is_custom) || String(item.product_id || '').startsWith('custom-'),
             variant_id: item.variant?.id || null,
             sku: item.variant?.sku || null,
+            model_name: item.variant?.model_name || null,
+            variant_info: variantLabel(item.variant) || null,
             size: item.variant?.size || null,
             color: item.variant?.color || null,
             sales_person_id: itemStaff ? itemStaff.id : null,
@@ -2126,7 +2159,7 @@ export function POSBillingModal() {
       setCustomerEmail(cleanCustomerEmail(customerEmail));
       setDiscountInput('');
       setReceivedAmount('');
-      setCachedPosCatalogProducts([]);
+      invalidatePosCatalogCache();
       loadCatalogProducts(true);
       try {
         window.localStorage.removeItem(POS_DRAFT_KEY);

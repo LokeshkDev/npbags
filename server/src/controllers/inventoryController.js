@@ -5,15 +5,16 @@
 
 const { query, withTransaction } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
-const { resolveRequestBranchId, adjustRegionalBranchStock } = require('../utils/branchStock');
+const { getMainBranchId, resolveRequestBranchId, adjustRegionalBranchStock } = require('../utils/branchStock');
 
 // Admin: Get paginated inventory transactions audit log (branch-scoped)
 async function getInventoryTransactions(req, res, next) {
   try {
     const { product_id, type, page = 1, limit = 50 } = req.query;
+    const mainBranchId = await getMainBranchId({ query });
     const hasBranchScope = (req.user && req.user.role !== 'admin' && req.user.branch_id) ||
       (req.query.branch_id && req.query.branch_id !== 'all');
-    const branchId = hasBranchScope ? resolveRequestBranchId(req, req.query.branch_id, 1) : null;
+    const branchId = hasBranchScope ? resolveRequestBranchId(req, req.query.branch_id, mainBranchId) : null;
 
     const baseWhere = `
       FROM inventory_transactions it
@@ -24,8 +25,9 @@ async function getInventoryTransactions(req, res, next) {
     const params = [];
 
     if (branchId) {
-      if (branchId === 1) {
-        filterSql += ` AND (it.branch_id IS NULL OR it.branch_id = 1)`;
+      if (branchId === mainBranchId) {
+        filterSql += ` AND (it.branch_id IS NULL OR it.branch_id = ?)`;
+        params.push(mainBranchId);
       } else {
         filterSql += ` AND it.branch_id = ?`;
         params.push(branchId);
@@ -78,12 +80,21 @@ async function getInventoryTransactions(req, res, next) {
 async function getVariantStockSummary(req, res, next) {
   try {
     const { low_stock_only, search, barcode, category_id } = req.query;
-    const branchId = resolveRequestBranchId(req, req.query.branch_id, 1);
-    const isRegional = branchId > 1;
+    const mainBranchId = await getMainBranchId({ query });
+    const branchId = resolveRequestBranchId(req, req.query.branch_id, mainBranchId);
+    const isRegional = branchId !== mainBranchId;
+
+    const regionalEffectiveStockExpr = `
+      CASE
+        WHEN COALESCE(bvs.stock, 0) > 0 THEN bvs.stock
+        WHEN COALESCE(bs.stock, 0) > 0 AND (SELECT COUNT(*) FROM product_variants pv_c WHERE pv_c.product_id = p.id) = 1 THEN bs.stock
+        ELSE COALESCE(bvs.stock, 0)
+      END
+    `;
 
     let sql = `
       SELECT pv.*,
-             ${isRegional ? 'COALESCE(bvs.stock, 0)' : 'pv.stock_quantity'} AS stock_quantity,
+             ${isRegional ? regionalEffectiveStockExpr : 'pv.stock_quantity'} AS stock_quantity,
              p.name AS product_name, p.slug AS product_slug, p.price, p.sale_price, p.category_id,
              p.brand, p.badge, p.is_active, p.is_online, p.is_featured, p.is_new_arrival, p.is_best_selling,
              p.created_at AS product_created_at,
@@ -102,7 +113,8 @@ async function getVariantStockSummary(req, res, next) {
     if (isRegional) {
       params.push(branchId, branchId);
     } else {
-      sql += ` AND (p.branch_id IS NULL OR p.branch_id = 1 OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = 1 AND bsm.is_active = 1))`;
+      sql += ` AND (p.branch_id IS NULL OR p.branch_id = ? OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = ? AND bsm.is_active = 1))`;
+      params.push(mainBranchId, mainBranchId);
     }
 
     if (category_id && category_id !== 'all') {
@@ -205,75 +217,125 @@ async function getVariantStockSummary(req, res, next) {
   }
 }
 
-// Admin: Manually adjust variant stock with an audit trail entry (branch-scoped)
+// Admin: Manually adjust variant or product stock with an audit trail entry (branch-scoped)
 async function adjustVariantStock(req, res, next) {
   try {
-    const { variant_id, new_stock, reason = 'Manual Adjustment' } = req.body;
-    if (!variant_id || new_stock === undefined || new_stock === null) {
-      return sendError(res, 'variant_id and new_stock are required', 400);
+    const { variant_id, product_id, new_stock, reason = 'Manual Adjustment' } = req.body;
+    if ((!variant_id && !product_id) || new_stock === undefined || new_stock === null) {
+      return sendError(res, 'variant_id (or product_id) and new_stock are required', 400);
     }
 
-    const branchId = resolveRequestBranchId(req, req.body.branch_id, 1);
-    const targetStock = Math.max(0, parseInt(new_stock, 10));
+    const mainBranchId = await getMainBranchId({ query });
+    const branchId = resolveRequestBranchId(req, req.body.branch_id, mainBranchId);
+    const isRegional = branchId !== mainBranchId;
+    const targetStock = Math.max(0, parseInt(new_stock, 10) || 0);
 
     const result = await withTransaction(async (tx) => {
-      const variants = await tx.query(
-        `SELECT pv.*, p.name AS product_name FROM product_variants pv JOIN products p ON pv.product_id = p.id WHERE pv.id = ? FOR UPDATE`,
-        [variant_id]
-      );
-      if (variants.length === 0) {
-        const err = new Error('Variant not found');
+      if (variant_id) {
+        const variants = await tx.query(
+          `SELECT pv.*, p.name AS product_name FROM product_variants pv JOIN products p ON pv.product_id = p.id WHERE pv.id = ? FOR UPDATE`,
+          [variant_id]
+        );
+        if (variants.length === 0) {
+          const err = new Error('Variant not found');
+          err.statusCode = 404;
+          throw err;
+        }
+
+        const v = variants[0];
+        let oldStock = 0;
+        let diff = 0;
+
+        if (isRegional) {
+          const existingBvs = await tx.query(
+            'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? FOR UPDATE',
+            [branchId, v.product_id, v.id]
+          );
+          oldStock = existingBvs.length > 0 ? (parseInt(existingBvs[0].stock, 10) || 0) : 0;
+          diff = targetStock - oldStock;
+          await adjustRegionalBranchStock(tx, {
+            targetBranchId: branchId,
+            productId: v.product_id,
+            variantId: v.id,
+            signedQty: diff
+          });
+        } else {
+          oldStock = v.stock_quantity || 0;
+          diff = targetStock - oldStock;
+          await tx.query(`UPDATE product_variants SET stock_quantity = ? WHERE id = ?`, [targetStock, variant_id]);
+          const sumRow = await tx.query(
+            `SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?`,
+            [v.product_id]
+          );
+          const newTotal = parseInt(sumRow[0]?.total, 10) ?? targetStock;
+          await tx.query(`UPDATE products SET stock = ? WHERE id = ?`, [newTotal, v.product_id]);
+        }
+
+        await tx.query(
+          `INSERT INTO inventory_transactions (product_id, variant_sku, type, change_qty, balance_after, reference, notes, size, color, quantity_before, source, user_id, branch_id)
+           VALUES (?, ?, 'Manual Adjustment', ?, ?, 'MANUAL-STOCK', ?, ?, ?, ?, 'admin', ?, ?)`,
+          [
+            v.product_id,
+            v.sku || `${v.size_name || 'Standard'}-${v.color_name || 'Standard'}`,
+            diff,
+            targetStock,
+            reason,
+            v.size_name,
+            v.color_name,
+            oldStock,
+            req.user ? req.user.id : null,
+            branchId
+          ]
+        );
+
+        return { variant_id, product_id: v.product_id, branch_id: branchId, oldStock, newStock: targetStock, diff };
+      }
+
+      // Product-level adjustment (for 0-variant products or direct product stock edits)
+      const products = await tx.query('SELECT id, name, stock FROM products WHERE id = ? FOR UPDATE', [product_id]);
+      if (products.length === 0) {
+        const err = new Error('Product not found');
         err.statusCode = 404;
         throw err;
       }
-
-      const v = variants[0];
+      const prod = products[0];
       let oldStock = 0;
       let diff = 0;
 
-      if (branchId > 1) {
-        const existingBvs = await tx.query(
-          'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? FOR UPDATE',
-          [branchId, v.product_id, v.id]
+      if (isRegional) {
+        const existingBs = await tx.query(
+          'SELECT stock FROM branch_stocks WHERE branch_id = ? AND product_id = ? FOR UPDATE',
+          [branchId, prod.id]
         );
-        oldStock = existingBvs.length > 0 ? (parseInt(existingBvs[0].stock, 10) || 0) : 0;
+        oldStock = existingBs.length > 0 ? (parseInt(existingBs[0].stock, 10) || 0) : 0;
         diff = targetStock - oldStock;
         await adjustRegionalBranchStock(tx, {
           targetBranchId: branchId,
-          productId: v.product_id,
-          variantId: v.id,
+          productId: prod.id,
+          variantId: null,
           signedQty: diff
         });
       } else {
-        oldStock = v.stock_quantity || 0;
+        oldStock = parseInt(prod.stock, 10) || 0;
         diff = targetStock - oldStock;
-        await tx.query(`UPDATE product_variants SET stock_quantity = ? WHERE id = ?`, [targetStock, variant_id]);
-        const sumRow = await tx.query(
-          `SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?`,
-          [v.product_id]
-        );
-        const newTotal = parseInt(sumRow[0]?.total, 10) ?? targetStock;
-        await tx.query(`UPDATE products SET stock = ? WHERE id = ?`, [newTotal, v.product_id]);
+        await tx.query('UPDATE products SET stock = ? WHERE id = ?', [targetStock, prod.id]);
       }
 
       await tx.query(
-        `INSERT INTO inventory_transactions (product_id, variant_sku, type, change_qty, balance_after, reference, notes, size, color, quantity_before, source, user_id, branch_id)
-         VALUES (?, ?, 'Manual Adjustment', ?, ?, 'MANUAL-STOCK', ?, ?, ?, ?, 'admin', ?, ?)`,
+        `INSERT INTO inventory_transactions (product_id, variant_sku, type, change_qty, balance_after, reference, notes, quantity_before, source, user_id, branch_id)
+         VALUES (?, 'DEFAULT', 'Manual Adjustment', ?, ?, 'MANUAL-STOCK', ?, ?, 'admin', ?, ?)`,
         [
-          v.product_id,
-          v.sku || `${v.size_name || 'Standard'}-${v.color_name || 'Standard'}`,
+          prod.id,
           diff,
           targetStock,
           reason,
-          v.size_name,
-          v.color_name,
           oldStock,
           req.user ? req.user.id : null,
           branchId
         ]
       );
 
-      return { variant_id, branch_id: branchId, oldStock, newStock: targetStock, diff };
+      return { variant_id: null, product_id: prod.id, branch_id: branchId, oldStock, newStock: targetStock, diff };
     });
 
     return sendSuccess(res, result, 'Stock adjusted successfully');

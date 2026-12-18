@@ -1,6 +1,56 @@
 const bcrypt = require('bcryptjs');
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
+const { getMainBranchId, invalidateMainBranchCache } = require('../utils/branchStock');
+
+/**
+ * Ensures pushed branch_stocks allocations propagate to branch_variant_stocks so POS never hits 0 on variants.
+ */
+async function syncBranchPushVariants(branchId, productId, targetStock, mainBranchId) {
+  const bId = parseInt(branchId, 10);
+  if (!bId || bId === mainBranchId || !productId) return;
+  const variants = await query('SELECT id, stock_quantity FROM product_variants WHERE product_id = ? ORDER BY id ASC', [productId]);
+  if (variants.length === 0) return;
+
+  if (variants.length === 1) {
+    await query(
+      `INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock, is_active)
+       VALUES (?, ?, ?, ?, 1)
+       ON DUPLICATE KEY UPDATE stock = VALUES(stock), is_active = 1, updated_at = CURRENT_TIMESTAMP`,
+      [bId, productId, variants[0].id, targetStock]
+    );
+    return;
+  }
+
+  // Multi-variant: preserve existing non-zero BVS split; seed from main ratios (or first variant) when empty
+  const existingSumRows = await query(
+    'SELECT COALESCE(SUM(stock), 0) AS total FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ?',
+    [bId, productId]
+  );
+  const existingSum = parseInt(existingSumRows[0]?.total || 0, 10);
+  if (existingSum > 0 || targetStock <= 0) return;
+
+  const totalMainVar = variants.reduce((sum, v) => sum + Math.max(0, parseInt(v.stock_quantity, 10) || 0), 0);
+  let remaining = targetStock;
+  for (let i = 0; i < variants.length; i++) {
+    const v = variants[i];
+    let alloc = 0;
+    if (totalMainVar > 0) {
+      alloc = i === variants.length - 1
+        ? remaining
+        : Math.min(remaining, Math.floor((Math.max(0, parseInt(v.stock_quantity, 10) || 0) / totalMainVar) * targetStock));
+    } else if (i === 0) {
+      alloc = remaining;
+    }
+    remaining = Math.max(0, remaining - alloc);
+    await query(
+      `INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock, is_active)
+       VALUES (?, ?, ?, ?, 1)
+       ON DUPLICATE KEY UPDATE stock = VALUES(stock), is_active = 1, updated_at = CURRENT_TIMESTAMP`,
+      [bId, productId, v.id, alloc]
+    );
+  }
+}
 
 // 1. Get all branches with user count
 async function getAllBranches(req, res, next) {
@@ -79,6 +129,7 @@ async function createBranch(req, res, next) {
     );
 
     const newBranch = await query('SELECT * FROM branches WHERE id = ?', [result.insertId]);
+    invalidateMainBranchCache();
     return sendSuccess(res, { branch: newBranch[0] }, 'Branch created successfully', 201);
   } catch (error) {
     next(error);
@@ -132,6 +183,7 @@ async function updateBranch(req, res, next) {
     );
 
     const updated = await query('SELECT * FROM branches WHERE id = ?', [id]);
+    invalidateMainBranchCache();
     return sendSuccess(res, { branch: updated[0] }, 'Branch updated successfully');
   } catch (error) {
     next(error);
@@ -371,6 +423,7 @@ async function pushProductsToBranch(req, res, next) {
       return sendError(res, 'At least one product with product_id is required', 400);
     }
 
+    const mainBranchId = await getMainBranchId({ query });
     let affectedCount = 0;
     for (const item of items) {
       const pId = String(item.product_id);
@@ -386,6 +439,7 @@ async function pushProductsToBranch(req, res, next) {
           is_active = 1,
           updated_at = CURRENT_TIMESTAMP
       `, [id, pId, stock, lowThresh]);
+      await syncBranchPushVariants(id, pId, stock, mainBranchId);
       affectedCount++;
     }
 
@@ -421,6 +475,7 @@ async function pushCategoryToBranch(req, res, next) {
       return sendError(res, `No products found under category "${cat[0].name}"`, 404);
     }
 
+    const mainBranchId = await getMainBranchId({ query });
     const stock = Math.max(0, parseInt(default_stock, 10) || 0);
     const lowThresh = Math.max(1, parseInt(low_stock_threshold, 10) || 5);
 
@@ -435,6 +490,7 @@ async function pushCategoryToBranch(req, res, next) {
           is_active = 1,
           updated_at = CURRENT_TIMESTAMP
       `, [id, prod.id, stock, lowThresh]);
+      await syncBranchPushVariants(id, prod.id, stock, mainBranchId);
       pushedCount++;
     }
 
@@ -550,34 +606,54 @@ async function pushStockToMainBranch(req, res, next) {
       WHERE id = ?
     `, [transferQty, productId]);
 
-    // Update variant stock if single variant exists
+    // Update variant stock symmetrically if single variant exists
     try {
       const vRows = await query('SELECT id, stock_quantity FROM product_variants WHERE product_id = ?', [productId]);
       if (vRows.length === 1) {
         await query('UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?', [transferQty, vRows[0].id]);
+        await query(
+          `INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock, is_active)
+           VALUES (?, ?, ?, ?, 1)
+           ON DUPLICATE KEY UPDATE stock = GREATEST(0, stock - ?), is_active = 1, updated_at = CURRENT_TIMESTAMP`,
+          [id, productId, vRows[0].id, Math.max(0, currentBranchStock - transferQty), transferQty]
+        );
       }
     } catch (vErr) {
       console.warn('Variant stock update skipped:', vErr.message);
     }
 
-    // 4. Record transaction in audit log
+    // 4. Record transaction in audit log for both source and Main destination
+    const mainBranchId = await getMainBranchId({ query });
     const newBranchStock = currentBranchStock - transferQty;
     const newMainStock = (parseInt(branchRows[0].main_stock, 10) || 0) + transferQty;
 
     try {
       await query(`
         INSERT INTO inventory_transactions (
-          product_id, variant_sku, type, change_qty, balance_after, reference, notes, source, user_id
+          product_id, variant_sku, type, change_qty, balance_after, reference, notes, quantity_before, source, user_id, branch_id
         )
-        VALUES (?, ?, 'Branch Push to Main', ?, ?, ?, ?, 'branch_transfer', ?)
+        VALUES
+          (?, ?, 'Branch Push to Main', ?, ?, ?, ?, ?, 'branch_transfer', ?, ?),
+          (?, ?, 'Branch Push to Main', ?, ?, ?, ?, ?, 'branch_transfer', ?, ?)
       `, [
+        productId,
+        branchRows[0].sku || 'DEFAULT',
+        -transferQty,
+        newBranchStock,
+        `TRANSFER-FROM-BR-${id}`,
+        `Stock pushed to Main Store from ${branchRows[0].branch_name}`,
+        currentBranchStock,
+        req.user?.id || null,
+        id,
         productId,
         branchRows[0].sku || 'DEFAULT',
         transferQty,
         newMainStock,
         `TRANSFER-FROM-BR-${id}`,
-        `Stock pushed to Main Branch from ${branchRows[0].branch_name} (Branch #${id})`,
-        req.user?.id || null
+        `Stock received at Main Store from ${branchRows[0].branch_name}`,
+        parseInt(branchRows[0].main_stock, 10) || 0,
+        req.user?.id || null,
+        mainBranchId
       ]);
     } catch (tErr) {
       console.warn('Inventory transaction log skipped:', tErr.message);
@@ -598,7 +674,12 @@ async function pushStockToMainBranch(req, res, next) {
 // 14. Get complete catalog with main stock, branch stocks, and variant/model names for Branch Push page
 async function getBranchTransferCatalog(req, res, next) {
   try {
-    const branchId = parseInt(req.query.branch_id, 10) || 3;
+    const mainBranchId = await getMainBranchId({ query });
+    let branchId = parseInt(req.query.branch_id, 10);
+    if (!branchId) {
+      const firstRegional = await query("SELECT id FROM branches WHERE id <> ? AND UPPER(code) <> 'MAIN' ORDER BY id ASC LIMIT 1", [mainBranchId]);
+      branchId = firstRegional[0]?.id || mainBranchId;
+    }
     const { search, category_id, stock_filter } = req.query;
 
     let sql = `
@@ -611,8 +692,17 @@ async function getBranchTransferCatalog(req, res, next) {
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ?
       WHERE COALESCE(p.is_active, 1) = 1
+        AND (
+          p.branch_id IS NULL
+          OR p.branch_id = ?
+          OR p.branch_id = ?
+          OR EXISTS (
+            SELECT 1 FROM branch_stocks bsm
+            WHERE bsm.product_id = p.id AND bsm.branch_id = ? AND bsm.is_active = 1
+          )
+        )
     `;
-    const params = [branchId];
+    const params = [branchId, mainBranchId, branchId, mainBranchId];
 
     if (category_id && category_id !== 'all') {
       sql += ` AND p.category_id = ?`;
@@ -711,6 +801,9 @@ async function getBranchTransferCatalog(req, res, next) {
 
     let result = products.map(p => {
       const pVariants = variantMap.get(p.id) || [];
+      if (pVariants.length === 1 && Number(pVariants[0].branch_stock || 0) === 0 && Number(p.branch_stock || 0) > 0) {
+        pVariants[0].branch_stock = Number(p.branch_stock) || 0;
+      }
       const sumVariantBranchStock = pVariants.reduce((sum, v) => sum + (Number(v.branch_stock) || 0), 0);
       const branchStock = sumVariantBranchStock > 0 ? sumVariantBranchStock : (Number(p.branch_stock) || 0);
       return {
@@ -753,16 +846,17 @@ async function transferBranchStock(req, res, next) {
       return sendError(res, 'At least one item is required to transfer', 400);
     }
 
+    const mainBranchId = await getMainBranchId({ query });
     const branches = await query('SELECT id, name, code FROM branches WHERE id IN (?, ?)', [fromBranchId, toBranchId]);
-    const fromBranch = branches.find(b => b.id === fromBranchId) || { id: fromBranchId, name: fromBranchId === 1 ? 'Main Store' : `Branch #${fromBranchId}` };
-    const toBranch = branches.find(b => b.id === toBranchId) || { id: toBranchId, name: toBranchId === 1 ? 'Main Store' : `Branch #${toBranchId}` };
+    const fromBranch = branches.find(b => b.id === fromBranchId) || { id: fromBranchId, name: fromBranchId === mainBranchId ? 'Main Store' : `Branch #${fromBranchId}` };
+    const toBranch = branches.find(b => b.id === toBranchId) || { id: toBranchId, name: toBranchId === mainBranchId ? 'Main Store' : `Branch #${toBranchId}` };
 
     let totalTransferred = 0;
     const transferSummary = [];
 
     for (const item of items) {
       const pId = item.product_id;
-      const vId = item.variant_id ? Number(item.variant_id) : null;
+      let vId = item.variant_id ? Number(item.variant_id) : null;
       const qty = parseInt(item.quantity, 10);
 
       if (!pId || !qty || qty <= 0) continue;
@@ -775,26 +869,46 @@ async function transferBranchStock(req, res, next) {
       if (vId) {
         const vRows = await query('SELECT id, model_name, sku, COALESCE(stock_quantity, 0) AS stock FROM product_variants WHERE id = ?', [vId]);
         if (vRows.length > 0) variant = vRows[0];
+      } else {
+        const allVarRows = await query('SELECT id, model_name, sku, COALESCE(stock_quantity, 0) AS stock FROM product_variants WHERE product_id = ? ORDER BY id ASC', [pId]);
+        if (allVarRows.length === 1) {
+          variant = allVarRows[0];
+          vId = variant.id;
+        }
       }
 
-      // Check available stock at source
-      if (fromBranchId === 1) {
-        // Source is Main Store
-        const availableStock = variant ? variant.stock : product.stock;
-        if (availableStock < qty) {
-          return sendError(res, `Cannot transfer ${qty} unit(s) of "${product.name}${variant?.model_name ? ` (${variant.model_name})` : ''}". Main Store only has ${availableStock} available.`, 400);
-        }
+      let fromBefore = 0;
+      let fromAfter = 0;
+      let toBefore = 0;
+      let toAfter = 0;
 
-        // Decrement Main Store stock
+      // Check available stock at source
+      if (fromBranchId === mainBranchId) {
+        const availableStock = variant
+          ? ((variant.stock === 0 && !item.variant_id && product.stock > 0) ? product.stock : variant.stock)
+          : product.stock;
+        if (availableStock < qty) {
+          return sendError(res, `Cannot transfer ${qty} unit(s) of "${product.name}${variant?.model_name ? ` (${variant.model_name})` : ''}". ${fromBranch.name} only has ${availableStock} available.`, 400);
+        }
+        fromBefore = availableStock;
+        fromAfter = Math.max(0, fromBefore - qty);
+
         if (vId) {
-          await query('UPDATE product_variants SET stock_quantity = GREATEST(0, stock_quantity - ?) WHERE id = ?', [qty, vId]);
-          const sumRow = await query('SELECT SUM(stock_quantity) as total FROM product_variants WHERE product_id = ?', [pId]);
+          await query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [fromAfter, vId]);
+          const sumRow = await query('SELECT COALESCE(SUM(stock_quantity), 0) as total FROM product_variants WHERE product_id = ?', [pId]);
           await query('UPDATE products SET stock = ? WHERE id = ?', [sumRow[0]?.total || 0, pId]);
         } else {
           await query('UPDATE products SET stock = GREATEST(0, stock - ?) WHERE id = ?', [qty, pId]);
         }
 
         // Increment Target Branch stock
+        const toBsBefore = await query('SELECT stock FROM branch_stocks WHERE branch_id = ? AND product_id = ?', [toBranchId, pId]);
+        const toBvsBefore = vId ? await query('SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND variant_id = ?', [toBranchId, vId]) : [];
+        toBefore = vId
+          ? (toBvsBefore.length > 0 ? (parseInt(toBvsBefore[0].stock, 10) || 0) : (!item.variant_id && toBsBefore.length > 0 ? (parseInt(toBsBefore[0].stock, 10) || 0) : 0))
+          : (toBsBefore.length > 0 ? (parseInt(toBsBefore[0].stock, 10) || 0) : 0);
+        toAfter = toBefore + qty;
+
         await query(`
           INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)
           VALUES (?, ?, ?, 5, 1)
@@ -803,40 +917,61 @@ async function transferBranchStock(req, res, next) {
 
         if (vId) {
           await query(`
-            INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock)
-            VALUES (?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE stock = stock + VALUES(stock)
-          `, [toBranchId, pId, vId, qty]);
+            INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock, is_active)
+            VALUES (?, ?, ?, ?, 1)
+            ON DUPLICATE KEY UPDATE stock = ?, is_active = 1, updated_at = CURRENT_TIMESTAMP
+          `, [toBranchId, pId, vId, toAfter, toAfter]);
         }
       } else {
-        // Source is Regional Branch (e.g. Manali)
+        // Source is Regional Branch
+        const fromBsRows = await query('SELECT stock FROM branch_stocks WHERE branch_id = ? AND product_id = ?', [fromBranchId, pId]);
+        const bsFromStock = fromBsRows.length > 0 ? (parseInt(fromBsRows[0].stock, 10) || 0) : 0;
+
         if (vId) {
           const bvsRows = await query('SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND variant_id = ?', [fromBranchId, vId]);
-          const currentBvs = bvsRows.length > 0 ? bvsRows[0].stock : 0;
+          const currentBvs = bvsRows.length > 0
+            ? (parseInt(bvsRows[0].stock, 10) || 0)
+            : (!item.variant_id ? bsFromStock : 0);
           if (currentBvs < qty) {
-            return sendError(res, `Cannot transfer ${qty} unit(s) of "${product.name}${variant?.model_name ? ` (${variant.model_name})` : ''}". Branch only has ${currentBvs} unit(s) available.`, 400);
+            return sendError(res, `Cannot transfer ${qty} unit(s) of "${product.name}${variant?.model_name ? ` (${variant.model_name})` : ''}". ${fromBranch.name} only has ${currentBvs} unit(s) available.`, 400);
           }
-          await query('UPDATE branch_variant_stocks SET stock = GREATEST(0, stock - ?) WHERE branch_id = ? AND variant_id = ?', [qty, fromBranchId, vId]);
+          fromBefore = currentBvs;
+          fromAfter = Math.max(0, fromBefore - qty);
+          await query(
+            `INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock, is_active)
+             VALUES (?, ?, ?, ?, 1)
+             ON DUPLICATE KEY UPDATE stock = ?, is_active = 1, updated_at = CURRENT_TIMESTAMP`,
+            [fromBranchId, pId, vId, fromAfter, fromAfter]
+          );
           await query('UPDATE branch_stocks SET stock = GREATEST(0, stock - ?) WHERE branch_id = ? AND product_id = ?', [qty, fromBranchId, pId]);
         } else {
-          const bsRows = await query('SELECT stock FROM branch_stocks WHERE branch_id = ? AND product_id = ?', [fromBranchId, pId]);
-          const currentBs = bsRows.length > 0 ? bsRows[0].stock : 0;
-          if (currentBs < qty) {
-            return sendError(res, `Cannot transfer ${qty} unit(s) of "${product.name}". Branch only has ${currentBs} unit(s) available.`, 400);
+          if (bsFromStock < qty) {
+            return sendError(res, `Cannot transfer ${qty} unit(s) of "${product.name}". ${fromBranch.name} only has ${bsFromStock} unit(s) available.`, 400);
           }
+          fromBefore = bsFromStock;
+          fromAfter = Math.max(0, fromBefore - qty);
           await query('UPDATE branch_stocks SET stock = GREATEST(0, stock - ?) WHERE branch_id = ? AND product_id = ?', [qty, fromBranchId, pId]);
         }
 
         // Increment Target Branch
-        if (toBranchId === 1) {
+        if (toBranchId === mainBranchId) {
+          toBefore = variant ? variant.stock : product.stock;
+          toAfter = toBefore + qty;
           if (vId) {
             await query('UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?', [qty, vId]);
-            const sumRow = await query('SELECT SUM(stock_quantity) as total FROM product_variants WHERE product_id = ?', [pId]);
+            const sumRow = await query('SELECT COALESCE(SUM(stock_quantity), 0) as total FROM product_variants WHERE product_id = ?', [pId]);
             await query('UPDATE products SET stock = ? WHERE id = ?', [sumRow[0]?.total || 0, pId]);
           } else {
             await query('UPDATE products SET stock = stock + ? WHERE id = ?', [qty, pId]);
           }
         } else {
+          const toBsBefore = await query('SELECT stock FROM branch_stocks WHERE branch_id = ? AND product_id = ?', [toBranchId, pId]);
+          const toBvsBefore = vId ? await query('SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND variant_id = ?', [toBranchId, vId]) : [];
+          toBefore = vId
+            ? (toBvsBefore.length > 0 ? (parseInt(toBvsBefore[0].stock, 10) || 0) : (!item.variant_id && toBsBefore.length > 0 ? (parseInt(toBsBefore[0].stock, 10) || 0) : 0))
+            : (toBsBefore.length > 0 ? (parseInt(toBsBefore[0].stock, 10) || 0) : 0);
+          toAfter = toBefore + qty;
+
           await query(`
             INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)
             VALUES (?, ?, ?, 5, 1)
@@ -845,28 +980,29 @@ async function transferBranchStock(req, res, next) {
 
           if (vId) {
             await query(`
-              INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock)
-              VALUES (?, ?, ?, ?)
-              ON DUPLICATE KEY UPDATE stock = stock + VALUES(stock)
-            `, [toBranchId, pId, vId, qty]);
+              INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock, is_active)
+              VALUES (?, ?, ?, ?, 1)
+              ON DUPLICATE KEY UPDATE stock = ?, is_active = 1, updated_at = CURRENT_TIMESTAMP
+            `, [toBranchId, pId, vId, toAfter, toAfter]);
           }
         }
       }
 
-      // Record transaction
+      // Record branch-scoped transactions for both source and target branches
       try {
+        const skuVal = variant?.sku || variant?.model_name || 'DEFAULT';
+        const ref = `${fromBranch.name} -> ${toBranch.name}`;
+        const label = `${product.name}${variant?.model_name ? ` (${variant.model_name})` : ''}`;
         await query(`
           INSERT INTO inventory_transactions (
-            product_id, variant_sku, type, change_qty, balance_after, reference, notes, source, user_id
+            product_id, variant_sku, type, change_qty, balance_after, reference, notes, quantity_before, source, user_id, branch_id
           )
-          VALUES (?, ?, 'Branch Transfer', ?, 0, ?, ?, 'branch_push', ?)
+          VALUES
+            (?, ?, 'Branch Transfer Out', ?, ?, ?, ?, ?, 'branch_push', ?, ?),
+            (?, ?, 'Branch Transfer', ?, ?, ?, ?, ?, 'branch_push', ?, ?)
         `, [
-          pId,
-          variant?.sku || variant?.model_name || 'DEFAULT',
-          qty,
-          `${fromBranch.name} -> ${toBranch.name}`,
-          `Transferred ${qty} unit(s) of ${product.name}${variant?.model_name ? ` (${variant.model_name})` : ''} from ${fromBranch.name} to ${toBranch.name}`,
-          req.user?.id || null
+          pId, skuVal, -qty, fromAfter, ref, `Transferred ${qty} unit(s) of ${label} out to ${toBranch.name}`, fromBefore, req.user?.id || null, fromBranchId,
+          pId, skuVal, qty, toAfter, ref, `Received ${qty} unit(s) of ${label} from ${fromBranch.name}`, toBefore, req.user?.id || null, toBranchId
         ]);
       } catch (tErr) {
         console.warn('Transfer transaction log skipped:', tErr.message);

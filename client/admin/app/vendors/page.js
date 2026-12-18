@@ -338,9 +338,10 @@ export default function AdminVendorsPage() {
 
   const loadProducts = async (branchId = selectedBranchId) => {
     try {
-      const targetBranch = isSuperAdmin
-        ? (branchId && branchId !== 'all' ? branchId : null)
-        : (adminUser?.branch_id || null);
+      const mainBr = branches.find(b => String(b.code || '').toUpperCase() === 'MAIN' || Number(b.id) === 1);
+      const targetBranch = !isSuperAdmin
+        ? (adminUser?.branch_id || null)
+        : (branchId && branchId !== 'all' ? branchId : (mainBr?.id || 1));
       const params = { limit: 1000, view: 'summary' };
       if (targetBranch) params.branch_id = targetBranch;
       const res = await getAdminProducts(params);
@@ -491,6 +492,7 @@ export default function AdminVendorsPage() {
     }
     const params = new URLSearchParams();
     params.set('from', 'vendor_bill');
+    params.set('branch_id', String(billBranchId()));
     if (billForm.vendor_id) params.set('vendor_id', String(billForm.vendor_id));
     if (prefillName && typeof prefillName === 'string' && prefillName.trim()) {
       params.set('product_name', prefillName.trim());
@@ -617,7 +619,11 @@ export default function AdminVendorsPage() {
       const res = await getNextPurchaseBillNumber();
       number = res?.bill_number || '';
     } catch (_) {}
-    const defaultBranch = isSuperAdmin ? (selectedBranchId !== 'all' ? Number(selectedBranchId) : 1) : (Number(userBranchId) || 1);
+    const mainBr = branches.find(b => String(b.code || '').toUpperCase() === 'MAIN' || Number(b.id) === 1);
+    const defaultBranch = isSuperAdmin
+      ? (selectedBranchId !== 'all' ? Number(selectedBranchId) : Number(mainBr?.id || 1))
+      : (Number(userBranchId) || Number(mainBr?.id || 1));
+    loadProducts(String(defaultBranch));
     setBillForm({
       ...emptyBillForm,
       vendor_id: vendorId ? String(vendorId) : '',
@@ -632,7 +638,6 @@ export default function AdminVendorsPage() {
     setBillError('');
     reverseScanStockAdjustments();
     resetScanState();
-    if (products.length === 0) loadProducts();
     await resetBillForm(vendorId);
     setIsBillModalOpen(true);
   };
@@ -643,10 +648,14 @@ export default function AdminVendorsPage() {
     setBillError('');
     reverseScanStockAdjustments();
     resetScanState();
-    if (products.length === 0) loadProducts();
     try {
       const detail = await getAdminPurchaseBillById(id);
       setEditingBill(detail);
+      if (detail?.branch_id) {
+        loadProducts(String(detail.branch_id));
+      } else if (products.length === 0) {
+        loadProducts();
+      }
 
       // On the Edit Bill screen: combine multiple variant/model lines of the same
       // catalog product into ONE unified product card, while keeping individual
@@ -834,6 +843,7 @@ export default function AdminVendorsPage() {
     const nextBranch = Number(value) || 1;
     if (nextBranch === Number(billForm.branch_id)) return;
     reverseScanStockAdjustments();
+    loadProducts(String(nextBranch));
     setBillForm(prev => ({
       ...prev,
       branch_id: nextBranch,
@@ -1221,6 +1231,7 @@ export default function AdminVendorsPage() {
       });
       appliedQty = newItem.quantity;
       bumpLocalProductStock(newItem.product_id, newItem.variant_id, appliedQty);
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('np_inventory_updated'));
       if (stockRes && typeof stockRes.stock === 'number') {
         setScanResult(prev => prev
           ? { ...prev, stock: stockRes.stock, branch_stock: stockRes.branch_stock ?? prev.branch_stock }
@@ -1583,6 +1594,7 @@ export default function AdminVendorsPage() {
       }
       scanStockRef.current = [];
       setIsBillModalOpen(false);
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('np_inventory_updated'));
       refreshAll();
     } catch (err) {
       setBillError(err.message || 'Failed to save purchase bill');
@@ -1741,6 +1753,7 @@ export default function AdminVendorsPage() {
       const updated = await confirmAdminPurchaseBill(bill.id);
       showToast('Purchase bill confirmed and stock updated.');
       setSelectedBill(prev => prev && prev.id === bill.id ? { ...prev, ...updated } : prev);
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('np_inventory_updated'));
       refreshAll();
     } catch (err) {
       showToast(err.message || 'Failed to confirm purchase bill', 'error');
@@ -1754,6 +1767,7 @@ export default function AdminVendorsPage() {
       await deleteAdminPurchaseBill(bill.id);
       showToast('Purchase bill deleted.');
       if (selectedBill?.id === bill.id) setSelectedBill(null);
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('np_inventory_updated'));
       refreshAll();
     } catch (err) {
       showToast(err.message || 'Failed to delete purchase bill', 'error');

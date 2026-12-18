@@ -1,9 +1,84 @@
 /**
  * Shared branch-isolation and branch-level stock helpers.
- * Ensures Main Branch (id = 1) stock sits in products / product_variants,
- * while regional branches (id > 1, e.g. Manali) keep stock strictly inside
- * branch_stocks and branch_variant_stocks without mutating Main Branch.
+ * Dynamically resolves the Main Store (code = 'MAIN') so Main stock lives in
+ * products / product_variants while every regional branch keeps stock strictly
+ * inside branch_stocks and branch_variant_stocks without mutating Main Store.
  */
+
+const MAIN_BRANCH_CACHE_TTL_MS = 60 * 1000;
+let mainBranchCache = { id: null, expiresAt: 0 };
+
+function invalidateMainBranchCache() {
+  mainBranchCache = { id: null, expiresAt: 0 };
+}
+
+/**
+ * Dynamically resolves the Main Store branch ID (UPPER(code) = 'MAIN').
+ * Falls back safely to 1 when no branches row exists or during unit tests.
+ */
+async function getMainBranchId(db) {
+  if (mainBranchCache.id && Date.now() < mainBranchCache.expiresAt) {
+    return mainBranchCache.id;
+  }
+  if (!db || typeof db.query !== 'function') {
+    return 1;
+  }
+  try {
+    const rows = await db.query(
+      "SELECT id FROM branches WHERE UPPER(code) = 'MAIN' ORDER BY id ASC LIMIT 1"
+    );
+    const resolved = rows && rows.length > 0 && Number(rows[0].id) > 0
+      ? parseInt(rows[0].id, 10)
+      : 1;
+    mainBranchCache = { id: resolved, expiresAt: Date.now() + MAIN_BRANCH_CACHE_TTL_MS };
+    return resolved;
+  } catch (err) {
+    return mainBranchCache.id || 1;
+  }
+}
+
+/**
+ * Returns true if the supplied branchId represents any regional (non-Main) branch.
+ */
+async function isRegionalBranchId(branchId, db) {
+  if (branchId === undefined || branchId === null || branchId === '' || branchId === 'all') {
+    return false;
+  }
+  const parsed = parseInt(branchId, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return false;
+  const mainId = await getMainBranchId(db);
+  return parsed !== mainId;
+}
+
+/**
+ * Checks whether a product row is visible and permitted inside targetBranchId.
+ * Regional-exclusive products are visible only in their owning branch (or where explicitly active in branch_stocks).
+ */
+async function isProductVisibleInBranch(db, productRow, branchId = null) {
+  if (!productRow || !db || typeof db.query !== 'function') return false;
+  const mainBranchId = await getMainBranchId(db);
+  const parsed = branchId ? parseInt(branchId, 10) : NaN;
+  const targetId = Number.isFinite(parsed) && parsed > 0 ? parsed : mainBranchId;
+  const prodId = productRow.product_id || productRow.id;
+  const ownerRaw = productRow.product_branch_id !== undefined ? productRow.product_branch_id : productRow.branch_id;
+  const ownerId = ownerRaw ? parseInt(ownerRaw, 10) : mainBranchId;
+
+  if (targetId === mainBranchId) {
+    if (ownerId === mainBranchId) return true;
+    const rows = await db.query(
+      'SELECT is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? AND is_active = 1 LIMIT 1',
+      [mainBranchId, prodId]
+    );
+    return rows.length > 0;
+  }
+
+  if (ownerId === targetId) return true;
+  const rows = await db.query(
+    'SELECT is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? AND is_active = 1 LIMIT 1',
+    [targetId, prodId]
+  );
+  return rows.length > 0;
+}
 
 function createHttpError(message, statusCode = 400) {
   const err = new Error(message);
@@ -48,12 +123,13 @@ function assertBranchAccess(req, recordBranchId) {
  * Ensures branch_stocks visibility rows exist across regional branches.
  * The owning branch gets is_active = 1; all other regional branches start hidden (is_active = 0).
  */
-async function syncBranchVisibilityOnCreate(db, productId, ownerBranchId = 1, initialStock = 0) {
+async function syncBranchVisibilityOnCreate(db, productId, ownerBranchId = null, initialStock = 0) {
   if (!productId || !db || typeof db.query !== 'function') return;
-  const ownerId = parseInt(ownerBranchId, 10) || 1;
+  const mainBranchId = await getMainBranchId(db);
+  const ownerId = parseInt(ownerBranchId || mainBranchId, 10) || mainBranchId;
   const safeInitial = Math.max(0, parseInt(initialStock, 10) || 0);
 
-  if (ownerId > 1) {
+  if (ownerId !== mainBranchId) {
     await db.query(
       `INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)
        VALUES (?, ?, ?, 5, 1)
@@ -67,7 +143,8 @@ async function syncBranchVisibilityOnCreate(db, productId, ownerBranchId = 1, in
 
   try {
     const regionalBranches = await db.query(
-      "SELECT id FROM branches WHERE UPPER(CODE) <> 'MAIN' ORDER BY id ASC"
+      "SELECT id FROM branches WHERE id <> ? AND UPPER(code) <> 'MAIN' ORDER BY id ASC",
+      [mainBranchId]
     );
     for (const branch of regionalBranches) {
       if (Number(branch.id) === ownerId) continue;
@@ -84,12 +161,13 @@ async function syncBranchVisibilityOnCreate(db, productId, ownerBranchId = 1, in
 }
 
 /**
- * Adjusts variant and product stock strictly inside a regional branch (branch_id > 1)
+ * Adjusts variant and product stock strictly inside a regional branch (branch_id !== mainBranchId)
  * via branch_variant_stocks and branch_stocks without altering Main Branch quantities.
  */
 async function adjustRegionalBranchStock(tx, { targetBranchId, productId, variantId = null, signedQty = 0 }) {
-  const bId = parseInt(targetBranchId, 10) || 1;
-  if (!(bId > 1) || !productId) return null;
+  const mainBranchId = await getMainBranchId(tx);
+  const bId = parseInt(targetBranchId || mainBranchId, 10) || mainBranchId;
+  if (bId === mainBranchId || !productId) return null;
 
   let before = 0;
   let after = 0;
@@ -99,7 +177,24 @@ async function adjustRegionalBranchStock(tx, { targetBranchId, productId, varian
       'SELECT id, stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? FOR UPDATE',
       [bId, productId, variantId]
     );
-    before = existingBvs.length > 0 ? (parseInt(existingBvs[0].stock, 10) || 0) : 0;
+    if (existingBvs.length > 0) {
+      before = parseInt(existingBvs[0].stock, 10) || 0;
+    } else {
+      // Single-variant fallback: if stock exists in branch_stocks before any bvs row was seeded,
+      // carry it forward so the first deduction does not zero out valid branch_stocks stock.
+      const countRows = await tx.query(
+        'SELECT COUNT(*) AS cnt FROM product_variants WHERE product_id = ?',
+        [productId]
+      );
+      if (Number(countRows[0]?.cnt || 0) === 1) {
+        const bsFallback = await tx.query(
+          'SELECT stock FROM branch_stocks WHERE branch_id = ? AND product_id = ? FOR UPDATE',
+          [bId, productId]
+        );
+        before = bsFallback.length > 0 ? Math.max(0, parseInt(bsFallback[0].stock, 10) || 0) : 0;
+      }
+    }
+
     after = Math.max(0, before + signedQty);
     await tx.query(
       `INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock, is_active)
@@ -138,6 +233,10 @@ async function adjustRegionalBranchStock(tx, { targetBranchId, productId, varian
 }
 
 module.exports = {
+  getMainBranchId,
+  invalidateMainBranchCache,
+  isRegionalBranchId,
+  isProductVisibleInBranch,
   createHttpError,
   resolveRequestBranchId,
   assertBranchAccess,

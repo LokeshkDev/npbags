@@ -11,6 +11,8 @@ const {
   itemAppliedQty
 } = require('../utils/purchaseStock');
 const {
+  getMainBranchId,
+  isProductVisibleInBranch,
   resolveRequestBranchId,
   assertBranchAccess,
   syncBranchVisibilityOnCreate,
@@ -145,31 +147,39 @@ async function generateBillNumber(tx) {
   return `PB-${Date.now()}`;
 }
 
-async function resolveProductForItem(tx, item, vendorId, userId, targetBranchId = 1) {
-  const branchId = Math.max(1, parseInt(targetBranchId, 10) || 1);
-  const isRegional = branchId > 1;
+async function resolveProductForItem(tx, item, vendorId, userId, targetBranchId = null) {
+  const mainBranchId = await getMainBranchId(tx);
+  const branchId = Math.max(1, parseInt(targetBranchId || mainBranchId, 10) || mainBranchId);
+  const isRegional = branchId !== mainBranchId;
   let productId = item.product_id || item.id || null;
   let product = null;
   const scannedBarcode = normalizeScanCode(item.scanned_barcode || item.barcode || '');
 
   if (productId) {
     const rows = await tx.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
-    if (rows.length > 0) product = rows[0];
+    if (rows.length > 0) {
+      const visible = await isProductVisibleInBranch(tx, rows[0], branchId);
+      if (!visible) {
+        throw httpError(`Product "${rows[0].name}" belongs to another branch and cannot be updated here unless pushed to this branch.`, 403);
+      }
+      product = rows[0];
+    }
   }
 
   if (!product && item.product_name) {
-    // Prefer a product belonging to the target branch or shared catalog
+    // Only match a product owned by or explicitly active in the target branch
     const rows = await tx.query(
       `SELECT * FROM products
-       WHERE (LOWER(name) = LOWER(?) OR LOWER(slug) = LOWER(?))
-         AND (branch_id IS NULL OR branch_id = ? OR EXISTS (
-           SELECT 1 FROM branch_stocks bs WHERE bs.product_id = products.id AND bs.branch_id = ? AND bs.is_active = 1
-         ))
-       ORDER BY CASE WHEN branch_id = ? THEN 0 ELSE 1 END, id ASC
-       LIMIT 1`,
-      [String(item.product_name).trim(), slugify(String(item.product_name), { lower: true, strict: true }), branchId, branchId, branchId]
+       WHERE LOWER(name) = LOWER(?) OR LOWER(slug) = LOWER(?)
+       ORDER BY CASE WHEN branch_id = ? THEN 0 ELSE 1 END, id ASC`,
+      [String(item.product_name).trim(), slugify(String(item.product_name), { lower: true, strict: true }), branchId]
     );
-    if (rows.length > 0) product = rows[0];
+    for (const candidate of rows) {
+      if (await isProductVisibleInBranch(tx, candidate, branchId)) {
+        product = candidate;
+        break;
+      }
+    }
   }
 
   if (!product && scannedBarcode) {
@@ -177,10 +187,15 @@ async function resolveProductForItem(tx, item, vendorId, userId, targetBranchId 
       `SELECT p.* FROM product_barcodes pb
        JOIN products p ON pb.product_id = p.id
        WHERE pb.barcode = ? AND pb.status = 'active'
-       LIMIT 1`,
-      [scannedBarcode]
+       ORDER BY CASE WHEN p.branch_id = ? THEN 0 ELSE 1 END, p.id ASC`,
+      [scannedBarcode, branchId]
     );
-    if (rows.length > 0) product = rows[0];
+    for (const candidate of rows) {
+      if (await isProductVisibleInBranch(tx, candidate, branchId)) {
+        product = candidate;
+        break;
+      }
+    }
   }
 
   if (!product && !item.product_name && scannedBarcode) {
@@ -241,7 +256,7 @@ async function resolveProductForItem(tx, item, vendorId, userId, targetBranchId 
     }
   }
 
-  const canMutateMasterMetadata = !isRegional || Number(product.branch_id || 1) === branchId;
+  const canMutateMasterMetadata = !isRegional || Number(product.branch_id || mainBranchId) === branchId;
 
   let variantId = item.variant_id ? parseInt(item.variant_id, 10) : null;
   let variantInfo = item.variant_info || null;
@@ -587,8 +602,9 @@ async function recordPurchaseInventoryTx(tx, {
 
 async function applyStockForBill(tx, bill, items, direction, userId) {
   const legacyFull = isLegacyFullyAppliedBill(bill, items);
-  const targetBranchId = Math.max(1, parseInt(bill && bill.branch_id ? bill.branch_id : 1, 10) || 1);
-  const isRegionalBranch = targetBranchId > 1;
+  const mainBranchId = await getMainBranchId(tx);
+  const targetBranchId = Math.max(1, parseInt(bill && bill.branch_id ? bill.branch_id : mainBranchId, 10) || mainBranchId);
+  const isRegionalBranch = targetBranchId !== mainBranchId;
 
   for (const item of items) {
     if (!item.product_id) continue;
@@ -667,7 +683,7 @@ async function applyStockForBill(tx, bill, items, direction, userId) {
         deltaQty,
         before,
         userId,
-        branchId: 1
+        branchId: mainBranchId
       });
       continue;
     }
@@ -698,7 +714,7 @@ async function applyStockForBill(tx, bill, items, direction, userId) {
       continue;
     }
 
-    // Main branch (branch_id === 1): mutate product_variants.stock_quantity & products.stock ONLY
+    // Main branch: mutate product_variants.stock_quantity & products.stock ONLY
     const before = parseInt(variant.stock_quantity, 10) || 0;
     const after = Math.max(0, before + signedQty);
     await tx.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [after, variant.id]);
@@ -719,7 +735,7 @@ async function applyStockForBill(tx, bill, items, direction, userId) {
       color: variant.color_name || null,
       before,
       userId,
-      branchId: 1
+      branchId: mainBranchId
     });
   }
 }
@@ -1180,8 +1196,9 @@ async function getPurchaseBillById(req, res, next) {
 
     const bill = rows[0];
     assertBranchAccess(req, bill.branch_id);
-    const billBranchId = Math.max(1, parseInt(bill.branch_id || 1, 10) || 1);
-    const isRegionalBill = billBranchId > 1;
+    const mainBranchId = await getMainBranchId({ query });
+    const billBranchId = Math.max(1, parseInt(bill.branch_id || mainBranchId, 10) || mainBranchId);
+    const isRegionalBill = billBranchId !== mainBranchId;
 
     const [items, payments] = await Promise.all([
       query(
@@ -1241,7 +1258,8 @@ async function createPurchaseBill(req, res, next) {
     }
 
     const userId = req.user ? req.user.id : null;
-    const assignedBranchId = resolveRequestBranchId(req, req.body.branch_id, 1);
+    const mainBranchId = await getMainBranchId({ query });
+    const assignedBranchId = resolveRequestBranchId(req, req.body.branch_id, mainBranchId);
 
     const result = await withTransaction(async (tx) => {
       const vendors = await tx.query('SELECT * FROM vendors WHERE id = ?', [vendor_id]);
@@ -1308,7 +1326,7 @@ async function createPurchaseBill(req, res, next) {
           ...lineCosting
         });
 
-        const canMutateProductRow = assignedBranchId === 1 || Number(resolved.product_branch_id || 1) === assignedBranchId;
+        const canMutateProductRow = assignedBranchId === mainBranchId || Number(resolved.product_branch_id || mainBranchId) === assignedBranchId;
         if (canMutateProductRow && (purchaseRate || rateValue)) {
           const currentRateRows = await tx.query('SELECT purchased_rate FROM products WHERE id = ?', [resolved.product_id]);
           const oldRate = currentRateRows[0]?.purchased_rate ?? null;
@@ -1479,7 +1497,8 @@ async function updatePurchaseBill(req, res, next) {
       const existing = bills[0];
       assertBranchAccess(req, existing.branch_id);
       if (existing.status === 'cancelled') throw httpError('Cancelled purchase bills cannot be edited.', 400);
-      const targetBranchId = resolveRequestBranchId(req, branch_id || existing.branch_id, existing.branch_id || 1);
+      const mainBranchId = await getMainBranchId(tx);
+      const targetBranchId = resolveRequestBranchId(req, branch_id || existing.branch_id, existing.branch_id || mainBranchId);
 
       const billNo = (bill_number || existing.bill_number).trim();
       const duplicate = await tx.query('SELECT id FROM purchase_bills WHERE bill_number = ? AND id <> ? LIMIT 1', [billNo, id]);
@@ -1548,7 +1567,7 @@ async function updatePurchaseBill(req, res, next) {
           ...lineCosting
         });
 
-        const canMutateProductRow = targetBranchId === 1 || Number(resolved.product_branch_id || 1) === targetBranchId;
+        const canMutateProductRow = targetBranchId === mainBranchId || Number(resolved.product_branch_id || mainBranchId) === targetBranchId;
         if (canMutateProductRow && (purchaseRate || rateValue || item.purchase_rate_alias)) {
           const currentRateRows = await tx.query('SELECT purchased_rate FROM products WHERE id = ?', [resolved.product_id]);
           const oldRate = currentRateRows[0]?.purchased_rate ?? null;

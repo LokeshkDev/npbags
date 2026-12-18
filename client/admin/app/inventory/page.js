@@ -22,11 +22,11 @@ import {
 export default function AdminInventoryPage() {
   const { adminUser } = useAdminAuth();
   const isSuperAdmin = !adminUser || adminUser.role === 'admin';
-  const userBranchId = adminUser?.branch_id ? String(adminUser.branch_id) : '3';
+  const userBranchId = adminUser?.branch_id ? String(adminUser.branch_id) : '';
 
   const [activeTab, setActiveTab] = useState(isSuperAdmin ? 'stock' : 'branch_stock'); // 'stock' | 'branch_stock' | 'audit'
   const [branches, setBranches] = useState([]);
-  const [selectedBranchId, setSelectedBranchId] = useState(userBranchId);
+  const [selectedBranchId, setSelectedBranchId] = useState(userBranchId || 'all');
   const [branchStocks, setBranchStocks] = useState([]);
   const [loadingBranchStocks, setLoadingBranchStocks] = useState(false);
   const [editingBranchStockId, setEditingBranchStockId] = useState(null);
@@ -392,6 +392,12 @@ export default function AdminInventoryPage() {
     }
   }, [activeTab, selectedBranchId]);
 
+  const emitInventoryUpdated = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('np_inventory_updated'));
+    }
+  };
+
   const handleSaveBranchStock = async (productId) => {
     const newStock = parseInt(editingBranchStockVal, 10);
     if (Number.isNaN(newStock) || newStock < 0) {
@@ -403,6 +409,7 @@ export default function AdminInventoryPage() {
       alert('✅ Branch stock quantity updated successfully.');
       setEditingBranchStockId(null);
       loadBranchStocksData(selectedBranchId);
+      emitInventoryUpdated();
     } catch (err) {
       alert(`Could not update stock: ${err.message || 'Server error'}`);
     }
@@ -413,6 +420,7 @@ export default function AdminInventoryPage() {
       const newStatus = item.is_active === 0 ? 1 : 0;
       await updateAdminBranchProductStock(selectedBranchId, item.product_id, { is_active: newStatus });
       loadBranchStocksData(selectedBranchId);
+      emitInventoryUpdated();
     } catch (err) {
       alert(`Could not toggle visibility: ${err.message || 'Server error'}`);
     }
@@ -442,6 +450,7 @@ export default function AdminInventoryPage() {
       const res = await pushAdminStockToMainBranch(selectedBranchId, item.product_id, { quantity: qty });
       alert(res?.message || `🚀 Transferred ${qty} unit(s) of "${item.product_name}" to Main Branch!`);
       loadBranchStocksData(selectedBranchId);
+      emitInventoryUpdated();
     } catch (err) {
       alert(`Could not transfer stock: ${err.message || 'Server error'}`);
     }
@@ -457,14 +466,19 @@ export default function AdminInventoryPage() {
     if (!adjustModalItem) return;
     setAdjusting(true);
     try {
+      const mainBrId = branches.find(b => String(b.code || '').toUpperCase() === 'MAIN')?.id || 1;
+      const targetBranch = isSuperAdmin
+        ? (selectedBranchId && selectedBranchId !== 'all' ? Number(selectedBranchId) : mainBrId)
+        : (Number(userBranchId) || mainBrId);
       await adjustAdminVariantStock({
         variant_id: adjustModalItem.id,
         new_stock: parseInt(newStockVal, 10),
         reason: adjustReason.trim() || 'Manual Adjustment',
-        branch_id: Number(isSuperAdmin ? selectedBranchId : userBranchId) || 1
+        branch_id: targetBranch
       });
       setAdjustModalItem(null);
       loadStock();
+      emitInventoryUpdated();
       alert('✓ Stock quantity updated and recorded in audit log!');
     } catch (err) {
       alert(`Error updating stock: ${err.message}`);

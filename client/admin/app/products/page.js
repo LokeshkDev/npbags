@@ -85,7 +85,8 @@ export default function AdminProductsPage() {
   const userBranchId = adminUser?.branch_id ? String(adminUser.branch_id) : '';
 
   const [branches, setBranches] = useState([]);
-  const [selectedBranchId, setSelectedBranchId] = useState('3');
+  const [activeCatalogBranchId, setActiveCatalogBranchId] = useState('');
+  const [selectedBranchId, setSelectedBranchId] = useState('');
   const [branchStockQty, setBranchStockQty] = useState('0');
   const [isBranchActive, setIsBranchActive] = useState(false);
   const [isUpdatingBranchStock, setIsUpdatingBranchStock] = useState(false);
@@ -414,8 +415,27 @@ export default function AdminProductsPage() {
     }
   };
 
-  const loadData = () => {
-    getAdminProducts({ limit: 1000, status: 'all' })
+  const mainBranchObj = useMemo(() => {
+    return branches.find(b => String(b.code || '').toUpperCase() === 'MAIN' || Number(b.id) === 1) || branches[0] || { id: 1, name: 'Main Store', code: 'MAIN' };
+  }, [branches]);
+
+  const effectiveCatalogBranchId = !isSuperAdmin && userBranchId
+    ? userBranchId
+    : (activeCatalogBranchId || String(mainBranchObj?.id || 1));
+
+  const isViewingRegionalTab = Boolean(
+    effectiveCatalogBranchId &&
+    mainBranchObj?.id &&
+    String(effectiveCatalogBranchId) !== String(mainBranchObj.id)
+  );
+
+  const loadData = (branchOverride = null) => {
+    const targetBranch = branchOverride || effectiveCatalogBranchId;
+    const params = { limit: 1000, status: 'all' };
+    if (targetBranch && targetBranch !== 'all') {
+      params.branch_id = targetBranch;
+    }
+    getAdminProducts(params)
       .then(data => {
         const list = data?.products || (Array.isArray(data) ? data : []);
         setProducts(Array.isArray(list) ? list : []);
@@ -451,23 +471,25 @@ export default function AdminProductsPage() {
     }
   };
 
-  // Load branches
+  // Load branches dynamically and default Super Admin tab to Main Store (code = MAIN)
   useEffect(() => {
     getAdminBranches()
       .then(res => {
         if (res && Array.isArray(res.branches)) {
           setBranches(res.branches);
-          const regional = res.branches.find(b => b.code !== 'MAIN') || res.branches[0];
+          const mainBr = res.branches.find(b => String(b.code || '').toUpperCase() === 'MAIN') || res.branches[0];
+          const regional = res.branches.find(b => String(b.code || '').toUpperCase() !== 'MAIN') || mainBr;
+          setActiveCatalogBranchId(prev => prev || (!isSuperAdmin && userBranchId ? userBranchId : String(mainBr?.id || 1)));
           if (regional) {
-            setSelectedBranchId(String(regional.id));
+            setSelectedBranchId(prev => prev || String(regional.id));
           }
         }
       })
       .catch(err => console.warn('Failed to load branches:', err));
-  }, []);
+  }, [isSuperAdmin, userBranchId]);
 
   const selectedBranchObj = useMemo(() => {
-    return branches.find(b => String(b.id) === String(selectedBranchId)) || { id: 3, name: 'Manali Branch', code: 'MANALI' };
+    return branches.find(b => String(b.id) === String(selectedBranchId)) || branches.find(b => String(b.code || '').toUpperCase() !== 'MAIN') || { id: Number(selectedBranchId) || 0, name: 'Regional Branch', code: '' };
   }, [branches, selectedBranchId]);
 
   const handleBranchSelectChange = (branchId) => {
@@ -548,9 +570,10 @@ export default function AdminProductsPage() {
   };
 
   useEffect(() => {
-    loadData();
+    if (!adminUser) return;
+    loadData(effectiveCatalogBranchId);
     const handleRefresh = () => {
-      loadData();
+      loadData(effectiveCatalogBranchId);
     };
     window.addEventListener('np_inventory_updated', handleRefresh);
     window.addEventListener('np_product_updated', handleRefresh);
@@ -558,7 +581,7 @@ export default function AdminProductsPage() {
       window.removeEventListener('np_inventory_updated', handleRefresh);
       window.removeEventListener('np_product_updated', handleRefresh);
     };
-  }, []);
+  }, [effectiveCatalogBranchId, Boolean(adminUser)]);
 
   // Read "Add Product" intent coming from Categories page or Vendor Purchase Bill
   useEffect(() => {
@@ -570,8 +593,13 @@ export default function AdminProductsPage() {
       const vId = params.get('vendor_id') || '';
       const pName = params.get('product_name') || '';
       const bCode = params.get('barcode') || '';
-      setVendorBillContext({ vendor_id: vId, product_name: pName, barcode: bCode });
-      openAddModal(null, { vendor_id: vId, name: pName, barcode: bCode });
+      const urlBranchId = params.get('branch_id') || '';
+      if (urlBranchId) {
+        setActiveCatalogBranchId(urlBranchId);
+        setSelectedBranchId(urlBranchId);
+      }
+      setVendorBillContext({ vendor_id: vId, product_name: pName, barcode: bCode, branch_id: urlBranchId });
+      openAddModal(null, { vendor_id: vId, name: pName, barcode: bCode, branch_id: urlBranchId });
       if (bCode) {
         setTimeout(() => {
           handleBarcodeScanned(bCode);
@@ -619,6 +647,10 @@ export default function AdminProductsPage() {
       ? categories.find(c => String(c.id) === String(presetCategoryId))
       : null;
     const firstCat = presetCat || categories[0];
+    const createBranchId = extraDefaults.branch_id || effectiveCatalogBranchId;
+    const isRegionalCreate = Boolean(
+      createBranchId && mainBranchObj?.id && String(createBranchId) !== String(mainBranchObj.id)
+    );
     setFormData({
       name: extraDefaults.name || '',
       slug: extraDefaults.name ? extraDefaults.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : '',
@@ -643,11 +675,11 @@ export default function AdminProductsPage() {
       seo_title: '',
       seo_description: '',
       seo_keywords: '',
-      is_featured: true,
+      is_featured: !isRegionalCreate,
       is_new_arrival: false,
       is_best_selling: false,
       is_active: true,
-      is_online: true,
+      is_online: !isRegionalCreate,
       vendor_id: extraDefaults.vendor_id || '',
       purchase_price: '',
       purchased_rate: '',
@@ -659,7 +691,7 @@ export default function AdminProductsPage() {
       landing_margin: ''
     });
     setBranchStockQty('0');
-    setIsBranchActive(false);
+    setIsBranchActive(isRegionalCreate);
     setSelectedFile(null);
     setSelectedExistingCoverUrl('');
     setModalOpen(true);
@@ -694,7 +726,12 @@ export default function AdminProductsPage() {
     setScanStatus(null);
     setDetectedProduct(null);
     setScanLoading(false);
-    const targetBranchId = selectedBranchId || '3';
+    const targetBranchId = !isSuperAdmin && userBranchId
+      ? userBranchId
+      : (isViewingRegionalTab ? effectiveCatalogBranchId : (selectedBranchId || effectiveCatalogBranchId));
+    if (isSuperAdmin && isViewingRegionalTab) {
+      setSelectedBranchId(effectiveCatalogBranchId);
+    }
     const activeBranchStocks = Array.isArray(p.branch_stocks) ? p.branch_stocks : [];
     const currentBranchStock = activeBranchStocks.find(bs => String(bs.branch_id) === String(targetBranchId));
     if (currentBranchStock) {
@@ -1520,10 +1557,20 @@ export default function AdminProductsPage() {
     data.set('is_active', formData.is_active ? '1' : '0');
     data.set('is_online', formData.is_online ? '1' : '0');
 
-    if (isSuperAdmin && selectedBranchId) {
+    if (!editingProduct) {
+      const targetCreateBranch = String(
+        vendorBillContext?.branch_id || (!isSuperAdmin && userBranchId ? userBranchId : effectiveCatalogBranchId) || mainBranchObj?.id || 1
+      );
+      const isRegionalTarget = Boolean(mainBranchObj?.id && targetCreateBranch !== String(mainBranchObj.id));
+      data.set('branch_id', targetCreateBranch);
+      data.set('branch_stock', isRegionalTarget ? String(branchStockQty || '0') : '0');
+      data.set('is_branch_active', isRegionalTarget ? (isBranchActive ? '1' : '0') : '1');
+    } else if (isSuperAdmin && isViewingRegionalTab && selectedBranchId) {
       data.set('branch_id', String(selectedBranchId));
       data.set('branch_stock', String(branchStockQty || '0'));
       data.set('is_branch_active', isBranchActive ? '1' : '0');
+    } else if (!isSuperAdmin && userBranchId) {
+      data.set('branch_id', String(userBranchId));
     }
 
     data.append('variants', JSON.stringify(variants));
@@ -1836,7 +1883,7 @@ export default function AdminProductsPage() {
               <button
                 type="button"
                 className="admin-btn admin-btn-primary"
-                onClick={openAddModal}
+                onClick={() => openAddModal()}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}
               >
                 <Icon name="plus" size={16} />
@@ -1844,6 +1891,61 @@ export default function AdminProductsPage() {
               </button>
             </div>
           </div>
+
+          {/* Branch-Wise Catalog Tabs (Main Branch Super Admin switches branch views; branch accounts see their branch badge) */}
+          {branches.length > 0 && (
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '14px', flexWrap: 'wrap', alignItems: 'center', padding: '10px 14px', background: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+              <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em', marginRight: '4px' }}>
+                🏢 Branch View:
+              </span>
+              {isSuperAdmin ? (
+                branches.map(b => {
+                  const isActiveTab = String(effectiveCatalogBranchId) === String(b.id);
+                  const isMain = String(b.code || '').toUpperCase() === 'MAIN' || String(b.id) === String(mainBranchObj?.id);
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveCatalogBranchId(String(b.id));
+                        if (!isMain) setSelectedBranchId(String(b.id));
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '7px 14px',
+                        borderRadius: '8px',
+                        fontSize: '12.5px',
+                        fontWeight: isActiveTab ? 800 : 600,
+                        border: isActiveTab ? '1.5px solid #0284c7' : '1px solid #cbd5e1',
+                        background: isActiveTab ? (isMain ? '#0f172a' : '#0284c7') : '#f8fafc',
+                        color: isActiveTab ? '#ffffff' : '#334155',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span>{b.name}</span>
+                      <span style={{
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        padding: '1px 6px',
+                        borderRadius: '6px',
+                        background: isActiveTab ? 'rgba(255,255,255,0.2)' : '#e2e8f0',
+                        color: isActiveTab ? '#ffffff' : '#475569'
+                      }}>
+                        {b.code}
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <span style={{ padding: '5px 12px', borderRadius: '8px', background: '#e0f2fe', color: '#0369a1', fontSize: '12.5px', fontWeight: 800 }}>
+                  {branches.find(b => String(b.id) === String(effectiveCatalogBranchId))?.name || 'Your Branch'}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Department Quick Filter Tabs */}
           <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap', alignItems: 'center' }}>

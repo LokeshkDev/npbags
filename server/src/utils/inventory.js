@@ -1,206 +1,207 @@
 /**
- * Inventory Management & Omnichannel Stock Synchronization Service
- * Updates variant quantities, master stock, godowns, and logs to inventory_transactions.
- * For NP Grand Shopping
+ * Inventory Management & Omnichannel Branch-Scoped Stock Service
+ * Routes Main Store stock through products / product_variants / godowns and
+ * routes any regional branch stock strictly through branch_stocks / branch_variant_stocks,
+ * logging every mutation with its exact branch_id to inventory_transactions.
  */
 
-/**
- * Deducts inventory for an order (POS or Online)
- */
-async function deductInventoryForOrder(items = [], reference = '', pool) {
+const { getMainBranchId, adjustRegionalBranchStock } = require('./branchStock');
+
+function normalizeMatchText(val) {
+  return String(val || '').trim().toLowerCase();
+}
+
+function resolveVariantForItem(variants = [], item = {}) {
+  if (!Array.isArray(variants) || variants.length === 0) return null;
+
+  const variantId = item.variant_id || item.variantId || item.variant?.id || null;
+  const sku = normalizeMatchText(item.sku || item.variant?.sku);
+  const modelName = normalizeMatchText(item.model_name || item.model || item.variant?.model_name);
+  const size = normalizeMatchText(item.size || item.size_name || item.variant?.size_name || item.variant?.size);
+  const color = normalizeMatchText(item.color || item.color_name || item.variant?.color_name || item.variant?.color);
+  const variantInfo = normalizeMatchText(item.variant_info);
+
+  if (variantId) {
+    const byId = variants.find(v => String(v.id) === String(variantId));
+    if (byId) return byId;
+  }
+  if (sku) {
+    const bySku = variants.find(v => normalizeMatchText(v.sku) === sku);
+    if (bySku) return bySku;
+  }
+  if (modelName) {
+    const byModel = variants.find(v => normalizeMatchText(v.model_name) === modelName);
+    if (byModel) return byModel;
+  }
+  if (size && color) {
+    const bySizeColor = variants.find(
+      v => normalizeMatchText(v.size_name) === size && normalizeMatchText(v.color_name) === color
+    );
+    if (bySizeColor) return bySizeColor;
+  }
+  if (color) {
+    const byColor = variants.find(v => normalizeMatchText(v.color_name) === color);
+    if (byColor) return byColor;
+  }
+  if (size) {
+    const bySize = variants.find(v => normalizeMatchText(v.size_name) === size);
+    if (bySize) return bySize;
+  }
+  if (variantInfo) {
+    const infoTokens = variantInfo.split(/[/·|]/).map(s => s.trim()).filter(Boolean);
+    for (const token of infoTokens) {
+      const byInfo = variants.find(v =>
+        normalizeMatchText(v.model_name) === token ||
+        normalizeMatchText(v.sku) === token ||
+        normalizeMatchText(v.color_name) === token
+      );
+      if (byInfo) return byInfo;
+    }
+  }
+  return variants[0];
+}
+
+async function applyOrderInventoryDelta(items = [], reference = '', poolOrOptions = {}, direction = -1, extraOptions = {}) {
   if (!Array.isArray(items) || items.length === 0) return;
+
+  const db = poolOrOptions && typeof poolOrOptions.query === 'function' ? poolOrOptions : extraOptions?.db;
+  if (!db || typeof db.query !== 'function') return;
+
+  const mainBranchId = await getMainBranchId(db);
+  const rawBranchId = extraOptions?.branchId ?? poolOrOptions?.branchId ?? null;
+  const parsedBranch = rawBranchId ? parseInt(rawBranchId, 10) : NaN;
+  const targetBranchId = Number.isFinite(parsedBranch) && parsedBranch > 0 ? parsedBranch : mainBranchId;
+  const isRegional = targetBranchId !== mainBranchId;
+  const txType = direction < 0 ? 'Order Sale' : 'Order Restock';
+  const actionVerb = direction < 0 ? 'Deducted' : 'Restocked';
 
   for (const item of items) {
     const qty = Math.max(1, parseInt(item.quantity || item.qty, 10) || 1);
+    const signedQty = direction < 0 ? -qty : qty;
     const productId = item.product_id || item.id || null;
-    const variantId = item.variant_id || item.variantId || null;
-    const sku = item.sku || null;
+    const sku = item.sku || item.variant?.sku || null;
     const productName = (item.product_name || item.name || '').trim();
-    const size = item.size || item.size_name || null;
-    const color = item.color || item.color_name || null;
-    const modelName = item.model_name || item.model || null;
+    const size = item.size || item.size_name || item.variant?.size_name || item.variant?.size || null;
+    const color = item.color || item.color_name || item.variant?.color_name || item.variant?.color || null;
+
+    if (String(productId || '').startsWith('custom-')) continue;
 
     try {
       let targetProduct = null;
-
-      // 1. Resolve product by string ID (e.g. 'prod-1') or Name
       if (productId) {
-        const rows = await pool.query('SELECT * FROM products WHERE id = ?', [productId]);
+        const rows = await db.query('SELECT * FROM products WHERE id = ?', [productId]);
         if (rows && rows.length > 0) targetProduct = rows[0];
       }
       if (!targetProduct && productName) {
-        const rows = await pool.query('SELECT * FROM products WHERE name = ? OR barcode_short_name = ?', [productName, productName]);
+        const rows = await db.query(
+          'SELECT * FROM products WHERE name = ? OR barcode_short_name = ?',
+          [productName, productName]
+        );
         if (rows && rows.length > 0) targetProduct = rows[0];
       }
 
       if (!targetProduct) continue;
       const pId = targetProduct.id;
 
-      // 2. Resolve & Update product_variants table
-      let variantUpdated = false;
-      let newVariantStock = null;
-      let variantSku = sku || 'DEFAULT';
+      const variants = await db.query('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC', [pId]);
+      const targetVariant = resolveVariantForItem(variants, item);
+      const variantSku = targetVariant?.sku || sku || (size && color ? `${size}-${color}` : 'DEFAULT');
 
-      const variants = await pool.query('SELECT * FROM product_variants WHERE product_id = ?', [pId]);
-      if (variants && variants.length > 0) {
-        let targetVariant = (variantId && variants.find(v => String(v.id) === String(variantId)))
-          || (sku && variants.find(v => v.sku === sku))
-          || (modelName && variants.find(v => v.model_name && String(v.model_name).trim().toLowerCase() === String(modelName).trim().toLowerCase()))
-          || variants.find(v => {
-          if (size && color && String(v.size_name).toLowerCase() === String(size).toLowerCase() && String(v.color_name).toLowerCase() === String(color).toLowerCase()) return true;
-          if (size && String(v.size_name).toLowerCase() === String(size).toLowerCase()) return true;
-          return false;
-        }) || variants[0];
+      let qtyBefore = 0;
+      let balanceAfter = 0;
 
-        variantSku = targetVariant.sku || (size && color ? `${size}-${color}` : 'DEFAULT');
-        const updatedStock = Math.max(0, (targetVariant.stock_quantity || 0) - qty);
-        await pool.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [updatedStock, targetVariant.id]);
-        newVariantStock = updatedStock;
-        variantUpdated = true;
-      }
-
-      // 3. Compute and save master product stock
-      let newTotalStock;
-      if (variantUpdated) {
-        const sumRow = await pool.query('SELECT SUM(stock_quantity) as total FROM product_variants WHERE product_id = ?', [pId]);
-        newTotalStock = sumRow[0]?.total || 0;
-        await pool.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
+      if (isRegional) {
+        // Regional branch: mutate ONLY branch_variant_stocks & branch_stocks (never Main Store)
+        const branchUpdate = await adjustRegionalBranchStock(db, {
+          targetBranchId,
+          productId: pId,
+          variantId: targetVariant ? targetVariant.id : null,
+          signedQty
+        });
+        qtyBefore = branchUpdate?.before ?? 0;
+        balanceAfter = branchUpdate?.after ?? 0;
       } else {
-        const currentStock = parseInt(targetProduct.stock, 10) || 0;
-        newTotalStock = Math.max(0, currentStock - qty);
-        await pool.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
+        // Main Store: update product_variants & products + godown
+        if (targetVariant) {
+          let currentVariantStock = parseInt(targetVariant.stock_quantity, 10) || 0;
+          if (direction < 0 && variants.length === 1 && currentVariantStock === 0 && (parseInt(targetProduct.stock, 10) || 0) > 0) {
+            currentVariantStock = parseInt(targetProduct.stock, 10) || 0;
+          }
+          qtyBefore = currentVariantStock;
+          const updatedStock = Math.max(0, currentVariantStock + signedQty);
+          await db.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [updatedStock, targetVariant.id]);
+          const sumRow = await db.query('SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?', [pId]);
+          const newTotalStock = Math.max(0, parseInt(sumRow[0]?.total || 0, 10));
+          await db.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
+          balanceAfter = updatedStock;
+        } else {
+          qtyBefore = parseInt(targetProduct.stock, 10) || 0;
+          const newTotalStock = Math.max(0, qtyBefore + signedQty);
+          await db.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
+          balanceAfter = newTotalStock;
+        }
+
+        try {
+          if (direction < 0) {
+            await db.query(
+              'UPDATE product_godown_stock SET stock = GREATEST(0, stock - ?) WHERE product_id = ? ORDER BY stock DESC LIMIT 1',
+              [qty, pId]
+            );
+          } else {
+            await db.query(
+              'UPDATE product_godown_stock SET stock = stock + ? WHERE product_id = ? ORDER BY godown_id ASC LIMIT 1',
+              [qty, pId]
+            );
+          }
+        } catch (_) {}
       }
 
-      // 4. Deduct godown stock if present
+      // Log branch-scoped inventory transaction
       try {
-        await pool.query(
-          'UPDATE product_godown_stock SET stock = GREATEST(0, stock - ?) WHERE product_id = ? ORDER BY stock DESC LIMIT 1',
-          [qty, pId]
-        );
-      } catch (_) {}
-
-      // 5. Insert audit log entry
-      try {
-        await pool.query(
-          `INSERT INTO inventory_transactions (product_id, variant_sku, type, change_qty, balance_after, reference, notes, size, color, barcode)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        await db.query(
+          `INSERT INTO inventory_transactions (
+            product_id, variant_sku, type, change_qty, balance_after, reference, notes,
+            size, color, barcode, quantity_before, source, branch_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             pId,
             variantSku,
-            'Order Sale',
-            -qty,
-            newVariantStock !== null ? newVariantStock : newTotalStock,
-            reference || 'ORDER-SALE',
-            `Deducted ${qty} units for order ${reference}`,
+            txType,
+            signedQty,
+            balanceAfter,
+            reference || (direction < 0 ? 'ORDER-SALE' : 'RESTOCK'),
+            `${actionVerb} ${qty} units for order ${reference}`,
             size,
             color,
-            item.barcode || null
+            item.barcode || null,
+            qtyBefore,
+            'order',
+            targetBranchId
           ]
         );
       } catch (_) {}
     } catch (err) {
-      console.warn(`[Inventory] Reduction error:`, err.message);
+      console.warn(`[Inventory] ${actionVerb} error:`, err.message);
     }
   }
 }
 
 /**
- * Restores inventory for an order cancellation or return
+ * Deducts inventory for an order (POS or Online), isolated to the target branch.
  */
-async function restoreInventoryForOrder(items = [], reference = '', pool) {
-  if (!Array.isArray(items) || items.length === 0) return;
+async function deductInventoryForOrder(items = [], reference = '', poolOrOptions = {}, extraOptions = {}) {
+  return applyOrderInventoryDelta(items, reference, poolOrOptions, -1, extraOptions);
+}
 
-  for (const item of items) {
-    const qty = Math.max(1, parseInt(item.quantity || item.qty, 10) || 1);
-    const productId = item.product_id || item.id || null;
-    const variantId = item.variant_id || item.variantId || null;
-    const sku = item.sku || null;
-    const productName = (item.product_name || item.name || '').trim();
-    const size = item.size || item.size_name || null;
-    const color = item.color || item.color_name || null;
-    const modelName = item.model_name || item.model || null;
-
-    try {
-      let targetProduct = null;
-      if (productId) {
-        const rows = await pool.query('SELECT * FROM products WHERE id = ?', [productId]);
-        if (rows && rows.length > 0) targetProduct = rows[0];
-      }
-      if (!targetProduct && productName) {
-        const rows = await pool.query('SELECT * FROM products WHERE name = ? OR barcode_short_name = ?', [productName, productName]);
-        if (rows && rows.length > 0) targetProduct = rows[0];
-      }
-
-      if (!targetProduct) continue;
-      const pId = targetProduct.id;
-
-      let variantUpdated = false;
-      let newVariantStock = null;
-      let variantSku = sku || 'DEFAULT';
-
-      const variants = await pool.query('SELECT * FROM product_variants WHERE product_id = ?', [pId]);
-      if (variants && variants.length > 0) {
-        let targetVariant = (variantId && variants.find(v => String(v.id) === String(variantId)))
-          || (sku && variants.find(v => v.sku === sku))
-          || (modelName && variants.find(v => v.model_name && String(v.model_name).trim().toLowerCase() === String(modelName).trim().toLowerCase()))
-          || variants.find(v => {
-          if (size && color && String(v.size_name).toLowerCase() === String(size).toLowerCase() && String(v.color_name).toLowerCase() === String(color).toLowerCase()) return true;
-          if (size && String(v.size_name).toLowerCase() === String(size).toLowerCase()) return true;
-          return false;
-        }) || variants[0];
-
-        variantSku = targetVariant.sku || (size && color ? `${size}-${color}` : 'DEFAULT');
-        const updatedStock = (targetVariant.stock_quantity || 0) + qty;
-        await pool.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [updatedStock, targetVariant.id]);
-        newVariantStock = updatedStock;
-        variantUpdated = true;
-      }
-
-      let newTotalStock;
-      if (variantUpdated) {
-        const sumRow = await pool.query('SELECT SUM(stock_quantity) as total FROM product_variants WHERE product_id = ?', [pId]);
-        newTotalStock = sumRow[0]?.total || 0;
-        await pool.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
-      } else {
-        const currentStock = parseInt(targetProduct.stock, 10) || 0;
-        newTotalStock = currentStock + qty;
-        await pool.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
-      }
-
-      // Restock godown location
-      try {
-        await pool.query(
-          'UPDATE product_godown_stock SET stock = stock + ? WHERE product_id = ? ORDER BY godown_id ASC LIMIT 1',
-          [qty, pId]
-        );
-      } catch (_) {}
-
-      // Log transaction
-      try {
-        await pool.query(
-          `INSERT INTO inventory_transactions (product_id, variant_sku, type, change_qty, balance_after, reference, notes, size, color, barcode)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            pId,
-            variantSku,
-            'Order Restock',
-            qty,
-            newVariantStock !== null ? newVariantStock : newTotalStock,
-            reference || 'RESTOCK',
-            `Restocked ${qty} units for order ${reference}`,
-            size,
-            color,
-            item.barcode || null
-          ]
-        );
-      } catch (_) {}
-    } catch (err) {
-      console.warn(`[Inventory] Restock error:`, err.message);
-    }
-  }
+/**
+ * Restores inventory for an order cancellation, edit, delete, or return, isolated to the target branch.
+ */
+async function restoreInventoryForOrder(items = [], reference = '', poolOrOptions = {}, extraOptions = {}) {
+  return applyOrderInventoryDelta(items, reference, poolOrOptions, 1, extraOptions);
 }
 
 module.exports = {
   deductInventoryForOrder,
-  restoreInventoryForOrder
+  restoreInventoryForOrder,
+  resolveVariantForItem
 };

@@ -1,6 +1,6 @@
 const slugify = require('slugify');
 const { normalizeBarcodeText, toCode128Text } = require('./barcode');
-const { syncBranchVisibilityOnCreate } = require('./branchStock');
+const { getMainBranchId, isProductVisibleInBranch, syncBranchVisibilityOnCreate } = require('./branchStock');
 
 const DEFAULT_GST_RATE = 18;
 const DEFAULT_GST_TYPE = 'exclusive';
@@ -244,10 +244,21 @@ function buildFoundResult(row, matchType, code, source, payload, barcode) {
   };
 }
 
-async function resolveProductByScan(queryFn, rawCode) {
+async function resolveProductByScan(queryFn, rawCode, options = {}) {
   if (typeof queryFn !== 'function') {
     throw createHttpError('A database query function is required.', 500);
   }
+  const db = { query: queryFn };
+  const targetBranchId = options && options.branchId ? (parseInt(options.branchId, 10) || null) : null;
+
+  const pickVisibleRow = async (rows) => {
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    if (!targetBranchId) return rows[0];
+    for (const r of rows) {
+      if (await isProductVisibleInBranch(db, r, targetBranchId)) return r;
+    }
+    return null;
+  };
 
   const { code, source, payload } = extractScanCode(rawCode);
   if (!code) {
@@ -281,12 +292,14 @@ async function resolveProductByScan(queryFn, rawCode) {
      JOIN products p ON pb.product_id = p.id
      LEFT JOIN product_variants pv ON pb.variant_id = pv.id
      WHERE pb.barcode IN (${inPlaceholders}) AND pb.status = 'active'
-     LIMIT 1`,
+     ORDER BY pb.is_primary DESC, pb.id ASC
+     LIMIT 10`,
     candidates
   );
 
-  if (Array.isArray(barcodeRows) && barcodeRows.length > 0) {
-    return buildFoundResult(barcodeRows[0], 'barcode', code, source, payload, barcodeRows[0].matched_barcode);
+  const visibleBarcodeRow = await pickVisibleRow(barcodeRows);
+  if (visibleBarcodeRow) {
+    return buildFoundResult(visibleBarcodeRow, 'barcode', code, source, payload, visibleBarcodeRow.matched_barcode);
   }
 
   const skuRows = await queryFn(
@@ -305,16 +318,16 @@ async function resolveProductByScan(queryFn, rawCode) {
      JOIN products p ON pv.product_id = p.id
      WHERE pv.sku IN (${inPlaceholders}) OR pv.model_name IN (${inPlaceholders})
      ORDER BY CASE WHEN pv.sku IN (${inPlaceholders}) THEN 0 ELSE 1 END, pv.id ASC
-     LIMIT 1`,
+     LIMIT 10`,
     [...candidates, ...candidates, ...candidates]
   );
 
-  if (Array.isArray(skuRows) && skuRows.length > 0) {
-    const row = skuRows[0];
-    const matchKind = row.matched_variant_sku && candidates.some(c => c.toLowerCase() === String(row.matched_variant_sku).trim().toLowerCase())
+  const visibleSkuRow = await pickVisibleRow(skuRows);
+  if (visibleSkuRow) {
+    const matchKind = visibleSkuRow.matched_variant_sku && candidates.some(c => c.toLowerCase() === String(visibleSkuRow.matched_variant_sku).trim().toLowerCase())
       ? 'sku'
       : 'model';
-    return buildFoundResult(row, matchKind, code, source, payload, code);
+    return buildFoundResult(visibleSkuRow, matchKind, code, source, payload, code);
   }
 
   const productRows = await queryFn(
@@ -323,12 +336,13 @@ async function resolveProductByScan(queryFn, rawCode) {
             NULL AS matched_color_name, NULL AS matched_size_name, NULL AS matched_variant_stock
      FROM products p
      WHERE (p.id IN (${inPlaceholders}) OR p.slug IN (${inPlaceholders}) OR p.barcode_short_name IN (${inPlaceholders}))
-     LIMIT 1`,
+     LIMIT 10`,
     [...candidates, ...candidates, ...candidates]
   );
 
-  if (Array.isArray(productRows) && productRows.length > 0) {
-    return buildFoundResult(productRows[0], 'product', code, source, payload, code);
+  const visibleProductRow = await pickVisibleRow(productRows);
+  if (visibleProductRow) {
+    return buildFoundResult(visibleProductRow, 'product', code, source, payload, code);
   }
 
   return {
@@ -364,8 +378,9 @@ async function createProductFromScan(queryFn, payload, options = {}) {
   }
   const productId = slug;
 
-  const targetBranchId = Math.max(1, parseInt(options.branchId, 10) || 1);
-  const isRegional = targetBranchId > 1;
+  const mainBranchId = await getMainBranchId({ query: queryFn });
+  const targetBranchId = Math.max(1, parseInt(options.branchId || mainBranchId, 10) || mainBranchId);
+  const isRegional = targetBranchId !== mainBranchId;
   const masterStock = isRegional ? 0 : normalized.stock;
   const isOnlineVal = isRegional ? 0 : (normalized.is_online ? 1 : 0);
 

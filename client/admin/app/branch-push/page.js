@@ -20,7 +20,7 @@ export default function BranchPushPage() {
 
   // Branches
   const [branches, setBranches] = useState([]);
-  const [regionalBranchId, setRegionalBranchId] = useState('3'); // Default: Manali Branch (ID 3)
+  const [regionalBranchId, setRegionalBranchId] = useState('');
 
   // Direction: 'main_to_branch' | 'branch_to_main'
   const [direction, setDirection] = useState('main_to_branch');
@@ -74,11 +74,14 @@ export default function BranchPushPage() {
 
   // Source & Destination Branch resolution
   const mainBranch = useMemo(() => {
-    return branches.find(b => b.id === 1 || b.code === 'MAIN') || { id: 1, name: 'Main Store', code: 'MAIN' };
+    return branches.find(b => String(b.code || '').toUpperCase() === 'MAIN' || b.id === 1) || { id: 1, name: 'Main Store', code: 'MAIN' };
   }, [branches]);
 
   const regionalBranch = useMemo(() => {
-    return branches.find(b => String(b.id) === String(regionalBranchId)) || { id: Number(regionalBranchId) || 3, name: 'Manali Branch', code: 'MANALI' };
+    const found = branches.find(b => String(b.id) === String(regionalBranchId));
+    if (found) return found;
+    const firstNonMain = branches.find(b => String(b.code || '').toUpperCase() !== 'MAIN');
+    return firstNonMain || { id: Number(regionalBranchId) || 0, name: 'Regional Branch', code: '' };
   }, [branches, regionalBranchId]);
 
   const sourceBranch = direction === 'main_to_branch' ? mainBranch : regionalBranch;
@@ -180,6 +183,7 @@ export default function BranchPushPage() {
 
       const res = await transferAdminBranchStock(payload);
       showToast(res.message || `Transferred ${qty} unit(s) successfully!`, 'success');
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('np_inventory_updated'));
 
       // Optimistically update local state
       setProducts(prev => prev.map(p => {
@@ -264,6 +268,7 @@ export default function BranchPushPage() {
 
       const res = await transferAdminBranchStock(payload);
       showToast(res.message || 'Transferred all entered variants successfully!', 'success');
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('np_inventory_updated'));
       loadCatalog();
 
       // Clear inputs for this product

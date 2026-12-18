@@ -4,7 +4,7 @@ const { sendSuccess, sendError } = require('../utils/response');
 const { processUploadedFile, deleteUploadedFile } = require('../middleware/upload');
 const { DEFAULT_PRODUCT_IMAGE } = require('../utils/productDefaults');
 const { normalizeBarcodeText, generateProductBarcodes, assignVariantBarcode } = require('../utils/barcode');
-const { resolveRequestBranchId, syncBranchVisibilityOnCreate } = require('../utils/branchStock');
+const { getMainBranchId, isProductVisibleInBranch, resolveRequestBranchId, syncBranchVisibilityOnCreate } = require('../utils/branchStock');
 
 /**
  * Finds an unused active variant barcode snapshot matching an updated variant row
@@ -165,9 +165,10 @@ async function getAllProducts(req, res, next) {
     } = req.query;
     const isSummaryView = view === 'summary' || view === 'picker';
 
+    const mainBranchId = await getMainBranchId({ query });
     const branch_id = queryBranchId || (req.user && req.user.role !== 'admin' ? req.user.branch_id : null);
     const parsedBranchId = branch_id && branch_id !== 'all' ? (parseInt(branch_id, 10) || null) : null;
-    const isRegionalBranch = Boolean(parsedBranchId && parsedBranchId > 1);
+    const isRegionalBranch = Boolean(parsedBranchId && parsedBranchId !== mainBranchId);
     const params = [];
 
     let branchSelect = '';
@@ -181,14 +182,16 @@ async function getAllProducts(req, res, next) {
         branchJoin = ` LEFT JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ?`;
       }
       params.push(parsedBranchId);
-    } else if (parsedBranchId === 1) {
+    } else if (parsedBranchId === mainBranchId) {
       branchSelect = `, COALESCE(bs.stock, p.stock) AS branch_stock, bs.low_stock_threshold AS branch_low_stock_threshold, COALESCE(bs.is_active, 1) AS is_branch_active`;
       branchJoin = ` LEFT JOIN branch_stocks bs ON bs.product_id = p.id AND bs.branch_id = ?`;
       params.push(parsedBranchId);
-      branchWhere = ` AND (p.branch_id IS NULL OR p.branch_id = 1 OR bs.is_active = 1)`;
+      branchWhere = ` AND (p.branch_id IS NULL OR p.branch_id = ? OR bs.is_active = 1)`;
+      params.push(mainBranchId);
     } else {
-      // Storefront or unscoped super-admin main catalog: hide regional-only products unless explicitly marked active for Main Branch (1)
-      branchWhere = ` AND (p.branch_id IS NULL OR p.branch_id = 1 OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = 1 AND bsm.is_active = 1))`;
+      // Storefront or unscoped super-admin main catalog: hide regional-only products unless explicitly marked active for Main Branch
+      branchWhere = ` AND (p.branch_id IS NULL OR p.branch_id = ? OR EXISTS (SELECT 1 FROM branch_stocks bsm WHERE bsm.product_id = p.id AND bsm.branch_id = ? AND bsm.is_active = 1))`;
+      params.push(mainBranchId, mainBranchId);
     }
 
     const productColumns = isSummaryView
@@ -494,15 +497,29 @@ async function getAllProducts(req, res, next) {
         }
       }
 
-      // If product has variants, calculate total variant stock (branch-scoped when regional)
-      const variantTotalStock = variants.reduce((sum, v) => sum + (Number(v.stock_quantity) || 0), 0);
+      // Synchronize single-variant or unseeded regional variant fallback stocks so POS never shows false Out of Stock
+      let variantTotalStock = variants.reduce((sum, v) => sum + (Number(v.stock_quantity) || 0), 0);
       if (isRegionalBranch) {
+        const bsQty = Number(prod.branch_stock) || 0;
+        if (variants.length === 1 && variantTotalStock === 0 && bsQty > 0) {
+          variants[0].branch_stock = bsQty;
+          variants[0].stock_quantity = bsQty;
+          if (prod.colors.length > 0) prod.colors[0].stock_quantity = bsQty;
+          variantTotalStock = bsQty;
+        }
         if (variants.length > 0 && variantTotalStock > 0) {
           prod.stock = variantTotalStock;
           prod.branch_stock = variantTotalStock;
         }
-      } else if (variants.length > 0 && (!prod.stock || Number(prod.stock) === 0) && variantTotalStock > 0) {
-        prod.stock = variantTotalStock;
+      } else {
+        const mainQty = Number(prod.stock) || 0;
+        if (variants.length === 1 && variantTotalStock === 0 && mainQty > 0) {
+          variants[0].stock_quantity = mainQty;
+          if (prod.colors.length > 0) prod.colors[0].stock_quantity = mainQty;
+          variantTotalStock = mainQty;
+        } else if (variants.length > 0 && (!prod.stock || Number(prod.stock) === 0) && variantTotalStock > 0) {
+          prod.stock = variantTotalStock;
+        }
       }
       prod.stock_quantity = prod.stock;
     }
@@ -544,6 +561,18 @@ async function getProductByIdentifier(req, res, next, { includeOffline = false }
     }
 
     const product = rows[0];
+    if (!includeOffline) {
+      const mainBranchId = await getMainBranchId({ query });
+      const visibleOnMain = await isProductVisibleInBranch({ query }, product, mainBranchId);
+      if (!visibleOnMain) {
+        return sendError(res, 'Product not found', 404);
+      }
+    } else if (req.user && req.user.role !== 'admin' && req.user.branch_id) {
+      const visibleInUserBranch = await isProductVisibleInBranch({ query }, product, req.user.branch_id);
+      if (!visibleInUserBranch) {
+        return sendError(res, 'You do not have permission to view a product belonging to another branch.', 403);
+      }
+    }
 
     // Fetch images, variants, variant branch stocks, reviews, related products & branch stocks in parallel
     const [images, variants, bvsRows, reviews, related, branchStocks, productBarcodes] = await Promise.all([
@@ -815,8 +844,9 @@ async function createProduct(req, res, next) {
     const isNewArrivalVal = (is_new_arrival === true || is_new_arrival === 'true' || is_new_arrival === '1' || is_new_arrival === 1) ? 1 : 0;
     const isBestSellingVal = (is_best_selling === true || is_best_selling === 'true' || is_best_selling === '1' || is_best_selling === 1) ? 1 : 0;
     const isFeaturedVal = (is_featured === true || is_featured === 'true' || is_featured === '1' || is_featured === 1) ? 1 : 0;
-    const ownerBranchId = resolveRequestBranchId(req, req.body.branch_id, 1);
-    const isRegionalOwner = ownerBranchId > 1;
+    const mainBranchId = await getMainBranchId({ query });
+    const ownerBranchId = resolveRequestBranchId(req, req.body.branch_id, mainBranchId);
+    const isRegionalOwner = ownerBranchId !== mainBranchId;
     const isActiveVal = (is_active === false || is_active === 'false' || is_active === '0' || is_active === 0) ? 0 : 1;
     const isOnlineVal = isRegionalOwner && is_online === undefined
       ? 0
@@ -1054,9 +1084,10 @@ async function createProduct(req, res, next) {
         const bStock = (sumBvs[0]?.total > 0 || (parsedVariants && parsedVariants.length > 0))
           ? (sumBvs[0]?.total || 0)
           : (req.body.branch_stock !== undefined && req.body.branch_stock !== '' ? parseInt(req.body.branch_stock, 10) : 0);
+        const defaultActive = bId === ownerBranchId && isRegionalOwner ? 1 : 0;
         const bActive = req.body.is_branch_active !== undefined
           ? (req.body.is_branch_active === '1' || req.body.is_branch_active === 1 || req.body.is_branch_active === true || req.body.is_branch_active === 'true' ? 1 : 0)
-          : 0;
+          : defaultActive;
 
         await query(
           `INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)

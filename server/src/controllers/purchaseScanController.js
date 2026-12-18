@@ -6,12 +6,12 @@ const {
   resolveProductByScan,
   createProductFromScan
 } = require('../utils/purchaseScan');
-const { resolveRequestBranchId } = require('../utils/branchStock');
+const { getMainBranchId, resolveRequestBranchId } = require('../utils/branchStock');
 
-async function applyBranchStock(result, branchId) {
+async function applyBranchStock(result, branchId, mainBranchId = 1) {
   if (!branchId || !result || !result.product_id) return;
   try {
-    if (Number(branchId) > 1 && result.variant?.id) {
+    if (Number(branchId) !== mainBranchId && result.variant?.id) {
       const bvsRows = await query(
         'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? LIMIT 1',
         [branchId, result.product_id, result.variant.id]
@@ -42,12 +42,12 @@ async function scanPurchaseItem(req, res, next) {
       return sendError(res, 'Scan a barcode or QR code first.', 400);
     }
 
-    const result = await resolveProductByScan(query, rawCode);
+    const mainBranchId = await getMainBranchId({ query });
+    const branchId = resolveRequestBranchId(req, queryParams.branch_id ?? body.branch_id, mainBranchId);
+    const result = await resolveProductByScan(query, rawCode, { branchId });
 
     if (result.found) {
-      const userBranchId = req.user && req.user.role !== 'admin' ? req.user.branch_id : null;
-      const branchId = queryParams.branch_id || body.branch_id || userBranchId || null;
-      await applyBranchStock(result, branchId);
+      await applyBranchStock(result, branchId, mainBranchId);
       return sendSuccess(res, result, 'Product found');
     }
 
@@ -66,7 +66,8 @@ async function createPurchaseScanProduct(req, res, next) {
     const body = req.body || {};
     const vendorId = body.vendor_id ? parseInt(body.vendor_id, 10) || null : null;
     const userId = req.user ? req.user.id : null;
-    const branchId = resolveRequestBranchId(req, body.branch_id, 1);
+    const mainBranchId = await getMainBranchId({ query });
+    const branchId = resolveRequestBranchId(req, body.branch_id, mainBranchId);
 
     const result = await withTransaction((tx) => createProductFromScan(
       (sql, params) => tx.query(sql, params),
@@ -90,7 +91,8 @@ async function applyScanStock(req, res, next) {
     const quantity = Math.max(1, parseInt(body.quantity, 10) || 1);
     const direction = Number(body.direction) === -1 ? -1 : 1;
     const variantId = body.variant_id ? parseInt(body.variant_id, 10) || null : null;
-    const branchId = resolveRequestBranchId(req, body.branch_id, 1);
+    const mainBranchId = await getMainBranchId({ query });
+    const branchId = resolveRequestBranchId(req, body.branch_id, mainBranchId);
     const userId = req.user ? req.user.id : null;
     const code = normalizeScanCode(body.scanned_code || body.code || '');
     const reference = code ? `SCAN-${code}` : 'SCAN-STOCK';
@@ -119,7 +121,7 @@ async function applyScanStock(req, res, next) {
 
     let effectiveStock = 0;
     let branchStockVal = null;
-    if (branchId > 1) {
+    if (branchId !== mainBranchId) {
       if (variantId) {
         const bvsRows = await query(
           'SELECT stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ? AND variant_id = ? LIMIT 1',
