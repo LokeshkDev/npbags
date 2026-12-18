@@ -2,6 +2,7 @@ const bcrypt = require('bcryptjs');
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
 const { getMainBranchId, invalidateMainBranchCache } = require('../utils/branchStock');
+const { invalidateUserAuthCache } = require('../middleware/auth');
 
 /**
  * Ensures pushed branch_stocks allocations propagate to branch_variant_stocks so POS never hits 0 on variants.
@@ -354,6 +355,7 @@ async function updateBranchUser(req, res, next) {
     if (u.allowed_menus && typeof u.allowed_menus === 'string') {
       try { u.allowed_menus = JSON.parse(u.allowed_menus); } catch (e) {}
     }
+    invalidateUserAuthCache(id);
 
     return sendSuccess(res, { user: u }, 'Branch user updated successfully');
   } catch (error) {
@@ -375,6 +377,7 @@ async function deleteBranchUser(req, res, next) {
     }
 
     await query('DELETE FROM users WHERE id = ?', [id]);
+    invalidateUserAuthCache(id);
     return sendSuccess(res, null, `Branch user "${user[0].name}" deleted`);
   } catch (error) {
     next(error);

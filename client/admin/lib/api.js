@@ -6,14 +6,146 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
 // reuses shared reference data (categories, brands, branches, settings) instantaneously
 const inflightGetRequests = new Map();
 const responseCache = new Map();
+const SESSION_CACHE_PREFIX = 'np_adm_c:';
+const SESSION_CACHE_MAX_LEN = 500000;
+const STALE_CACHE_WINDOW_MS = 5 * 60 * 1000;
+const BG_REVALIDATE_AFTER_MS = 6000;
+const lastPrefetchedAt = new Map();
+
 const CACHE_TTL_BY_PREFIX = [
-  ['/categories', 45000],
-  ['/admin/brands', 45000],
-  ['/brands', 45000],
-  ['/admin/branches', 45000],
-  ['/admin/settings', 60000],
-  ['/admin/media', 20000]
+  ['/admin/stats/analytics', 45000],
+  ['/admin/stats/telemetry-bills', 30000],
+  ['/admin/stats', 45000],
+  ['/admin/dashboard/aging', 60000],
+  ['/admin/orders', 25000],
+  ['/admin/products', 45000],
+  ['/products', 45000],
+  ['/categories', 90000],
+  ['/admin/brands', 90000],
+  ['/brands', 90000],
+  ['/admin/branches', 90000],
+  ['/admin/vendors', 45000],
+  ['/admin/purchase-bills/outstanding', 30000],
+  ['/admin/purchase-bills', 30000],
+  ['/admin/inventory', 30000],
+  ['/admin/barcodes', 45000],
+  ['/admin/customers', 45000],
+  ['/admin/salespersons', 45000],
+  ['/admin/audit-logs', 30000],
+  ['/admin/coupons', 60000],
+  ['/admin/banners', 60000],
+  ['/admin/blogs', 60000],
+  ['/admin/cms/delivery-settings', 90000],
+  ['/admin/cms/sections', 90000],
+  ['/admin/settings', 90000],
+  ['/admin/label-settings', 90000],
+  ['/admin/launch-screen', 45000],
+  ['/admin/messages', 45000],
+  ['/admin/subscribers', 45000],
+  ['/admin/held-bills', 15000],
+  ['/admin/media', 30000]
 ];
+
+function readSessionCache(cacheKey) {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${SESSION_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.ts !== 'number') return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeSessionCache(cacheKey, value) {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload = JSON.stringify({ ts: Date.now(), value });
+    if (payload.length > SESSION_CACHE_MAX_LEN) return;
+    window.sessionStorage.setItem(`${SESSION_CACHE_PREFIX}${cacheKey}`, payload);
+  } catch (_) {
+    // Evict older cached entries if storage quota is tight
+    try {
+      const keysToRemove = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i);
+        if (k && k.startsWith(SESSION_CACHE_PREFIX)) keysToRemove.push(k);
+      }
+      for (let i = 0; i < Math.ceil(keysToRemove.length / 2); i++) {
+        window.sessionStorage.removeItem(keysToRemove[i]);
+      }
+      const payload = JSON.stringify({ ts: Date.now(), value });
+      if (payload.length <= SESSION_CACHE_MAX_LEN) {
+        window.sessionStorage.setItem(`${SESSION_CACHE_PREFIX}${cacheKey}`, payload);
+      }
+    } catch (__) {}
+  }
+}
+
+function invalidateSessionCachePrefix(prefix = '') {
+  if (typeof window === 'undefined') return;
+  try {
+    const toDelete = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith(SESSION_CACHE_PREFIX)) {
+        if (!prefix || k.includes(prefix)) toDelete.push(k);
+      }
+    }
+    for (const k of toDelete) {
+      window.sessionStorage.removeItem(k);
+    }
+  } catch (_) {}
+}
+
+function invalidateMutationCaches(endpoint = '') {
+  const clearGroup = (prefixes) => {
+    for (const p of prefixes) {
+      invalidateAdminApiCache(p);
+      invalidateSessionCachePrefix(p);
+    }
+  };
+
+  if (endpoint.includes('/categor')) {
+    clearGroup(['/categories', '/admin/media', '/products', '/admin/products']);
+  } else if (endpoint.includes('/brand')) {
+    clearGroup(['/brands', '/admin/brands', '/products', '/admin/products']);
+  } else if (endpoint.includes('/branch')) {
+    clearGroup(['/branches', '/admin/branches', '/products', '/admin/products', '/admin/inventory', '/admin/stats', '/admin/vendors']);
+  } else if (endpoint.includes('/launch-screen')) {
+    clearGroup(['/admin/launch-screen', '/settings']);
+  } else if (endpoint.includes('/label-settings')) {
+    clearGroup(['/admin/label-settings', '/settings']);
+  } else if (endpoint.includes('/settings')) {
+    clearGroup(['/settings', '/admin/settings', '/admin/launch-screen', '/admin/label-settings']);
+  } else if (endpoint.includes('/delivery-settings')) {
+    clearGroup(['/admin/cms/delivery-settings', '/admin/cms']);
+  } else if (endpoint.includes('/cms') || endpoint.includes('/media') || endpoint.includes('/banner') || endpoint.includes('/blog')) {
+    clearGroup(['/admin/cms', '/admin/media', '/admin/banners', '/admin/blogs']);
+  } else if (endpoint.includes('/coupon')) {
+    clearGroup(['/admin/coupons']);
+  } else if (endpoint.includes('/order') || endpoint.includes('/pos/')) {
+    clearGroup(['/admin/orders', '/admin/stats', '/admin/dashboard', '/admin/inventory', '/products', '/admin/products', '/admin/branches', '/admin/salespersons', '/admin/held-bills', '/admin/audit-logs']);
+  } else if (endpoint.includes('/held-bill')) {
+    clearGroup(['/admin/held-bills', '/admin/orders']);
+  } else if (endpoint.includes('/vendor') || endpoint.includes('/purchase-bill')) {
+    clearGroup(['/admin/vendors', '/admin/purchase-bills', '/products', '/admin/products', '/admin/inventory', '/admin/barcodes', '/admin/stats', '/admin/audit-logs']);
+  } else if (endpoint.includes('/barcode')) {
+    clearGroup(['/admin/barcodes', '/products', '/admin/products', '/admin/inventory']);
+  } else if (endpoint.includes('/inventory')) {
+    clearGroup(['/admin/inventory', '/products', '/admin/products', '/admin/stats', '/admin/dashboard', '/admin/audit-logs']);
+  } else if (endpoint.includes('/product')) {
+    clearGroup(['/products', '/admin/products', '/categories', '/brands', '/admin/brands', '/admin/media', '/admin/inventory', '/admin/barcodes', '/admin/stats', '/admin/dashboard', '/admin/vendors', '/admin/audit-logs']);
+  } else if (endpoint.includes('/customer')) {
+    clearGroup(['/admin/customers', '/admin/orders']);
+  } else if (endpoint.includes('/salesperson')) {
+    clearGroup(['/admin/salespersons', '/admin/stats', '/admin/audit-logs']);
+  } else {
+    clearGroup(['']);
+  }
+}
 
 function getEndpointTtl(endpoint) {
   for (const [prefix, ttl] of CACHE_TTL_BY_PREFIX) {
@@ -42,8 +174,19 @@ export function getAdminToken() {
 export function setAdminToken(token) {
   if (typeof window !== 'undefined') {
     localStorage.setItem('npgrand_admin_token', token);
-    document.cookie = `npgrand_admin_token=${token}; path=/; max-age=86400; SameSite=Lax`;
+    // Persistent 10-year cookie so admin stays signed in until explicit logout
+    document.cookie = `npgrand_admin_token=${token}; path=/; max-age=315360000; SameSite=Lax`;
   }
+}
+
+export function syncAdminTokenCookie() {
+  if (typeof window === 'undefined') return;
+  try {
+    const token = localStorage.getItem('npgrand_admin_token');
+    if (token && !document.cookie.includes('npgrand_admin_token=')) {
+      document.cookie = `npgrand_admin_token=${token}; path=/; max-age=315360000; SameSite=Lax`;
+    }
+  } catch (_) {}
 }
 
 export function removeAdminToken() {
@@ -71,39 +214,15 @@ async function adminFetch(endpoint, options = {}) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  // Invalidate cached reference data automatically on any mutation
+  // Invalidate cached data automatically on any mutation
   if (method !== 'GET') {
-    if (endpoint.includes('/categor')) {
-      invalidateAdminApiCache('/categories');
-      invalidateAdminApiCache('/admin/media');
-    } else if (endpoint.includes('/brand')) invalidateAdminApiCache('/brands');
-    else if (endpoint.includes('/branch')) invalidateAdminApiCache('/branches');
-    else if (endpoint.includes('/settings')) invalidateAdminApiCache('/settings');
-    else if (endpoint.includes('/media') || endpoint.includes('/cms/upload') || endpoint.includes('/banner') || endpoint.includes('/blog')) {
-      invalidateAdminApiCache('/admin/media');
-    } else if (endpoint.includes('/product')) {
-      invalidateAdminApiCache('/categories');
-      invalidateAdminApiCache('/brands');
-      invalidateAdminApiCache('/admin/media');
-    }
+    invalidateMutationCaches(endpoint);
   }
 
   const cacheTtl = method === 'GET' && !options.signal && !options.bypassCache ? getEndpointTtl(endpoint) : 0;
   const cacheKey = `${token || 'anon'}:${endpoint}`;
 
-  if (cacheTtl > 0) {
-    const cached = responseCache.get(cacheKey);
-    if (cached && (Date.now() - cached.ts) < cacheTtl) {
-      return cached.value;
-    }
-  }
-
-  const dedupKey = method === 'GET' && !options.signal ? cacheKey : null;
-  if (dedupKey && inflightGetRequests.has(dedupKey)) {
-    return inflightGetRequests.get(dedupKey);
-  }
-
-  const execPromise = (async () => {
+  const runNetworkFetch = async () => {
     const { bypassCache: _bc, ...fetchOpts } = options;
 
     // Ensure any multipart FormData image upload is compressed below 850KB
@@ -136,19 +255,58 @@ async function adminFetch(endpoint, options = {}) {
     if (!res.ok) {
       if (res.status === 401 && typeof window !== 'undefined') {
         removeAdminToken();
+        invalidateSessionCachePrefix('');
+        responseCache.clear();
         if (!window.location.pathname.startsWith('/login')) {
-          window.location.href = '/login?expired=1';
+          window.location.href = '/login';
         }
       }
       throw new Error(data.message || `Request failed with status ${res.status}`);
     }
 
     const result = data.data !== undefined ? data.data : data;
-    if (cacheTtl > 0) {
+    if (method !== 'GET') {
+      invalidateMutationCaches(endpoint);
+    } else if (cacheTtl > 0) {
       responseCache.set(cacheKey, { ts: Date.now(), value: result });
+      writeSessionCache(cacheKey, result);
     }
     return result;
-  })();
+  };
+
+  if (cacheTtl > 0) {
+    let cached = responseCache.get(cacheKey);
+    if (!cached) {
+      const persisted = readSessionCache(cacheKey);
+      if (persisted) {
+        cached = persisted;
+        responseCache.set(cacheKey, persisted);
+      }
+    }
+
+    if (cached) {
+      const age = Date.now() - cached.ts;
+      if (age < cacheTtl || age < STALE_CACHE_WINDOW_MS) {
+        if (age > BG_REVALIDATE_AFTER_MS && !inflightGetRequests.has(cacheKey)) {
+          const bgPromise = runNetworkFetch().catch(() => null);
+          inflightGetRequests.set(cacheKey, bgPromise);
+          bgPromise.finally(() => {
+            if (inflightGetRequests.get(cacheKey) === bgPromise) {
+              inflightGetRequests.delete(cacheKey);
+            }
+          });
+        }
+        return cached.value;
+      }
+    }
+  }
+
+  const dedupKey = method === 'GET' && !options.signal ? cacheKey : null;
+  if (dedupKey && inflightGetRequests.has(dedupKey)) {
+    return inflightGetRequests.get(dedupKey);
+  }
+
+  const execPromise = runNetworkFetch();
 
   if (dedupKey) {
     inflightGetRequests.set(dedupKey, execPromise);
@@ -372,9 +530,9 @@ export async function uploadCMSMedia(formData) {
   });
 }
 
-// Delivery Settings (NEW)
+// Delivery Settings
 export async function getAdminDeliverySettings() {
-  return adminFetch('/admin/cms/delivery-settings', { bypassCache: true });
+  return adminFetch('/admin/cms/delivery-settings');
 }
 
 export async function updateAdminDeliverySettings(data) {
@@ -411,7 +569,7 @@ export async function deleteAdminBanner(id) {
 
 // Coupons
 export async function getAdminCoupons() {
-  return adminFetch('/admin/coupons', { bypassCache: true });
+  return adminFetch('/admin/coupons');
 }
 
 export async function createAdminCoupon(data) {
@@ -1000,7 +1158,7 @@ export async function rotateCloudPrintAgentKey(agentCode = 'shop-te244') {
 
 // Barcode Label Print & Alignment Settings
 export async function getAdminLabelSettings() {
-  return adminFetch('/admin/label-settings', { bypassCache: true });
+  return adminFetch('/admin/label-settings');
 }
 
 export async function updateAdminLabelSettings(payload) {
@@ -1012,13 +1170,65 @@ export async function updateAdminLabelSettings(payload) {
 
 // Storefront Grand Launch Screen Control
 export async function getAdminLaunchScreen() {
-  return adminFetch('/admin/launch-screen', { bypassCache: true });
+  return adminFetch('/admin/launch-screen');
 }
 
 export async function updateAdminLaunchScreen(enabled) {
   return adminFetch('/admin/launch-screen', {
     method: 'PUT',
     body: JSON.stringify({ enabled: Boolean(enabled) })
+  });
+}
+
+// Prefetch admin route datasets silently on link hover / idle
+const ROUTE_PREFETCH_MAP = {
+  '/dashboard': ['/admin/stats/analytics?period=monthly', '/admin/dashboard/aging?minDays=60', '/admin/launch-screen', '/admin/branches'],
+  '/products': ['/products?status=all&view=summary', '/categories?include_inactive=1', '/admin/brands', '/admin/vendors'],
+  '/categories': ['/categories?include_inactive=1'],
+  '/orders': ['/admin/orders'],
+  '/pos': ['/products?status=all&view=summary&limit=500', '/admin/salespersons', '/admin/settings', '/admin/orders?limit=100'],
+  '/barcodes': ['/admin/barcodes'],
+  '/inventory': ['/admin/inventory/variants', '/admin/inventory/transactions'],
+  '/vendors': ['/admin/vendors', '/admin/purchase-bills', '/categories?include_inactive=1'],
+  '/audit-logs': ['/admin/audit-logs'],
+  '/cms/sections': ['/admin/cms/sections', '/categories?include_inactive=1'],
+  '/cms/delivery': ['/admin/cms/delivery-settings'],
+  '/banners': ['/admin/banners'],
+  '/coupons': ['/admin/coupons'],
+  '/blogs': ['/admin/blogs'],
+  '/customers': ['/admin/customers'],
+  '/messages': ['/admin/messages', '/admin/subscribers'],
+  '/branches': ['/admin/branches', '/admin/branches/users'],
+  '/settings': ['/admin/settings'],
+  '/salespersons': ['/admin/salespersons']
+};
+
+export function prefetchAdminRoute(href) {
+  if (typeof window === 'undefined' || !href) return;
+  const token = getAdminToken();
+  if (!token) return;
+  const basePath = String(href).split('?')[0];
+  const now = Date.now();
+  const prev = lastPrefetchedAt.get(basePath) || 0;
+  if (now - prev < 15000) return;
+  lastPrefetchedAt.set(basePath, now);
+
+  const endpoints = ROUTE_PREFETCH_MAP[basePath];
+  if (!endpoints) return;
+  for (const ep of endpoints) {
+    adminFetch(ep).catch(() => {});
+  }
+}
+
+export function warmCoreAdminCaches() {
+  if (typeof window === 'undefined') return;
+  const token = getAdminToken();
+  if (!token) return;
+  const core = ['/admin/branches', '/categories?include_inactive=1', '/admin/brands', '/products?status=all&view=summary', '/admin/orders', '/admin/vendors'];
+  core.forEach((ep, idx) => {
+    setTimeout(() => {
+      adminFetch(ep).catch(() => {});
+    }, 150 * (idx + 1));
   });
 }
 

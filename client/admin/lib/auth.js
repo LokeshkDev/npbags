@@ -74,7 +74,7 @@ export function AdminAuthProvider({ children }) {
         removeAdminToken();
         setAdminUser(null);
         if (pathnameRef.current !== '/login') {
-          router.push('/login?expired=1');
+          router.push('/login');
         }
         return null;
       }
@@ -95,6 +95,11 @@ export function AdminAuthProvider({ children }) {
         router.replace('/login');
       }
       return;
+    }
+
+    // Re-sync persistent cookie from localStorage so Next.js middleware stays signed in
+    if (typeof document !== 'undefined' && !document.cookie.includes('npgrand_admin_token=')) {
+      setAdminToken(token);
     }
 
     let hydrated = false;
@@ -161,6 +166,16 @@ export function AdminAuthProvider({ children }) {
 
   const logout = () => {
     removeAdminToken();
+    try {
+      if (typeof window !== 'undefined') {
+        const toDel = [];
+        for (let i = 0; i < window.sessionStorage.length; i++) {
+          const k = window.sessionStorage.key(i);
+          if (k && k.startsWith('np_adm_c:')) toDel.push(k);
+        }
+        for (const k of toDel) window.sessionStorage.removeItem(k);
+      }
+    } catch (_) {}
     setAdminUser(null);
     router.push('/login');
   };

@@ -3,12 +3,21 @@ const jwt = require('jsonwebtoken');
 const env = require('../config/env');
 const { query } = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/response');
+const { invalidateUserAuthCache } = require('../middleware/auth');
 
 function generateToken(user) {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role },
     env.jwt.secret,
     { expiresIn: env.jwt.expiresIn }
+  );
+}
+
+// Persistent non-expiring token for Admin / Branch Staff sessions (manual logout only)
+function generateAdminToken(user) {
+  return jwt.sign(
+    { id: user.id, email: user.email, role: user.role, isAdminSession: true },
+    env.jwt.secret
   );
 }
 
@@ -110,7 +119,7 @@ async function login(req, res, next) {
       return sendError(res, 'Invalid email or password.', 401);
     }
 
-    const token = generateToken(user);
+    const token = generateAdminToken(user);
     const safeUser = {
       id: user.id,
       name: user.name,
@@ -150,7 +159,7 @@ async function adminLogin(req, res, next) {
       return sendError(res, 'Invalid admin or branch credentials.', 401);
     }
 
-    const token = generateToken(user);
+    const token = generateAdminToken(user);
     let allowedMenus = null;
     if (user.allowed_menus) {
       try {
@@ -194,6 +203,7 @@ async function updateProfile(req, res, next) {
       phone || null,
       req.user.id
     ]);
+    invalidateUserAuthCache(req.user.id);
 
     const users = await query('SELECT id, name, email, role, phone FROM users WHERE id = ?', [req.user.id]);
     return sendSuccess(res, { user: users[0] }, 'Profile updated successfully');

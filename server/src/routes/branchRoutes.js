@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { authenticate } = require('../middleware/auth');
 const { requireAdmin, requireSuperAdmin } = require('../middleware/role');
+const { adminCacheMiddleware } = require('../utils/adminCache');
 const {
   getAllBranches,
   getBranchById,
@@ -23,6 +24,7 @@ const {
 
 // All branch management routes require authentication + administrative privileges
 router.use(authenticate, requireAdmin);
+router.use(adminCacheMiddleware(20));
 
 // Branch push / transfer catalog & execution endpoints (Must be before /:id)
 router.get('/transfer-catalog', getBranchTransferCatalog);

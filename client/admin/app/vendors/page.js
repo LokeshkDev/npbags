@@ -580,25 +580,55 @@ export default function AdminVendorsPage() {
       setErrorMsg('Vendor Name is required.');
       return;
     }
+    const isAllBranches = isSuperAdmin && (formData.branch_id === 'all' || formData.branch_id === '' || formData.branch_id === null);
+    const submitData = {
+      ...formData,
+      branch_id: isAllBranches
+        ? null
+        : Number(formData.branch_id || (isSuperAdmin ? (selectedBranchId !== 'all' ? selectedBranchId : 1) : userBranchId) || 1)
+    };
+    const branchObj = branches.find(b => Number(b.id) === Number(submitData.branch_id));
+
+    if (editingVendor) {
+      const snapshot = vendors;
+      const targetId = editingVendor.id;
+      setVendors(prev => prev.map(v => v.id === targetId ? {
+        ...v,
+        ...submitData,
+        branch_name: branchObj ? branchObj.name : null,
+        branch_code: branchObj ? branchObj.code : null
+      } : v));
+      setIsModalOpen(false);
+      showToast(`Vendor "${formData.name}" updated successfully.`);
+      updateAdminVendor(targetId, submitData)
+        .then(() => loadVendors(selectedBranchId))
+        .catch(err => {
+          setVendors(snapshot);
+          showToast(err.message || 'Failed to update vendor', 'error');
+        });
+      return;
+    }
+
     try {
       setSaving(true);
       setErrorMsg('');
-      const isAllBranches = isSuperAdmin && (formData.branch_id === 'all' || formData.branch_id === '' || formData.branch_id === null);
-      const submitData = {
-        ...formData,
-        branch_id: isAllBranches
-          ? null
-          : Number(formData.branch_id || (isSuperAdmin ? (selectedBranchId !== 'all' ? selectedBranchId : 1) : userBranchId) || 1)
-      };
-      if (editingVendor) {
-        await updateAdminVendor(editingVendor.id, submitData);
-        showToast(`Vendor "${formData.name}" updated successfully.`);
+      const created = await createAdminVendor(submitData);
+      if (created && created.id) {
+        setVendors(prev => [{
+          ...created,
+          branch_name: branchObj ? branchObj.name : null,
+          branch_code: branchObj ? branchObj.code : null,
+          products_count: 0,
+          total_stock_units: 0,
+          total_purchase_value: 0,
+          total_outstanding: 0,
+          purchase_bills_count: 0
+        }, ...prev]);
       } else {
-        await createAdminVendor(submitData);
-        showToast(`Vendor "${formData.name}" added successfully.`);
+        loadVendors(selectedBranchId);
       }
+      showToast(`Vendor "${formData.name}" added successfully.`);
       setIsModalOpen(false);
-      loadVendors(selectedBranchId);
     } catch (err) {
       setErrorMsg(err.message || 'Failed to save vendor details.');
     } finally {

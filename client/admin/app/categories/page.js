@@ -93,19 +93,42 @@ export default function AdminCategoriesPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const data = new FormData();
+    data.append('name', formData.name);
+    data.append('slug', formData.slug);
+    data.append('parent_id', formData.parent_id ? formData.parent_id : '');
+    data.append('gender', formData.gender || 'none');
+    data.append('description', formData.description || '');
+    data.append('display_order', formData.display_order);
+    if (formData.image) {
+      data.append('image', formData.image);
+    }
+
+    if (editingCategory && !formData.image) {
+      const snapshot = categories;
+      const targetId = editingCategory.id;
+      const optimisticPatch = {
+        name: formData.name,
+        slug: formData.slug || editingCategory.slug,
+        parent_id: formData.parent_id ? Number(formData.parent_id) : null,
+        gender: formData.gender || 'none',
+        description: formData.description || '',
+        display_order: Number(formData.display_order ?? 0)
+      };
+      setCategories(prev => prev.map(c => c.id === targetId ? { ...c, ...optimisticPatch } : c));
+      setIsModalOpen(false);
+      setFormData({ name: '', slug: '', parent_id: '', gender: '', description: '', display_order: 0, image: null });
+      updateAdminCategory(targetId, data)
+        .then(() => loadCategories())
+        .catch(err => {
+          setCategories(snapshot);
+          alert(err.message || 'Error saving category');
+        });
+      return;
+    }
+
     setSaving(true);
     try {
-      const data = new FormData();
-      data.append('name', formData.name);
-      data.append('slug', formData.slug);
-      data.append('parent_id', formData.parent_id ? formData.parent_id : '');
-      data.append('gender', formData.gender || 'none');
-      data.append('description', formData.description || '');
-      data.append('display_order', formData.display_order);
-      if (formData.image) {
-        data.append('image', formData.image);
-      }
-
       if (editingCategory) {
         await updateAdminCategory(editingCategory.id, data);
       } else {
@@ -124,10 +147,13 @@ export default function AdminCategoriesPage() {
 
   const handleDelete = async (id, name) => {
     if (!confirm(`Are you sure you want to delete category "${name}"? Any subcategories will become top-level.`)) return;
+    const snapshot = categories;
+    setCategories(prev => prev.filter(c => c.id !== id));
     try {
       await deleteAdminCategory(id);
       loadCategories();
     } catch (err) {
+      setCategories(snapshot);
       alert(err.message || 'Error deleting category');
     }
   };

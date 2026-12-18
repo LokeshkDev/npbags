@@ -1098,20 +1098,18 @@ async function createPOSOrder(req, res, next) {
       await ensureCustomItemsAsProducts(taxSummary.items);
     }
 
-    const order_number = await generateNextPosOrderNumber();
-    const grandTotal = Math.ceil(taxSummary.grandTotal);
-
-    // Save or link newly added / recognized customer into users table so customer info is preserved
-    let customerUserId = null;
-    try {
-      customerUserId = await findOrCreateCustomer({
+    const [order_number, customerUserId] = await Promise.all([
+      generateNextPosOrderNumber(),
+      findOrCreateCustomer({
         name: customer_name,
         phone: customer_phone,
         email: customer_email
-      });
-    } catch (custErr) {
-      console.warn('[POS] Could not auto-save customer info:', custErr.message);
-    }
+      }).catch((custErr) => {
+        console.warn('[POS] Could not auto-save customer info:', custErr.message);
+        return null;
+      })
+    ]);
+    const grandTotal = Math.ceil(taxSummary.grandTotal);
 
     // NPPoints Loyalty Calculation: 1 pt = ₹0.25 (redeem), ₹100 spent = 1 pt (earn)
     const points_redeemed_req = parseInt(req.body.points_redeemed, 10) || 0;
@@ -1141,7 +1139,6 @@ async function createPOSOrder(req, res, next) {
     let updatedPointsBalance = currentCustomerPoints;
     if (customerUserId) {
       updatedPointsBalance = Math.max(0, currentCustomerPoints - points_redeemed) + points_earned;
-      await query('UPDATE users SET np_points = ? WHERE id = ?', [updatedPointsBalance, customerUserId]);
     }
 
     const received = Number(received_amount) > 0 ? Number(received_amount) : finalTotal;
@@ -1192,60 +1189,72 @@ async function createPOSOrder(req, res, next) {
 
     const orderId = orderResult.insertId;
 
-    // 2. Insert line items
+    // 2. Batch-insert all line items in a single SQL query + update loyalty points + deduct stock in parallel
+    const itemPlaceholders = [];
+    const itemValues = [];
     for (const item of taxSummary.items) {
       const itemSalesPersonId = item.sales_person_id ? parseInt(item.sales_person_id, 10) : (sales_person_id ? parseInt(sales_person_id, 10) : null);
       const itemSalesPersonName = item.sales_person_name || sales_person_name || null;
-
-      await query(
-        `INSERT INTO order_items (
-          order_id, product_id, product_name, variant_info, sku, hsn_code,
-          price, quantity, gst_rate, taxable_amount, cgst_amount, sgst_amount,
-          igst_amount, total_tax, total, image_url,
-          sales_person_id, sales_person_name
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          orderId,
-          item.product_id || item.id,
-          item.product_name || item.name,
-          item.variant_info || item.model_name || (item.size ? `${item.color || ''} · ${item.size}` : item.color || null),
-          item.sku || null,
-          item.hsn_code || '4202',
-          item.price,
-          item.quantity,
-          item.gstRate || 18.00,
-          item.taxableAmount,
-          item.cgstAmount,
-          item.sgstAmount,
-          item.igstAmount,
-          item.totalTax,
-          item.lineTotal,
-          item.image || item.image_url || null,
-          itemSalesPersonId,
-          itemSalesPersonName
-        ]
+      itemPlaceholders.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      itemValues.push(
+        orderId,
+        item.product_id || item.id,
+        item.product_name || item.name,
+        item.variant_info || item.model_name || (item.size ? `${item.color || ''} · ${item.size}` : item.color || null),
+        item.sku || null,
+        item.hsn_code || '4202',
+        item.price,
+        item.quantity,
+        item.gstRate || 18.00,
+        item.taxableAmount,
+        item.cgstAmount,
+        item.sgstAmount,
+        item.igstAmount,
+        item.totalTax,
+        item.lineTotal,
+        item.image || item.image_url || null,
+        itemSalesPersonId,
+        itemSalesPersonName
       );
     }
 
-    // 3. Deduct stock strictly within the order's target branch (Main vs Regional)
-    await deductInventoryForOrder(taxSummary.items, order_number, { query, branchId: branch_id });
+    await Promise.all([
+      itemPlaceholders.length > 0
+        ? query(
+            `INSERT INTO order_items (
+              order_id, product_id, product_name, variant_info, sku, hsn_code,
+              price, quantity, gst_rate, taxable_amount, cgst_amount, sgst_amount,
+              igst_amount, total_tax, total, image_url,
+              sales_person_id, sales_person_name
+            ) VALUES ${itemPlaceholders.join(', ')}`,
+            itemValues
+          )
+        : Promise.resolve(),
+      customerUserId
+        ? query('UPDATE users SET np_points = ? WHERE id = ?', [updatedPointsBalance, customerUserId])
+        : Promise.resolve(),
+      // 3. Deduct stock strictly within the order's target branch (Main vs Regional)
+      deductInventoryForOrder(taxSummary.items, order_number, { query, branchId: branch_id })
+    ]);
 
-    // 4. Log POS sale in audit logs
-    try {
-      const { recordAuditLog } = require('./auditLogController');
-      const firstItem = taxSummary.items[0];
-      await recordAuditLog({
-        entity_type: 'pos',
-        entity_id: order_number,
-        action: 'pos_sale',
-        summary: `Walk-in POS Bill ${order_number} created for ${customer_name.trim() || 'Walk-in'} (Total: ₹${grandTotal}, ${taxSummary.items.length} items)`,
-        product_name: firstItem?.product_name || 'POS Bill',
-        product_image: firstItem?.image || firstItem?.image_url || null,
-        performed_by: sales_person_name || 'Cashier Counter'
-      });
-    } catch (e) {
-      console.error('Audit log error on POS order:', e);
-    }
+    // 4. Log POS sale in audit logs asynchronously so receipt prints faster
+    void (async () => {
+      try {
+        const { recordAuditLog } = require('./auditLogController');
+        const firstItem = taxSummary.items[0];
+        await recordAuditLog({
+          entity_type: 'pos',
+          entity_id: order_number,
+          action: 'pos_sale',
+          summary: `Walk-in POS Bill ${order_number} created for ${customer_name.trim() || 'Walk-in'} (Total: ₹${grandTotal}, ${taxSummary.items.length} items)`,
+          product_name: firstItem?.product_name || 'POS Bill',
+          product_image: firstItem?.image || firstItem?.image_url || null,
+          performed_by: sales_person_name || 'Cashier Counter'
+        });
+      } catch (e) {
+        console.error('Audit log error on POS order:', e);
+      }
+    })();
 
     return sendSuccess(res, {
       order_id: orderId,

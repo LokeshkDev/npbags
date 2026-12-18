@@ -161,17 +161,21 @@ export default function AdminOrdersPage() {
       .catch(() => {});
   }, [editPOSOrder, catalogProducts.length]);
 
-  // Update order status handler
-  const handleUpdateStatus = async (orderId, status) => {
-    try {
-      await updateOrderStatus(orderId, { order_status: status });
-      loadOrders();
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder({ ...selectedOrder, order_status: status });
-      }
-    } catch (err) {
-      alert(err.message || 'Error updating status');
+  // Update order status handler (optimistic <5ms UI update + rollback on error)
+  const handleUpdateStatus = (orderId, status) => {
+    const snapshot = orders;
+    const prevSelected = selectedOrder;
+    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, order_status: status } : o));
+    if (selectedOrder && selectedOrder.id === orderId) {
+      setSelectedOrder({ ...selectedOrder, order_status: status });
     }
+    updateOrderStatus(orderId, { order_status: status }).catch((err) => {
+      setOrders(snapshot);
+      if (prevSelected && prevSelected.id === orderId) {
+        setSelectedOrder(prevSelected);
+      }
+      alert(err.message || 'Error updating status');
+    });
   };
 
   const getStatusBadge = (status) => {
@@ -211,14 +215,18 @@ export default function AdminOrdersPage() {
 
     if (!window.confirm(confirmMsg)) return;
 
+    const snapshot = orders;
+    const prevSelected = selectedOrder;
+    setOrders(prev => prev.filter(o => o.id !== order.id));
+    if (selectedOrder && selectedOrder.id === order.id) {
+      setSelectedOrder(null);
+    }
+
     try {
       await deleteAdminOrder(order.id, true);
-      alert(`✓ Order #${order.order_number} deleted and inventory restocked.`);
-      loadOrders();
-      if (selectedOrder && selectedOrder.id === order.id) {
-        setSelectedOrder(null);
-      }
     } catch (err) {
+      setOrders(snapshot);
+      if (prevSelected) setSelectedOrder(prevSelected);
       alert(`Delete failed: ${err.message || 'Server error'}`);
     }
   };

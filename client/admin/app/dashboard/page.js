@@ -221,23 +221,33 @@ export default function AdminDashboardPage() {
       });
   }, []);
 
-  const handleToggleLaunchScreen = useCallback(async () => {
+  const handleToggleLaunchScreen = useCallback(() => {
     if (launchScreen.loading || launchScreen.saving) return;
+    const prevState = { ...launchScreen };
     const nextEnabled = !launchScreen.enabled;
-    setLaunchScreen((prev) => ({ ...prev, saving: true }));
-    try {
-      const res = await updateAdminLaunchScreen(nextEnabled);
-      setLaunchScreen({
-        enabled: Boolean(res?.enabled ?? nextEnabled),
-        version: String(res?.version || Date.now()),
-        loading: false,
-        saving: false
+    const optimisticVersion = String(Date.now());
+    setLaunchScreen({
+      enabled: nextEnabled,
+      version: optimisticVersion,
+      loading: false,
+      saving: false
+    });
+    updateAdminLaunchScreen(nextEnabled)
+      .then((res) => {
+        if (res) {
+          setLaunchScreen({
+            enabled: Boolean(res?.enabled ?? nextEnabled),
+            version: String(res?.version || optimisticVersion),
+            loading: false,
+            saving: false
+          });
+        }
+      })
+      .catch((err) => {
+        setLaunchScreen({ ...prevState, saving: false });
+        alert(err?.message || 'Failed to update launch screen setting.');
       });
-    } catch (err) {
-      setLaunchScreen((prev) => ({ ...prev, saving: false }));
-      alert(err?.message || 'Failed to update launch screen setting.');
-    }
-  }, [launchScreen.enabled, launchScreen.loading, launchScreen.saving]);
+  }, [launchScreen]);
 
   useEffect(() => {
     fetchAnalytics();

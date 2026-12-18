@@ -187,8 +187,8 @@ async function createSalesperson(req, res) {
 
     const created = await query('SELECT * FROM sales_persons WHERE id = ?', [result.insertId]);
 
-    // Record audit log
-    await recordAuditLog({
+    // Record audit log asynchronously so save returns immediately
+    void recordAuditLog({
       entity_type: 'salesperson',
       entity_id: result.insertId,
       action: 'staff_created',
@@ -200,7 +200,7 @@ async function createSalesperson(req, res) {
         commission_percent: comm
       },
       performed_by: req.admin?.name || req.user?.name || 'Admin'
-    });
+    }).catch(() => {});
 
     res.status(201).json(created[0]);
   } catch (err) {
@@ -245,10 +245,8 @@ async function updateSalesperson(req, res) {
       WHERE id = ?
     `, [newName, newCode, newPhone, newComm, newActive, id]);
 
-    const updated = await query('SELECT * FROM sales_persons WHERE id = ?', [id]);
-
-    // Record audit log
-    await recordAuditLog({
+    // Record audit log asynchronously so save returns immediately
+    void recordAuditLog({
       entity_type: 'salesperson',
       entity_id: id,
       action: 'staff_updated',
@@ -265,9 +263,16 @@ async function updateSalesperson(req, res) {
         phone: newPhone
       },
       performed_by: req.admin?.name || req.user?.name || 'Admin'
-    });
+    }).catch(() => {});
 
-    res.json(updated[0]);
+    res.json({
+      ...current,
+      name: newName,
+      code: newCode,
+      phone: newPhone,
+      commission_percent: newComm,
+      is_active: newActive
+    });
   } catch (err) {
     console.error('Error updating sales person:', err);
     res.status(500).json({ error: 'Failed to update sales person' });
@@ -285,21 +290,23 @@ async function deleteSalesperson(req, res) {
 
     const staffName = existing[0].name;
 
-    // Detach from orders so historical orders keep the recorded name
-    await query('UPDATE orders SET sales_person_id = NULL WHERE sales_person_id = ?', [id]);
-    await query('UPDATE order_items SET sales_person_id = NULL WHERE sales_person_id = ?', [id]);
+    // Detach from orders & delete salesperson
+    await Promise.all([
+      query('UPDATE orders SET sales_person_id = NULL WHERE sales_person_id = ?', [id]),
+      query('UPDATE order_items SET sales_person_id = NULL WHERE sales_person_id = ?', [id])
+    ]);
 
     await query('DELETE FROM sales_persons WHERE id = ?', [id]);
 
-    // Record audit log
-    await recordAuditLog({
+    // Record audit log asynchronously
+    void recordAuditLog({
       entity_type: 'salesperson',
       entity_id: id,
       action: 'staff_deleted',
       summary: `Deleted salesperson "${staffName}"`,
       old_values: { name: staffName },
       performed_by: req.admin?.name || req.user?.name || 'Admin'
-    });
+    }).catch(() => {});
 
     res.json({ success: true, message: `Sales person "${staffName}" deleted successfully` });
   } catch (err) {

@@ -437,24 +437,19 @@ export default function AdminCMSSectionsPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  const handleSave = async (sectionKey) => {
-    setSaving(true);
-    setSaveMessage('');
-    try {
-      const sectionData = sections[sectionKey] || {};
-      await updateAdminCMSSection(sectionKey, {
-        title: sectionData.title || null,
-        subtitle: sectionData.subtitle || null,
-        is_visible: sectionData.is_visible !== undefined ? sectionData.is_visible : 1,
-        content: sectionData.content || {}
-      });
-      setSaveMessage(`Section "${sectionKey}" saved to MySQL successfully!`);
-      setTimeout(() => setSaveMessage(''), 4000);
-    } catch (err) {
+  const handleSave = (sectionKey) => {
+    const sectionData = sections[sectionKey] || {};
+    setSaveMessage(`Section "${sectionKey}" saved successfully!`);
+    setTimeout(() => setSaveMessage(''), 4000);
+    updateAdminCMSSection(sectionKey, {
+      title: sectionData.title || null,
+      subtitle: sectionData.subtitle || null,
+      is_visible: sectionData.is_visible !== undefined ? sectionData.is_visible : 1,
+      content: sectionData.content || {}
+    }).catch(err => {
+      setSaveMessage('');
       alert(err.message || 'Error saving section');
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const moveSection = async (sectionKey, direction) => {

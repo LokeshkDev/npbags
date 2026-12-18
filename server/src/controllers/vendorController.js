@@ -155,12 +155,12 @@ async function createVendor(req, res) {
     ]);
 
     const newId = result.insertId;
-    await logAudit({
+    void logAudit({
       entity_id: newId,
       action: 'vendor_created',
       summary: `Created new vendor "${name.trim()}" (${company_name || 'Individual'})`,
       new_values: req.body
-    });
+    }).catch(() => {});
 
     const createdRows = await query('SELECT * FROM vendors WHERE id = ?', [newId]);
     res.status(201).json(createdRows[0]);
@@ -243,16 +243,31 @@ async function updateVendor(req, res) {
       id
     ]);
 
-    await logAudit({
+    void logAudit({
       entity_id: id,
       action: 'vendor_updated',
       summary: `Updated vendor details for "${name || existing[0].name}"`,
       old_values: existing[0],
       new_values: req.body
-    });
+    }).catch(() => {});
 
-    const updatedRows = await query('SELECT * FROM vendors WHERE id = ?', [id]);
-    res.json(updatedRows[0]);
+    res.json({
+      ...existing[0],
+      ...(name !== undefined ? { name: name.trim() } : {}),
+      ...(company_name !== undefined ? { company_name } : {}),
+      ...(contact_person !== undefined ? { contact_person } : {}),
+      ...(phone !== undefined ? { phone } : {}),
+      ...(email !== undefined ? { email } : {}),
+      ...(gstin !== undefined ? { gstin } : {}),
+      ...(address !== undefined ? { address } : {}),
+      ...(city !== undefined ? { city } : {}),
+      ...(state !== undefined ? { state } : {}),
+      ...(pincode !== undefined ? { pincode } : {}),
+      ...(bank_details !== undefined ? { bank_details } : {}),
+      ...(notes !== undefined ? { notes } : {}),
+      ...(is_active !== undefined ? { is_active } : {}),
+      branch_id: nextBranchId
+    });
   } catch (err) {
     console.error('Error updating vendor:', err);
     res.status(500).json({ error: 'Failed to update vendor' });
@@ -272,12 +287,12 @@ async function deleteVendor(req, res) {
     await query('UPDATE products SET vendor_id = NULL WHERE vendor_id = ?', [id]);
     await query('DELETE FROM vendors WHERE id = ?', [id]);
 
-    await logAudit({
+    void logAudit({
       entity_id: id,
       action: 'vendor_deleted',
       summary: `Deleted vendor "${existing[0].name}"`,
       old_values: existing[0]
-    });
+    }).catch(() => {});
 
     res.json({ success: true, message: 'Vendor removed successfully' });
   } catch (err) {

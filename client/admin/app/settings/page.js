@@ -36,22 +36,16 @@ export default function AdminSettingsPage() {
       .catch(() => {});
   }, []);
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    setSaving(true);
-    setMessage('');
     const data = new FormData();
     Object.keys(formData).forEach(key => data.append(key, formData[key]));
-
-    try {
-      await updateAdminStoreSettings(data);
-      setMessage('Store settings updated successfully!');
-      setTimeout(() => setMessage(''), 3500);
-    } catch (err) {
+    setMessage('Store settings updated successfully!');
+    setTimeout(() => setMessage(''), 3500);
+    updateAdminStoreSettings(data).catch(err => {
+      setMessage('');
       alert(err.message || 'Error updating settings');
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (

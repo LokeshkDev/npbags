@@ -5,6 +5,7 @@ import { useAdminAuth } from '../lib/auth';
 import { Icon } from './Icons';
 import { useSidebar } from '../lib/sidebar-context';
 import { usePOSModal } from '../lib/pos-modal-context';
+import { prefetchAdminRoute } from '../lib/api';
 
 export function Topbar({ title }) {
   const { adminUser, logout } = useAdminAuth();
@@ -61,6 +62,14 @@ export function Topbar({ title }) {
           <button
             type="button"
             onClick={openPOS}
+            onMouseEnter={() => {
+              import('./POSBillingModal').catch(() => {});
+              prefetchAdminRoute('/pos');
+            }}
+            onFocus={() => {
+              import('./POSBillingModal').catch(() => {});
+              prefetchAdminRoute('/pos');
+            }}
             style={{
               padding: '7px 16px',
               fontSize: '13px',

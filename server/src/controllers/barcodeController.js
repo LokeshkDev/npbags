@@ -201,35 +201,48 @@ async function lookupBarcode(req, res, next) {
       }
       const row = visibleBarcodeRow;
 
-      // Regional branch check: verify product stock in this branch
+      // Batch regional branch stock, fallback image, and variant rows concurrently
+      const [branchPair, imgs, fallbackVariants] = await Promise.all([
+        isRegionalBranch
+          ? Promise.all([
+              query('SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1', [parsedBranchId, row.product_id]).catch(() => []),
+              row.variant_id
+                ? query('SELECT variant_id, stock FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ?', [parsedBranchId, row.product_id]).catch(() => [])
+                : Promise.resolve([])
+            ])
+          : Promise.resolve([[], []]),
+        !row.variant_image
+          ? query(`SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, display_order ASC LIMIT 1`, [row.product_id]).catch(() => [])
+          : Promise.resolve([]),
+        !row.variant_id
+          ? query('SELECT id, sku, model_name, color_name, color_hex, size_name, stock_quantity, price, sale_price, mrp, purchase_rate_alias, image_url FROM product_variants WHERE product_id = ?', [row.product_id]).catch(() => [])
+          : Promise.resolve([])
+      ]);
+
       let isBranchActive = true;
       let branchStockQuantity = null;
+      let branchStockVal = null;
       if (isRegionalBranch) {
-        const branchCheck = await query(
-          'SELECT stock, is_active FROM branch_stocks WHERE branch_id = ? AND product_id = ? LIMIT 1',
-          [parsedBranchId, row.product_id]
-        );
+        const [branchCheck, allBvsRows] = branchPair;
         if (branchCheck.length === 0 || Number(branchCheck[0].is_active) !== 1) {
           isBranchActive = false;
           branchStockQuantity = 0;
         } else {
           branchStockQuantity = parseInt(branchCheck[0].stock, 10) || 0;
+          if (row.variant_id) {
+            const matchedBvs = allBvsRows.find(r => String(r.variant_id) === String(row.variant_id));
+            const bvsTotal = allBvsRows.reduce((s, r) => s + (parseInt(r.stock, 10) || 0), 0);
+            branchStockVal = (bvsTotal === 0 && branchStockQuantity > 0)
+              ? branchStockQuantity
+              : (matchedBvs ? (parseInt(matchedBvs.stock, 10) || 0) : branchStockQuantity);
+          } else {
+            branchStockVal = branchStockQuantity;
+          }
         }
       }
 
-      // Get primary image if variant image not available
-      let displayImage = row.variant_image;
-      if (!displayImage) {
-        const imgs = await query(
-          `SELECT image_url FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, display_order ASC LIMIT 1`,
-          [row.product_id]
-        );
-        displayImage = imgs[0]?.image_url || DEFAULT_PRODUCT_IMAGE;
-      }
-
+      const displayImage = row.variant_image || imgs[0]?.image_url || DEFAULT_PRODUCT_IMAGE;
       const effectivePrice = row.sale_price > 0 ? parseFloat(row.sale_price) : parseFloat(row.price);
-
-      const branchStockVal = isRegionalBranch ? await getBranchStock(row.product_id, row.variant_id) : null;
       let baseStock = row.variant_id ? row.stock_quantity : row.product_stock;
 
       let resolvedVariant = row.variant_id
@@ -244,12 +257,9 @@ async function lookupBarcode(req, res, next) {
         : null;
 
       // Variant matching / stock fallback when pb.variant_id is null
-      if (!row.variant_id) {
+      if (!row.variant_id && fallbackVariants.length > 0) {
+        const vRows = fallbackVariants;
         try {
-          const vRows = await query(
-            'SELECT id, sku, model_name, color_name, color_hex, size_name, stock_quantity, price, sale_price, mrp, purchase_rate_alias, image_url FROM product_variants WHERE product_id = ?',
-            [row.product_id]
-          );
           if (vRows.length > 0) {
             const vTotal = vRows.reduce((sum, v) => sum + (parseInt(v.stock_quantity, 10) || 0), 0);
             if ((!baseStock || Number(baseStock) <= 0) && vTotal > 0) {

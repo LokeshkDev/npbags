@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { usePOSModal } from '../lib/pos-modal-context';
 import { useAdminAuth } from '../lib/auth';
 import useScannerInput from '../hooks/useScannerInput';
+import { printThermalReceipt as runSharedThermalPrint, warmupThermalPrintFrame } from '../lib/thermalReceipt';
 import {
   lookupBarcode,
   createAdminPOSOrder,
@@ -25,6 +27,11 @@ import {
 } from '../lib/api';
 import { extractScanCode, looksLikeBarcodeOrQR } from '../lib/scanCodeUtils';
 import { normalizeBarcodeText } from '../lib/code128';
+
+const HeldBillsModal = dynamic(() => import('./pos/HeldBillsModal'), { ssr: false });
+const PosSearchModal = dynamic(() => import('./pos/PosSearchModal'), { ssr: false });
+const ReprintBillsModal = dynamic(() => import('./pos/ReprintBillsModal'), { ssr: false });
+const PosStaffModal = dynamic(() => import('./pos/PosStaffModal'), { ssr: false });
 
 const RECEIPT_STORE_NAME = 'NP Grand Shopping';
 const POS_DRAFT_KEY = 'npgrand_pos_active_bill_draft';
@@ -59,13 +66,30 @@ function looksLikeBarcode(value) {
   return looksLikeBarcodeOrQR(value);
 }
 
-// Module-level branch-keyed cache so reopening the POS register stays fast
+// Persistent module RAM + sessionStorage branch-keyed caches so reopening POS or scanning repeats stays instant (<5ms)
 // while automatically invalidating whenever inventory or orders change anywhere in Admin.
 let posCatalogCache = { branchKey: '', list: [], fetchedAt: 0 };
-const POS_CATALOG_CACHE_TTL_MS = 15 * 1000;
+const POS_CATALOG_SESSION_PREFIX = 'np_pos_cat:';
+const POS_CATALOG_SWR_MS = 15 * 1000;
+const POS_CATALOG_STALE_MS = 5 * 60 * 1000;
+const barcodeLookupCache = new Map();
+const remoteSearchCache = new Map();
+const customerPhoneCache = new Map();
 
 function invalidatePosCatalogCache() {
   posCatalogCache = { branchKey: '', list: [], fetchedAt: 0 };
+  barcodeLookupCache.clear();
+  remoteSearchCache.clear();
+  if (typeof window !== 'undefined') {
+    try {
+      const toDel = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i);
+        if (k && k.startsWith(POS_CATALOG_SESSION_PREFIX)) toDel.push(k);
+      }
+      for (const k of toDel) window.sessionStorage.removeItem(k);
+    } catch (_) {}
+  }
 }
 
 if (typeof window !== 'undefined' && !window.__npPosCatalogCacheHooked) {
@@ -75,24 +99,45 @@ if (typeof window !== 'undefined' && !window.__npPosCatalogCacheHooked) {
 }
 
 function getCachedPosCatalogProducts(branchKey = 'main') {
+  const key = String(branchKey);
+  const now = Date.now();
   const cached = posCatalogCache;
   if (
-    cached.branchKey === String(branchKey) &&
+    cached.branchKey === key &&
     Array.isArray(cached.list) &&
     cached.list.length > 0 &&
-    (Date.now() - cached.fetchedAt) < POS_CATALOG_CACHE_TTL_MS
+    (now - cached.fetchedAt) < POS_CATALOG_STALE_MS
   ) {
-    return cached.list;
+    return { list: cached.list, isStale: (now - cached.fetchedAt) >= POS_CATALOG_SWR_MS };
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(`${POS_CATALOG_SESSION_PREFIX}${key}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.list) && parsed.list.length > 0 && (now - Number(parsed.fetchedAt || 0)) < POS_CATALOG_STALE_MS) {
+          posCatalogCache = { branchKey: key, list: parsed.list, fetchedAt: Number(parsed.fetchedAt || now) };
+          return { list: parsed.list, isStale: (now - posCatalogCache.fetchedAt) >= POS_CATALOG_SWR_MS };
+        }
+      }
+    } catch (_) {}
   }
   return null;
 }
 
 function setCachedPosCatalogProducts(list, branchKey = 'main') {
-  posCatalogCache = {
-    branchKey: String(branchKey),
-    list: Array.isArray(list) ? list : [],
-    fetchedAt: Date.now()
-  };
+  const key = String(branchKey);
+  const normalizedList = Array.isArray(list) ? list : [];
+  const fetchedAt = Date.now();
+  posCatalogCache = { branchKey: key, list: normalizedList, fetchedAt };
+  if (typeof window !== 'undefined' && normalizedList.length > 0) {
+    try {
+      const payload = JSON.stringify({ fetchedAt, list: normalizedList });
+      if (payload.length < 750000) {
+        window.sessionStorage.setItem(`${POS_CATALOG_SESSION_PREFIX}${key}`, payload);
+      }
+    } catch (_) {}
+  }
 }
 
 function mergeProductLists(...lists) {
@@ -184,6 +229,41 @@ function findProductMatches(allProducts, query, limit = 15) {
   return matches
     .sort((a, b) => b.score - a.score || String(a.product.name || '').localeCompare(String(b.product.name || '')))
     .slice(0, limit);
+}
+
+// Builds an O(1) Map for instant barcode, SKU, and unique model_name resolution on hardware scans
+function buildExactCodeIndex(products) {
+  const index = new Map();
+  const modelBuckets = new Map();
+  for (const product of products || []) {
+    if (!product) continue;
+    const pCode = normalizeBarcodeText(product.barcode || '').toLowerCase();
+    const pSku = normalizeBarcodeText(product.sku || '').toLowerCase();
+    if (pCode && !index.has(pCode)) index.set(pCode, { product, matchedVariant: null, score: 250 });
+    if (pSku && !index.has(pSku)) index.set(pSku, { product, matchedVariant: null, score: 245 });
+    if (Array.isArray(product.variants)) {
+      for (const v of product.variants) {
+        const vCode = normalizeBarcodeText(v.barcode || '').toLowerCase();
+        const vSku = normalizeBarcodeText(v.sku || '').toLowerCase();
+        const vModel = normalizeBarcodeText(v.model_name || '').toLowerCase();
+        if (vCode && !index.has(vCode)) index.set(vCode, { product, matchedVariant: v, score: 240 });
+        if (vSku && !index.has(vSku)) index.set(vSku, { product, matchedVariant: v, score: 235 });
+        if (vModel) {
+          const arr = modelBuckets.get(vModel) || [];
+          arr.push({ product, matchedVariant: v });
+          modelBuckets.set(vModel, arr);
+        }
+      }
+    }
+  }
+  for (const [mKey, hits] of modelBuckets.entries()) {
+    if (!index.has(mKey)) {
+      index.set(mKey, hits.length === 1
+        ? { product: hits[0].product, matchedVariant: hits[0].matchedVariant, score: 225 }
+        : { product: hits[0].product, matchedVariant: null, score: 215 });
+    }
+  }
+  return index;
 }
 
 function findExactProductMatch(allProducts, query) {
@@ -550,36 +630,55 @@ export function POSBillingModal() {
       .catch(() => {});
   };
 
-  // Load catalog products for POS search & autocomplete (strictly branch-keyed)
+  // Load catalog products for POS search & autocomplete (strictly branch-keyed with summary view + SWR)
   const activeBranchKey = adminUser?.branch_id ? String(adminUser.branch_id) : 'main';
   const loadCatalogProducts = (force = false) => {
+    const fetchFresh = () =>
+      getAdminProducts({ limit: 500, status: 'all', view: 'summary', branch_id: adminUser?.branch_id || undefined })
+        .then(res => {
+          const list = res?.products || res?.data?.products || (Array.isArray(res) ? res : []);
+          if (Array.isArray(list) && list.length > 0) {
+            setCachedPosCatalogProducts(list, activeBranchKey);
+            setAllProducts(list);
+          }
+          return list;
+        })
+        .catch(err => {
+          console.warn('Could not load products for POS:', err);
+          return [];
+        });
+
     if (!force) {
-      const cached = getCachedPosCatalogProducts(activeBranchKey);
-      if (cached) {
-        setAllProducts(cached);
-        return Promise.resolve(cached);
+      const cachedHit = getCachedPosCatalogProducts(activeBranchKey);
+      if (cachedHit) {
+        setAllProducts(cachedHit.list);
+        if (cachedHit.isStale) {
+          fetchFresh();
+        }
+        return Promise.resolve(cachedHit.list);
       }
     }
-    return getAdminProducts({ limit: 500, status: 'all', branch_id: adminUser?.branch_id || undefined })
-      .then(res => {
-        const list = res?.products || res?.data?.products || (Array.isArray(res) ? res : []);
-        if (Array.isArray(list) && list.length > 0) {
-          setCachedPosCatalogProducts(list, activeBranchKey);
-          setAllProducts(list);
-        }
-      })
-      .catch(err => {
-        console.warn('Could not load products for POS:', err);
-      });
+    return fetchFresh();
   };
 
   const fetchServerProductMatches = async (query) => {
     const term = String(query || '').trim();
     if (term.length < 2) return [];
+    const cacheKey = `${activeBranchKey}:${term.toLowerCase()}`;
+    const hit = remoteSearchCache.get(cacheKey);
+    if (hit && (Date.now() - hit.ts) < 20000) {
+      return hit.list;
+    }
     try {
-      const res = await getAdminProducts({ search: term, limit: 25, status: 'all', branch_id: adminUser?.branch_id || undefined });
+      const res = await getAdminProducts({ search: term, limit: 25, status: 'all', view: 'summary', branch_id: adminUser?.branch_id || undefined });
       const list = res?.products || res?.data?.products || (Array.isArray(res) ? res : []);
-      return Array.isArray(list) ? list : [];
+      const safeList = Array.isArray(list) ? list : [];
+      if (remoteSearchCache.size >= 80) {
+        const firstKey = remoteSearchCache.keys().next().value;
+        if (firstKey !== undefined) remoteSearchCache.delete(firstKey);
+      }
+      remoteSearchCache.set(cacheKey, { ts: Date.now(), list: safeList });
+      return safeList;
     } catch (err) {
       return [];
     }
@@ -646,6 +745,7 @@ export function POSBillingModal() {
   // Keyboard Autofocus: Immediately focus the product & barcode scan row input so scanning works on 1st scan
   useEffect(() => {
     if (isPOSOpen) {
+      warmupThermalPrintFrame();
       loadSalesStaff();
       loadCatalogProducts(false);
       loadHeldBillsData();
@@ -658,7 +758,7 @@ export function POSBillingModal() {
           rowInputRef.current.focus();
           rowInputRef.current.select();
         }
-      }, 120);
+      }, 60);
     }
   }, [isPOSOpen, activeBranchKey]);
 
@@ -754,7 +854,7 @@ export function POSBillingModal() {
     const timer = setTimeout(async () => {
       const list = await fetchServerProductMatches(term);
       if (active) setRemoteSearchProducts(list);
-    }, 250);
+    }, 110);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -771,7 +871,7 @@ export function POSBillingModal() {
     const timer = setTimeout(async () => {
       const list = await fetchServerProductMatches(term);
       if (active) setRemoteRowProducts(list);
-    }, 250);
+    }, 110);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -788,12 +888,20 @@ export function POSBillingModal() {
     const timer = setTimeout(async () => {
       const list = await fetchServerProductMatches(term);
       if (active) setRemoteModalProducts(list);
-    }, 250);
+    }, 110);
     return () => {
       active = false;
       clearTimeout(timer);
     };
   }, [searchModalQuery, isSearchModalOpen]);
+
+  const mergedSearchPool = useMemo(
+    () => mergeProductLists(allProducts, remoteSearchProducts, remoteRowProducts, remoteModalProducts),
+    [allProducts, remoteSearchProducts, remoteRowProducts, remoteModalProducts]
+  );
+
+  // O(1) normalized barcode/SKU/model index for instant hardware scan dispatch
+  const exactCodeIndex = useMemo(() => buildExactCodeIndex(mergedSearchPool), [mergedSearchPool]);
 
   // Autocomplete Suggestions computation (instant live trigger on typing or fast picks on focus)
   const suggestions = useMemo(
@@ -827,41 +935,39 @@ export function POSBillingModal() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Customer Phone Lookup Effect (supports raw 10 digits or with +91)
+  // Customer Phone Lookup Effect with RAM cache (supports raw 10 digits or with +91)
   useEffect(() => {
     const raw = customerPhone.replace(/\D/g, '');
     const clean = raw.length >= 10 ? raw.slice(-10) : raw;
+    const applyCustomer = (cust) => {
+      if (cust && cust.name) {
+        setCustomerName(cust.name);
+        setCustomerEmail(cleanCustomerEmail(cust.email));
+        setCustomerFoundBadge(cust.name);
+        const pts = Number(cust.np_points) || 0;
+        setCustomerNpPoints(pts);
+        showToast(`Customer Recognized: ${cust.name}${pts > 0 ? ` (${pts} NPPoints)` : ''}`, 'info', 2500);
+      } else {
+        setCustomerFoundBadge(null);
+        setCustomerNpPoints(0);
+        setRedeemPoints(0);
+      }
+    };
+
     if (clean.length === 10) {
+      const cachedCust = customerPhoneCache.get(clean);
+      if (cachedCust && (Date.now() - cachedCust.ts) < 60000) {
+        applyCustomer(cachedCust.data);
+        return;
+      }
       lookupCustomerByPhone(clean)
         .then(cust => {
-          if (cust && cust.name) {
-            setCustomerName(cust.name);
-            setCustomerEmail(cleanCustomerEmail(cust.email));
-            setCustomerFoundBadge(cust.name);
-            const pts = Number(cust.np_points) || 0;
-            setCustomerNpPoints(pts);
-            showToast(`Customer Recognized: ${cust.name}${pts > 0 ? ` (${pts} NPPoints)` : ''}`, 'info', 3000);
-          } else {
-            setCustomerFoundBadge(null);
-    setCustomerNpPoints(0);
-    setRedeemPoints(0);
-            setCustomerNpPoints(0);
-            setRedeemPoints(0);
-          }
+          customerPhoneCache.set(clean, { ts: Date.now(), data: cust || null });
+          applyCustomer(cust);
         })
-        .catch(() => {
-          setCustomerFoundBadge(null);
-    setCustomerNpPoints(0);
-    setRedeemPoints(0);
-          setCustomerNpPoints(0);
-          setRedeemPoints(0);
-        });
+        .catch(() => applyCustomer(null));
     } else {
-      setCustomerFoundBadge(null);
-    setCustomerNpPoints(0);
-    setRedeemPoints(0);
-      setCustomerNpPoints(0);
-      setRedeemPoints(0);
+      applyCustomer(null);
     }
   }, [customerPhone]);
 
@@ -1246,15 +1352,17 @@ export function POSBillingModal() {
 
   const handleDeleteStaff = async (staff) => {
     if (!window.confirm(`Are you sure you want to delete sales staff "${staff.name}"?`)) return;
+    const snapshot = salespersons;
+    setSalespersons(prev => prev.filter(s => s.id !== staff.id));
+    if (selectedSalespersonId === String(staff.id)) {
+      setSelectedSalespersonId('');
+      saveSalespersonId('');
+    }
+    showToast(`Sales staff "${staff.name}" deleted.`, 'info');
     try {
       await deleteAdminSalesperson(staff.id);
-      showToast(`Sales staff "${staff.name}" deleted.`, 'info');
-      if (selectedSalespersonId === String(staff.id)) {
-        setSelectedSalespersonId('');
-        saveSalespersonId('');
-      }
-      loadSalesStaff();
     } catch (err) {
+      setSalespersons(snapshot);
       showToast(err.message || 'Failed to delete staff', 'error');
     }
   };
@@ -1278,8 +1386,9 @@ export function POSBillingModal() {
     setShowSuggestions(false);
     setShowRowSuggestions(false);
     try {
-      const localPool = mergeProductLists(allProducts, remoteSearchProducts, remoteRowProducts, remoteModalProducts);
-      const localMatch = findExactProductMatch(localPool, code);
+      const normalizedCodeKey = normalizeBarcodeText(code).toLowerCase();
+      const indexHit = exactCodeIndex.get(normalizedCodeKey);
+      const localMatch = indexHit || findExactProductMatch(mergedSearchPool, code);
       if (localMatch?.product) {
         handlePickSuggestion(localMatch.product, localMatch.matchedVariant);
         setSearchInput('');
@@ -1287,7 +1396,19 @@ export function POSBillingModal() {
         return;
       }
 
-      const res = await lookupBarcode(code, adminUser?.branch_id || null);
+      const lookupCacheKey = `${activeBranchKey}:${normalizedCodeKey}`;
+      const cachedRes = barcodeLookupCache.get(lookupCacheKey);
+      let res = cachedRes && (Date.now() - cachedRes.ts) < 15000 ? cachedRes.data : null;
+      if (!res) {
+        res = await lookupBarcode(code, adminUser?.branch_id || null);
+        if (res && (res.product_id || res.product_name)) {
+          if (barcodeLookupCache.size >= 150) {
+            const firstKey = barcodeLookupCache.keys().next().value;
+            if (firstKey !== undefined) barcodeLookupCache.delete(firstKey);
+          }
+          barcodeLookupCache.set(lookupCacheKey, { ts: Date.now(), data: res });
+        }
+      }
       if (res && (res.product_id || res.product_name)) {
         const product = mergeProductLists(allProducts, remoteSearchProducts, remoteRowProducts, remoteModalProducts)
           .find(p => String(p.id) === String(res.product_id)) || null;
@@ -1960,15 +2081,17 @@ export function POSBillingModal() {
   const handleCancelHeldBill = async (bill) => {
     if (!bill) return;
     if (!window.confirm(`Remove held bill ${bill.reference || ''}? It will stay removed from Held Bills.`)) return;
+    const snapshot = heldBills;
+    setHeldBills(prev => prev.filter(b => b.id !== bill.id));
+    if (resumedHeldId === bill.id) {
+      setResumedHeldId(null);
+      setResumedHeldRef(null);
+    }
+    showToast('Held bill removed.', 'info');
     try {
       await cancelHeldBill(bill.id);
-      if (resumedHeldId === bill.id) {
-        setResumedHeldId(null);
-        setResumedHeldRef(null);
-      }
-      showToast('Held bill removed.', 'info');
-      await loadHeldBillsData();
     } catch (err) {
+      setHeldBills(snapshot);
       alert(`Could not cancel held bill: ${err.message || 'Server error'}`);
     }
   };
@@ -2039,8 +2162,9 @@ export function POSBillingModal() {
     };
   }, [cart, discountType, discountInput, redeemPoints, customerNpPoints, receivedAmount]);
 
-  // Handle Checkout & Order Submission
-  const handleCheckout = async () => {
+  // Handle Checkout & Order Submission (with instant local catalog stock sync & optional immediate print)
+  const handleCheckout = async (checkoutOpts = {}) => {
+    const autoPrint = Boolean(checkoutOpts?.autoPrint);
     if (cart.length === 0) {
       showToast('Cart is empty. Scan items to begin billing.', 'error');
       return;
@@ -2131,23 +2255,56 @@ export function POSBillingModal() {
         };
       }
 
-      // Broadcast event so recent walk-in tables in /pos and /orders refresh immediately
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('np_order_updated', { detail: orderObj }));
-      }
+      const soldSnapshot = cart;
+      const cleanHeldId = resumedHeldId;
 
-      if (resumedHeldId) {
-        try {
-          await completeHeldBill(resumedHeldId, {
-            order_id: orderObj?.id || orderObj?.order_id || null,
-            order_number: orderObj?.order_number || null
-          });
-        } catch (holdErr) {
-          console.warn('Could not mark held bill complete:', holdErr);
-        }
+      if (cleanHeldId) {
+        setHeldBills(prev => prev.filter(b => b.id !== cleanHeldId));
         setResumedHeldId(null);
         setResumedHeldRef(null);
-        loadHeldBillsData();
+        completeHeldBill(cleanHeldId, {
+          order_id: orderObj?.id || orderObj?.order_id || null,
+          order_number: orderObj?.order_number || null
+        }).catch(holdErr => {
+          console.warn('Could not mark held bill complete:', holdErr);
+        });
+      }
+
+      // Immediately update local POS catalog stock in RAM so next scan reflects sold quantities at 0ms
+      setAllProducts(prev => {
+        const nextList = prev.map(prod => {
+          const soldForProd = soldSnapshot.filter(it => String(it.product_id) === String(prod.id));
+          if (soldForProd.length === 0) return prod;
+          const totalSold = soldForProd.reduce((s, it) => s + (Number(it.quantity) || 1), 0);
+          const nextVariants = Array.isArray(prod.variants)
+            ? prod.variants.map(v => {
+                const soldVar = soldForProd.filter(it =>
+                  (it.variant?.id && String(it.variant.id) === String(v.id)) ||
+                  (it.variant?.sku && v.sku && String(it.variant.sku) === String(v.sku))
+                );
+                if (soldVar.length === 0) return v;
+                const vSold = soldVar.reduce((s, it) => s + (Number(it.quantity) || 1), 0);
+                const curV = Number(v.stock_quantity ?? v.stock ?? 0);
+                return { ...v, stock_quantity: Math.max(0, curV - vSold) };
+              })
+            : prod.variants;
+          const curP = Number(prod.stock ?? 0);
+          return { ...prod, stock: Math.max(0, curP - totalSold), variants: nextVariants };
+        });
+        setCachedPosCatalogProducts(nextList, activeBranchKey);
+        return nextList;
+      });
+
+      barcodeLookupCache.clear();
+      remoteSearchCache.clear();
+      if (customerPhone) {
+        const cleanDigits = customerPhone.replace(/\D/g, '').slice(-10);
+        if (cleanDigits.length === 10) customerPhoneCache.delete(cleanDigits);
+      }
+
+      // Broadcast event so recent walk-in tables in /pos and /orders prepend immediately
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('np_order_updated', { detail: orderObj }));
       }
 
       setCompletedOrder(orderObj);
@@ -2159,14 +2316,19 @@ export function POSBillingModal() {
       setCustomerEmail(cleanCustomerEmail(customerEmail));
       setDiscountInput('');
       setReceivedAmount('');
-      invalidatePosCatalogCache();
-      loadCatalogProducts(true);
       try {
         window.localStorage.removeItem(POS_DRAFT_KEY);
       } catch (draftErr) {
         // ignore storage failures
       }
       if (setEditingOrder) setEditingOrder(null);
+
+      if (autoPrint) {
+        printThermalReceipt(orderObj, thermalSettings);
+      }
+
+      // Background catalog sync
+      loadCatalogProducts(true);
     } catch (err) {
       alert(`Checkout failed: ${err.message || 'Server error'}`);
     } finally {
@@ -2377,6 +2539,9 @@ export function POSBillingModal() {
       } else if (e.key === 'F3' || e.key === 'F10') {
         e.preventDefault();
         handleNewBill();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (cart.length > 0 && !completedOrder) handleCheckout({ autoPrint: true });
       } else if (e.key === 'F4') {
         e.preventDefault();
         if (cart.length > 0) handleCheckout();
@@ -2438,487 +2603,18 @@ export function POSBillingModal() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isPOSOpen, isCustomEntryMode, rowInput, cart, cartFinancials, isCustomModalOpen, isStaffModalOpen, isHeldModalOpen, selectedHeldIndex, heldBills, completedOrder, lastCompletedOrder, isReprintModalOpen, pastPosBills, selectedPastBillIdx, pastBillSearch, isAccountable, showRowSuggestions, isSearchModalOpen, closePOS, handleClosePOS, thermalSettings, stockPrompt, stockSaving]);
 
-  // Thermal Receipt Printing (Standard ESC/POS HTML) - Pure Solid Black #000000 with 300 Bold Density
+  // Fast Thermal Receipt Printing via shared persistent offscreen iframe (~15ms, zero popup blocker delay)
   function printThermalReceipt(orderData, overrideSettings, isPastReprint = false) {
     const order = orderData || completedOrder;
     if (!order) return;
-
     const useCartFallback = !isPastReprint && order === completedOrder;
-
-    const settings = { ...thermalSettings, ...(overrideSettings || {}) };
-    const items = order.items || [];
-    const orderNo = order.order_number || order.order?.order_number || `POS-${order.id || Date.now().toString().slice(-6)}`;
-    const is58mm = settings.paperWidth === '58mm';
-    const bodyWidth = is58mm ? '52mm' : '72mm';
-    const fontSize = is58mm ? '9.5px' : '11px';
-    const is300Bol = settings.density === '300bol';
-
-    // Store details (Physical receipt sample exact details)
-    const storeTitle = 'NP GRAND';
-    const addrLine1 = 'Rajaji saalai,Opp to';
-    const addrLine2 = 'kalaisangam,Theradi';
-    const addrLine3 = 'Thiruvallur - 602001';
-    const phoneStr = 'Mobile No : 9655858231';
-    const gstStr = 'GST No : 33AJCPN5984H1ZZ';
-    const webStr = 'Website : www.npgrandshopping.com';
-
-    // Date & Time formatting (DD/MM/YY & hh:mm A)
-    const orderDate = new Date(order.created_at || Date.now());
-    const dd = String(orderDate.getDate()).padStart(2, '0');
-    const mm = String(orderDate.getMonth() + 1).padStart(2, '0');
-    const yy = String(orderDate.getFullYear()).slice(-2);
-    const dateFormatted = `${dd}/${mm}/${yy}`;
-
-    let hours = orderDate.getHours();
-    const minutes = String(orderDate.getMinutes()).padStart(2, '0');
-    const ampm = hours >= 12 ? 'PM' : 'AM';
-    hours = hours % 12;
-    hours = hours ? hours : 12;
-    const hh = String(hours).padStart(2, '0');
-    const timeFormatted = `${hh}:${minutes} ${ampm}`;
-
-    // Customer Name / Mobile
-    const customerIdent = (
-      order.customer_phone ||
-      (useCartFallback ? customerPhone : '') ||
-      order.customer_name ||
-      (useCartFallback ? customerName : '') ||
-      'Walk-in'
-    ).toUpperCase();
-
-    // Line totals & Summary
-    const totalQty = items.reduce((s, i) => s + Number(i.quantity || 1), 0);
-    const totalItemsCount = items.length;
-    const totalMrp = items.reduce((s, it) => s + (Number(it.mrp || it.regular_price || it.price || 0) * Number(it.quantity || 1)), 0);
-    const totalGross = items.reduce((s, it) => s + (Number(it.price || 0) * Number(it.quantity || 1)), 0);
-    const billDiscount = Number(
-      order.discount ??
-      order.discount_amount ??
-      (useCartFallback ? cartFinancials?.discountAmount : 0) ??
-      0
-    );
-    const netPayable = Math.max(0, Math.round(Number(
-      order.total_amount ??
-      (useCartFallback ? cartFinancials?.grandTotal : null) ??
-      (totalGross - billDiscount)
-    )));
-    const totalSavings = Math.max(0, totalMrp - netPayable);
-
-    // GST Slabs breakdown (Dynamic slabs calculation)
-    const gstMap = {};
-    items.forEach(it => {
-      let rate = 0;
-      if (it.gst_rate !== undefined && it.gst_rate !== null && it.gst_rate !== '') {
-        rate = Number(it.gst_rate);
-      } else if (it.tax_rate !== undefined && it.tax_rate !== null && it.tax_rate !== '') {
-        rate = Number(it.tax_rate);
-      } else if (order.is_accountable === 0) {
-        rate = 0;
-      } else {
-        rate = 18;
-      }
-      if (isNaN(rate)) rate = 0;
-      const itQty = Number(it.quantity || 1);
-      const itPrice = Number(it.price || 0);
-      const itTotal = itQty * itPrice;
-
-      if (!gstMap[rate]) {
-        gstMap[rate] = { rate, gross: 0 };
-      }
-      gstMap[rate].gross += itTotal;
+    runSharedThermalPrint(order, { ...thermalSettings, ...(overrideSettings || {}) }, {
+      fallbackCustomerPhone: useCartFallback ? customerPhone : '',
+      fallbackCustomerName: useCartFallback ? customerName : '',
+      fallbackDiscountAmount: useCartFallback ? cartFinancials?.discountAmount : 0,
+      fallbackGrandTotal: useCartFallback ? cartFinancials?.grandTotal : null,
+      fallbackPointsEarned: cartFinancials?.pointsEarned || ''
     });
-
-    const slabRates = Object.keys(gstMap).map(Number).sort((a, b) => a - b);
-    const slabBreakup = slabRates.length > 0 ? slabRates.map(rate => {
-      const slab = gstMap[rate];
-      const fraction = totalGross > 0 ? (slab.gross / totalGross) : 0;
-      const slabDiscount = billDiscount * fraction;
-      const slabNet = Math.max(0, slab.gross - slabDiscount);
-
-      if (rate === 0) {
-        return { rate: 0, sgst: 0, cgst: 0, taxable: slabNet };
-      }
-      const taxable = slabNet / (1 + (rate / 100));
-      const totalTax = slabNet - taxable;
-      const halfTax = totalTax / 2;
-      return {
-        rate,
-        sgst: halfTax,
-        cgst: halfTax,
-        taxable
-      };
-    }) : [
-      { rate: 0, sgst: 0, cgst: 0, taxable: netPayable }
-    ];
-
-    // Loyalty Points
-    const loyaltyPts = order.customer_np_points !== undefined && order.customer_np_points !== null
-      ? order.customer_np_points
-      : (order.points_earned || cartFinancials?.pointsEarned || '');
-
-    const renderReceiptBody = (copyLabel) => `
-      <div class="receipt-section">
-        <div class="center">
-          <div class="store-title">${storeTitle}</div>
-          <div class="header-line">${addrLine1}</div>
-          <div class="header-line">${addrLine2}</div>
-          <div class="header-line">${addrLine3}</div>
-          <div class="header-line">${phoneStr}</div>
-          <div class="header-line">${gstStr}</div>
-          <div class="header-line">${webStr}</div>
-          <div class="divider"></div>
-          <div class="doc-title">TAX INVOICE</div>
-          ${copyLabel && settings.copies === 2 ? `<div style="font-size: 9.5px; font-weight: 800; margin-top: 1px;">[ ${copyLabel} ]</div>` : ''}
-        </div>
-
-        <div class="divider"></div>
-        <div class="meta-row">
-          <div class="meta-left">NAME: ${customerIdent}</div>
-          <div class="meta-right"><div>Bill No: ${orderNo}</div><div>Date   : ${dateFormatted}</div><div>Time   : ${timeFormatted}</div></div>
-        </div>
-        <div class="divider"></div>
-
-        <table class="items-table">
-          <thead>
-            <tr>
-              <th class="col-item">Particulars</th>
-              <th class="col-qty">Qty</th>
-              <th class="col-mrp">MRP</th>
-              <th class="col-rate">Rate</th>
-              <th class="col-amt">Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${items.map(it => {
-              const itName = (it.product_name || it.name || 'ITEM').toUpperCase();
-              const itQty = Number(it.quantity || 1);
-              const itMrp = Number(it.mrp || it.regular_price || it.price || 0);
-              const itRate = Number(it.price || 0);
-              const itAmount = itQty * itRate;
-              return `
-                <tr>
-                  <td class="col-item">${itName}</td>
-                  <td class="col-qty">${itQty}</td>
-                  <td class="col-mrp">${itMrp.toFixed(2)}</td>
-                  <td class="col-rate">${itRate.toFixed(2)}</td>
-                  <td class="col-amt">${itAmount.toFixed(2)}</td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-
-        <div class="divider"></div>
-        <div class="summary-row">
-          <div class="summary-left">
-            <div>Tot Items: &nbsp;${totalItemsCount}</div>
-            <div>Tot Qty: &nbsp;&nbsp;&nbsp;${totalQty}</div>
-          </div>
-          <div class="summary-right">
-            <div class="flex-line"><span>Total MRP :</span><span>${totalMrp.toFixed(2)}</span></div>
-            ${billDiscount > 0 ? `
-              <div class="flex-line"><span>Bill Discount :</span><span>${billDiscount.toFixed(2)}</span></div>
-            ` : ''}
-            <div style="border-top: 1px dashed #000000; margin: 3px 0;"></div>
-            <div class="flex-line net-amt"><span>Net Amt :</span><span>${netPayable.toFixed(2)}</span></div>
-          </div>
-        </div>
-
-        <div class="divider"></div>
-        <div class="savings-banner">
-          YOU HAVE SAVED: &nbsp;${Math.max(0, Math.round(totalSavings))}
-        </div>
-        <div class="divider"></div>
-
-        <table class="gst-table">
-          <thead>
-            <tr>
-              <th class="gst-col-rate">GST %</th>
-              <th class="gst-col-sgst">SGST AMT</th>
-              <th class="gst-col-cgst">CGST AMT</th>
-              <th class="gst-col-tax">TAXABLE AMT</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${slabBreakup.map(s => `
-              <tr>
-                <td class="gst-col-rate">${s.rate}</td>
-                <td class="gst-col-sgst">${s.sgst.toFixed(2)}</td>
-                <td class="gst-col-cgst">${s.cgst.toFixed(2)}</td>
-                <td class="gst-col-tax">${s.taxable.toFixed(2)}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-        <div class="divider"></div>
-
-        <div class="loyalty-row">
-          Total Loyalty Points : ${loyaltyPts !== '' ? loyaltyPts : ''}
-        </div>
-        <div class="divider"></div>
-
-        <div class="terms-footer">
-          <div class="terms-title">TERMS & CONDITIONS</div>
-          <div>Goods once sold can't be taken back</div>
-          <div>***No Exchange***No Return***</div>
-          <div class="divider"></div>
-          <div class="thank-you">*** Thank for Shopping Visit Again ***</div>
-        </div>
-      </div>
-    `;
-
-    const printHtml = `
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>POS Receipt - ${orderNo}</title>
-<style>
-  @page {
-    size: ${is58mm ? '58mm' : '80mm'} auto;
-    margin: 0;
-  }
-  * {
-    color: #000000 !important;
-    -webkit-text-fill-color: #000000 !important;
-    border-color: #000000 !important;
-    box-sizing: border-box;
-  }
-  body {
-    width: ${bodyWidth};
-    margin: 0 auto;
-    padding: 3mm 2mm;
-    font-family: 'Courier New', Courier, monospace, 'Lucida Console';
-    font-size: ${fontSize};
-    line-height: 1.3;
-    color: #000000 !important;
-    -webkit-text-fill-color: #000000 !important;
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
-    font-weight: 800;
-    ${is300Bol ? 'text-shadow: 0 0 0.35px #000000; -webkit-font-smoothing: none;' : ''}
-  }
-  .receipt-section {
-    page-break-inside: avoid;
-  }
-  .center { text-align: center; }
-  .bold { font-weight: 900 !important; color: #000000 !important; }
-  .store-title {
-    font-size: ${is58mm ? '13px' : '15px'};
-    font-weight: 900;
-    letter-spacing: 0.5px;
-    margin-bottom: 2px;
-  }
-  .header-line {
-    font-size: ${is58mm ? '9px' : '10.5px'};
-    line-height: 1.25;
-  }
-  .doc-title {
-    font-size: ${is58mm ? '11px' : '12px'};
-    font-weight: 900;
-    letter-spacing: 0.5px;
-    margin: 2px 0;
-  }
-  .divider {
-    border-top: 1px dashed #000000 !important;
-    margin: 4px 0;
-  }
-  .meta-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    font-size: ${fontSize};
-    line-height: 1.35;
-    margin: 2px 0;
-  }
-  .meta-left {
-    text-align: left;
-    max-width: 48%;
-    word-break: break-word;
-  }
-  .meta-right {
-    text-align: right;
-    white-space: pre;
-  }
-  .items-table {
-    width: 100%;
-    border-collapse: collapse;
-    table-layout: fixed;
-    font-size: ${is58mm ? '9px' : '10.5px'};
-    margin: 2px 0;
-  }
-  .items-table th {
-    border-bottom: 1px dashed #000000;
-    padding: 3px 0;
-    font-weight: 800;
-  }
-  .items-table td {
-    padding: 2px 0;
-    vertical-align: top;
-  }
-  .col-item {
-    text-align: left;
-    width: 28%;
-    padding-left: 0 !important;
-    padding-right: 2px !important;
-    word-break: break-word;
-    overflow-wrap: break-word;
-  }
-  .col-qty {
-    text-align: right;
-    width: 11%;
-    white-space: nowrap;
-    padding-left: 2px !important;
-    padding-right: 4px !important;
-  }
-  .col-mrp {
-    text-align: right;
-    width: 19%;
-    white-space: nowrap;
-    padding-left: 2px !important;
-    padding-right: 4px !important;
-  }
-  .col-rate {
-    text-align: right;
-    width: 19%;
-    white-space: nowrap;
-    padding-left: 2px !important;
-    padding-right: 4px !important;
-  }
-  .col-amt {
-    text-align: right;
-    width: 23%;
-    white-space: nowrap;
-    padding-left: 4px !important;
-    padding-right: 0 !important;
-  }
-  .summary-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    font-size: ${fontSize};
-    margin: 2px 0;
-  }
-  .summary-left {
-    text-align: left;
-    line-height: 1.4;
-  }
-  .summary-right {
-    text-align: right;
-    min-width: 55%;
-    line-height: 1.4;
-  }
-  .flex-line {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .net-amt {
-    font-size: ${is58mm ? '12px' : '13.5px'};
-    font-weight: 900;
-  }
-  .savings-banner {
-    font-size: ${is58mm ? '11px' : '12px'};
-    font-weight: 900;
-    letter-spacing: 0.5px;
-    margin: 3px 0;
-  }
-  .gst-table {
-    width: 100%;
-    border-collapse: collapse;
-    table-layout: fixed;
-    font-size: ${is58mm ? '8.5px' : '9.5px'};
-    margin: 2px 0;
-  }
-  .gst-table th {
-    padding: 2px 0;
-    font-weight: 800;
-  }
-  .gst-table td {
-    padding: 2px 0;
-  }
-  .gst-col-rate {
-    text-align: left;
-    width: 18%;
-    padding-left: 0 !important;
-    padding-right: 2px !important;
-  }
-  .gst-col-sgst {
-    text-align: right;
-    width: 26%;
-    white-space: nowrap;
-    padding-left: 2px !important;
-    padding-right: 3px !important;
-  }
-  .gst-col-cgst {
-    text-align: right;
-    width: 26%;
-    white-space: nowrap;
-    padding-left: 2px !important;
-    padding-right: 3px !important;
-  }
-  .gst-col-tax {
-    text-align: right;
-    width: 30%;
-    white-space: nowrap;
-    padding-left: 3px !important;
-    padding-right: 0 !important;
-  }
-  .loyalty-row {
-    font-size: ${fontSize};
-    font-weight: 800;
-    margin: 3px 0;
-  }
-  .terms-footer {
-    text-align: center;
-    font-size: ${is58mm ? '9px' : '10px'};
-    line-height: 1.35;
-    margin-top: 4px;
-  }
-  .terms-title {
-    font-weight: 900;
-    letter-spacing: 0.5px;
-  }
-  .thank-you {
-    font-weight: 900;
-    margin-top: 2px;
-  }
-  .cut-divider {
-    border-top: 2px dashed #000000 !important;
-    margin: 16px 0;
-    text-align: center;
-  }
-  .cut-divider span {
-    background: #ffffff;
-    padding: 0 6px;
-    font-size: 9px;
-    font-weight: 900;
-    position: relative;
-    top: -7px;
-  }
-</style>
-</head>
-<body>
-  ${renderReceiptBody('CUSTOMER COPY')}
-  ${settings.copies === 2 ? `
-    <div class="cut-divider"><span>--- CUT HERE / STORE COPY ---</span></div>
-    ${renderReceiptBody('MERCHANT / STORE COPY')}
-  ` : ''}
-</body>
-</html>
-    `;
-
-    const printWin = window.open('', '_blank', `width=${is58mm ? 400 : 500},height=650`);
-    if (printWin) {
-      printWin.document.open();
-      printWin.document.write(printHtml);
-      printWin.document.close();
-      setTimeout(() => {
-        printWin.focus();
-        printWin.print();
-        printWin.close();
-      }, 400);
-    }
   }
 
   // WhatsApp invoice trigger
@@ -4747,633 +4443,104 @@ export function POSBillingModal() {
             )}
           </div>
 
-          {/* Action Button: Checkout & Print */}
-          <button
-            type="button"
-            disabled={cart.length === 0 || isSubmitting}
-            onClick={handleCheckout}
-            style={{
-              marginTop: 'auto',
-              width: '100%',
-              padding: '16px 20px',
-              borderRadius: '8px',
-              background: cart.length === 0 ? (posTheme.isAccountable ? '#94a3b8' : '#27272a') : posTheme.btnPrimaryBg,
-              color: '#ffffff',
-              border: posTheme.btnPrimaryBorder,
-              fontSize: '16px',
-              fontWeight: 900,
-              cursor: cart.length === 0 ? 'not-allowed' : 'pointer',
-              letterSpacing: '0.04em',
-              boxShadow: cart.length > 0 && posTheme.isAccountable ? '0 4px 14px rgba(6, 89, 53, 0.35)' : 'none',
-              transition: 'all 0.15s ease'
-            }}
-          >
-            {isSubmitting
-              ? (editingOrder ? 'UPDATING BILL...' : 'PROCESSING BILL...')
-              : (editingOrder ? `SAVE & UPDATE BILL [F4]` : 'COMPLETE SALE [F4]')}
-          </button>
+          {/* Action Buttons: Checkout & Quick Save+Print */}
+          <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <button
+              type="button"
+              disabled={cart.length === 0 || isSubmitting}
+              onClick={() => handleCheckout({ autoPrint: false })}
+              style={{
+                width: '100%',
+                padding: '15px 20px',
+                borderRadius: '8px',
+                background: cart.length === 0 ? (posTheme.isAccountable ? '#94a3b8' : '#27272a') : posTheme.btnPrimaryBg,
+                color: '#ffffff',
+                border: posTheme.btnPrimaryBorder,
+                fontSize: '15.5px',
+                fontWeight: 900,
+                cursor: cart.length === 0 ? 'not-allowed' : 'pointer',
+                letterSpacing: '0.04em',
+                boxShadow: cart.length > 0 && posTheme.isAccountable ? '0 4px 14px rgba(6, 89, 53, 0.35)' : 'none',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              {isSubmitting
+                ? (editingOrder ? 'UPDATING BILL...' : 'PROCESSING BILL...')
+                : (editingOrder ? 'SAVE & UPDATE BILL [F4]' : 'COMPLETE SALE [F4]')}
+            </button>
+            {!editingOrder && (
+              <button
+                type="button"
+                disabled={cart.length === 0 || isSubmitting}
+                onClick={() => handleCheckout({ autoPrint: true })}
+                style={{
+                  width: '100%',
+                  padding: '10px 16px',
+                  borderRadius: '7px',
+                  background: cart.length === 0 ? 'transparent' : '#0f172a',
+                  color: cart.length === 0 ? (posTheme.textMuted || '#94a3b8') : '#ffffff',
+                  border: `1.5px solid ${cart.length === 0 ? posTheme.cardBorder : '#0f172a'}`,
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: cart.length === 0 ? 'not-allowed' : 'pointer',
+                  letterSpacing: '0.03em'
+                }}
+              >
+                🖨️ SAVE &amp; PRINT IMMEDIATELY [Ctrl+Enter]
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* HELD BILLS MODAL */}
+      {/* LAZY CODE-SPLIT SECONDARY POS MODALS */}
       {isHeldModalOpen && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsHeldModalOpen(false);
-          }}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.75)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100001,
-            padding: '20px'
-          }}
-        >
-          <div
-            style={{
-              background: '#ffffff',
-              borderRadius: '12px',
-              width: '760px',
-              maxWidth: '100%',
-              maxHeight: '82vh',
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              boxShadow: '0 24px 60px rgba(0,0,0,0.28)'
-            }}
-          >
-            <div style={{ padding: '16px 20px', background: '#0f172a', color: '#ffffff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div style={{ fontSize: '15px', fontWeight: 900, letterSpacing: '0.04em', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span>HELD BILLS QUEUE</span>
-                  <span style={{ fontSize: '11px', fontWeight: 800, background: '#b45309', color: '#ffffff', padding: '2px 8px', borderRadius: '12px' }}>
-                    {heldBills.length} / 15 SLOTS IN USE
-                  </span>
-                </div>
-                <div style={{ fontSize: '11.5px', color: '#cbd5e1', marginTop: '3px' }}>
-                  Unfinished bills are parked here automatically. Resume any bill to complete checkout, or remove it when no longer needed.
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsHeldModalOpen(false)}
-                style={{ background: 'transparent', border: '1px solid #64748b', color: '#e2e8f0', borderRadius: '6px', padding: '6px 12px', fontWeight: 800, cursor: 'pointer' }}
-              >
-                CLOSE
-              </button>
-            </div>
-
-            <div style={{ padding: '14px 20px', overflowY: 'auto', flex: 1, background: '#f8fafc' }}>
-              {loadingHeldBills ? (
-                <div style={{ padding: '30px', textAlign: 'center', color: '#64748b', fontWeight: 700 }}>Loading held bills...</div>
-              ) : heldBills.length === 0 ? (
-                <div style={{ padding: '36px 20px', textAlign: 'center', color: '#64748b' }}>
-                  <div style={{ fontSize: '15px', fontWeight: 900, color: '#0f172a', marginBottom: '4px' }}>NO HELD BILLS</div>
-                  <div style={{ fontSize: '12.5px' }}>Click <strong>HOLD &amp; NEW BILL [F8]</strong> while billing to park up to 15 customer carts here.</div>
-                </div>
-              ) : (
-                heldBills.map((bill, idx) => {
-                  const billDate = bill.created_at ? new Date(bill.created_at) : null;
-                  const itemCount = Array.isArray(bill.items)
-                    ? bill.items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0)
-                    : 0;
-                  const isCurrent = resumedHeldId === bill.id;
-                  const isSelected = selectedHeldIndex === idx;
-                  return (
-                    <div
-                      key={bill.id}
-                      onClick={() => setSelectedHeldIndex(idx)}
-                      style={{
-                        background: isSelected ? '#f0fdf4' : '#ffffff',
-                        border: isSelected ? '2px solid #065935' : (isCurrent ? '2px solid #b45309' : '1px solid #e2e8f0'),
-                        borderRadius: '8px',
-                        padding: '12px 14px',
-                        marginBottom: '10px',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        gap: '12px',
-                        alignItems: 'center',
-                        cursor: 'pointer',
-                        boxShadow: isSelected ? '0 4px 14px rgba(6, 89, 53, 0.16)' : 'none',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '10.5px', fontWeight: 900, color: isSelected ? '#065935' : '#64748b', background: isSelected ? '#dcfce7' : '#f1f5f9', padding: '2px 6px', borderRadius: '4px' }}>
-                            SLOT #{idx + 1} {idx < 9 ? `[Key ${idx + 1}]` : ''}
-                          </span>
-                          {isSelected && (
-                            <span style={{ fontSize: '10px', fontWeight: 900, background: '#065935', color: '#ffffff', padding: '2px 6px', borderRadius: '4px' }}>
-                              ▶ SELECTED
-                            </span>
-                          )}
-                          <span style={{ fontSize: '13px', fontWeight: 900, color: '#0f172a' }}>{bill.reference}</span>
-                          {isCurrent && (
-                            <span style={{ fontSize: '10px', fontWeight: 900, background: '#fef3c7', color: '#b45309', padding: '2px 6px', borderRadius: '4px' }}>
-                              ● IN REGISTER
-                            </span>
-                          )}
-                          <span style={{ fontSize: '11px', fontWeight: 800, color: '#15803d', background: '#dcfce7', padding: '2px 7px', borderRadius: '4px' }}>
-                            ₹{Number(bill.total_amount || 0).toLocaleString('en-IN')}
-                          </span>
-                          <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 700 }}>{itemCount} item(s)</span>
-                        </div>
-                        <div style={{ fontSize: '12px', color: '#334155', fontWeight: 700, marginTop: '4px' }}>
-                          {bill.customer_name || 'Walk-in Customer'}
-                          {bill.customer_phone ? ` • 📞 ${bill.customer_phone}` : ''}
-                          {bill.sales_person_name ? ` • 👤 Staff: ${bill.sales_person_name}` : ''}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          {billDate ? billDate.toLocaleString('en-IN') : ''}
-                          {Array.isArray(bill.items) && bill.items.length > 0
-                            ? ` • ${bill.items.slice(0, 3).map(i => i.product_name || i.name || 'Item').join(', ')}${bill.items.length > 3 ? '…' : ''}`
-                            : ''}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleResumeHeldBill(bill);
-                          }}
-                          style={{
-                            padding: '8px 14px',
-                            borderRadius: '6px',
-                            background: isCurrent ? '#fef3c7' : (isSelected ? '#065935' : '#047857'),
-                            color: isCurrent ? '#92400e' : '#ffffff',
-                            border: isCurrent ? '1.5px solid #d97706' : 'none',
-                            fontSize: '12px',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            boxShadow: isSelected ? '0 2px 8px rgba(6, 89, 53, 0.3)' : 'none'
-                          }}
-                          title="Resume this bill session (Shortcut: Enter or R)"
-                        >
-                          <span>{isCurrent ? 'IN REGISTER' : 'RESUME'}</span>
-                          <span style={{ fontSize: '10px', opacity: 0.9, fontWeight: 800, background: 'rgba(0,0,0,0.18)', padding: '1px 5px', borderRadius: '3px' }}>
-                            [ENTER / R]
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleCancelHeldBill(bill);
-                          }}
-                          style={{
-                            padding: '8px 12px',
-                            borderRadius: '6px',
-                            background: '#ffffff',
-                            color: '#dc2626',
-                            border: '1.5px solid #fca5a5',
-                            fontSize: '12px',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px'
-                          }}
-                          title="Cancel / remove this bill (Shortcut: Del or C)"
-                        >
-                          <span>CANCEL</span>
-                          <span style={{ fontSize: '10px', opacity: 0.9, fontWeight: 800, background: '#fee2e2', color: '#991b1b', padding: '1px 5px', borderRadius: '3px' }}>
-                            [DEL / C]
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <div style={{ padding: '10px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', color: '#475569', fontWeight: 700, flexWrap: 'wrap' }}>
-                <span style={{ background: '#e2e8f0', padding: '2px 6px', borderRadius: '4px', color: '#0f172a', fontWeight: 900 }}>⌨️ SHORTCUTS:</span>
-                <span><strong style={{ color: '#065935' }}>[Enter]</strong> or <strong style={{ color: '#065935' }}>[R]</strong> Resume</span>
-                <span>•</span>
-                <span><strong style={{ color: '#dc2626' }}>[Del]</strong> or <strong style={{ color: '#dc2626' }}>[C]</strong> Cancel</span>
-                <span>•</span>
-                <span><strong>[↑ / ↓]</strong> Navigate</span>
-                <span>•</span>
-                <span><strong>[1-9]</strong> Select Slot</span>
-                <span>•</span>
-                <span><strong>[Esc]</strong> Close</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <span style={{ fontSize: '11.5px', color: '#64748b' }}>
-                  {heldBills.length} active held bill(s) — {15 - heldBills.length} slots available
-                </span>
-                <button
-                  type="button"
-                  onClick={loadHeldBillsData}
-                  style={{ background: 'transparent', border: 'none', color: '#065935', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
-                >
-                  REFRESH
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <HeldBillsModal
+          heldBills={heldBills}
+          loadingHeldBills={loadingHeldBills}
+          resumedHeldId={resumedHeldId}
+          selectedHeldIndex={selectedHeldIndex}
+          setSelectedHeldIndex={setSelectedHeldIndex}
+          onClose={() => setIsHeldModalOpen(false)}
+          onResumeHeldBill={handleResumeHeldBill}
+          onCancelHeldBill={handleCancelHeldBill}
+          onRefresh={loadHeldBillsData}
+        />
       )}
 
-      {/* F2 QUICK PRODUCT SEARCH POPUP */}
       {isSearchModalOpen && (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.75)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100001,
-            padding: '20px'
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeSearchModal();
-          }}
-        >
-          <div
-            style={{
-              background: '#ffffff',
-              borderRadius: '12px',
-              width: '100%',
-              maxWidth: '720px',
-              maxHeight: '82%',
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.3)'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px', borderBottom: '1px solid #e2e8f0', background: '#0f172a' }}>
-              <div style={{ fontSize: '15px', fontWeight: 900, color: '#ffffff', letterSpacing: '0.04em' }}>
-                QUICK PRODUCT SEARCH [F2]
-              </div>
-              <button
-                type="button"
-                onClick={closeSearchModal}
-                style={{ background: 'none', border: '1px solid #64748b', borderRadius: '5px', color: '#e2e8f0', fontWeight: 800, cursor: 'pointer', fontSize: '11px', padding: '5px 10px' }}
-              >
-                CLOSE [ESC]
-              </button>
-            </div>
-
-            <div style={{ padding: '14px 20px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
-              <input
-                ref={searchModalInputRef}
-                type="text"
-                value={searchModalQuery}
-                onChange={(e) => {
-                  setSearchModalQuery(e.target.value);
-                  setSearchModalHighlighted(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setSearchModalHighlighted(prev => Math.min(prev + 1, Math.max(searchModalMatches.length - 1, 0)));
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setSearchModalHighlighted(prev => Math.max(prev - 1, 0));
-                  } else if (e.key === 'Enter') {
-                    e.preventDefault();
-                    const pick = searchModalMatches[searchModalHighlighted];
-                    if (pick) handlePickSearchModalItem(pick);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    closeSearchModal();
-                  }
-                }}
-                placeholder="Type product name, SKU or scan Barcode / QR Code..."
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: '7px',
-                  border: '1.5px solid #065935',
-                  fontSize: '14px',
-                  fontWeight: 600,
-                  color: '#0f172a',
-                  outline: 'none'
-                }}
-              />
-            </div>
-
-            <div style={{ flex: 1, overflowY: 'auto', background: '#ffffff' }}>
-              {searchModalMatches.length === 0 ? (
-                <div style={{ padding: '28px 20px', textAlign: 'center', fontSize: '13px', color: '#94a3b8', fontStyle: 'italic' }}>
-                  No products found. Try another name, SKU or barcode.
-                </div>
-              ) : (
-                searchModalMatches.map((match, sIdx) => {
-                  const p = match.product;
-                  const v = match.matchedVariant;
-                  const pVariants = Array.isArray(p.variants) ? p.variants : [];
-                  const isSingleVariant = pVariants.length <= 1;
-                  const displayPrice = isSingleVariant && (p.sale_price || p.price)
-                    ? (Number(p.sale_price) > 0 ? p.sale_price : p.price)
-                    : itemSellingPriceFor(v, p);
-                  const displayStock = getEffectiveProductStock(p, v || (isSingleVariant ? pVariants[0] : null));
-                  const bc = isSingleVariant
-                    ? (p.barcode || v?.barcode || `NP-${p.id}`)
-                    : (v?.barcode || p.barcode || `NP-${p.id}`);
-                  return (
-                    <div
-                      key={`f2-${p.id}-${v?.id || 'main'}-${sIdx}`}
-                      onClick={() => handlePickSearchModalItem(match)}
-                      onMouseEnter={() => setSearchModalHighlighted(sIdx)}
-                      style={{
-                        padding: '10px 20px',
-                        borderBottom: '1px solid #f1f5f9',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: '14px',
-                        background: sIdx === searchModalHighlighted ? '#ecfdf5' : '#ffffff'
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 800, fontSize: '13px', color: '#0f172a' }}>
-                          {p.name} {(!isSingleVariant && v) ? `— ${v.model_name || v.color_name || ''} ${v.size_name || ''}` : ''}
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          <span style={{ fontWeight: 800, color: '#065935' }}>{bc}</span>
-                          {' · '}Stock {displayStock}
-                          {p.category_name ? ` · ${p.category_name}` : ''}
-                        </div>
-                      </div>
-                      <div style={{ fontWeight: 900, fontSize: '14px', color: '#0f172a', whiteSpace: 'nowrap' }}>
-                        ₹{Number(displayPrice || 0).toLocaleString('en-IN')}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <div style={{ padding: '10px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '11.5px', color: '#64748b', fontWeight: 600 }}>
-                ↑ ↓ Navigate · Enter Add · Esc Close
-              </span>
-              <span style={{ fontSize: '11.5px', color: '#065935', fontWeight: 800 }}>
-                {searchModalMatches.length} result(s)
-              </span>
-            </div>
-          </div>
-        </div>
+        <PosSearchModal
+          searchModalInputRef={searchModalInputRef}
+          searchModalQuery={searchModalQuery}
+          setSearchModalQuery={setSearchModalQuery}
+          searchModalHighlighted={searchModalHighlighted}
+          setSearchModalHighlighted={setSearchModalHighlighted}
+          searchModalMatches={searchModalMatches}
+          itemSellingPriceFor={itemSellingPriceFor}
+          getEffectiveProductStock={getEffectiveProductStock}
+          onPickSearchModalItem={handlePickSearchModalItem}
+          onClose={closeSearchModal}
+        />
       )}
 
-
-
-      {/* 4. PAST POS BILLS REPRINT MODAL [Alt+R] */}
       {isReprintModalOpen && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsReprintModalOpen(false);
-          }}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.78)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100001,
-            padding: '20px'
-          }}
-        >
-          <div
-            style={{
-              background: '#ffffff',
-              borderRadius: '14px',
-              width: '820px',
-              maxWidth: '100%',
-              maxHeight: '84vh',
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              boxShadow: '0 24px 60px rgba(0,0,0,0.32)'
-            }}
-          >
-            <div style={{ padding: '16px 20px', background: '#0f172a', color: '#ffffff', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-              <div>
-                <div style={{ fontSize: '15px', fontWeight: 900, letterSpacing: '0.03em' }}>
-                  🖨️ REPRINT PAST POS BILLS [Alt+R]
-                </div>
-                <div style={{ fontSize: '11.5px', color: '#cbd5e1', marginTop: '2px' }}>
-                  Select any recent bill to print directly, or press Ctrl+P / Alt+P anytime to reprint the last bill.
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                {lastCompletedOrder && (
-                  <button
-                    type="button"
-                    onClick={handleReprintLastBill}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '6px',
-                      border: 'none',
-                      background: '#16a34a',
-                      color: '#ffffff',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Reprint Last (#{lastCompletedOrder.order_number})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setIsReprintModalOpen(false)}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: '6px',
-                    border: '1px solid #475569',
-                    background: 'transparent',
-                    color: '#e2e8f0',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Close [ESC]
-                </button>
-              </div>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                loadPastPosBills(pastBillSearch);
-              }}
-              style={{ padding: '12px 20px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', gap: '8px' }}
-            >
-              <input
-                ref={pastBillSearchRef}
-                type="text"
-                value={pastBillSearch}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setPastBillSearch(val);
-                  loadPastPosBills(val);
-                }}
-                placeholder="Search by bill number, customer name, or mobile..."
-                style={{
-                  flex: 1,
-                  padding: '9px 12px',
-                  borderRadius: '7px',
-                  border: '1.5px solid #cbd5e1',
-                  fontSize: '13px',
-                  fontWeight: 600
-                }}
-              />
-              <button
-                type="submit"
-                style={{
-                  padding: '9px 16px',
-                  borderRadius: '7px',
-                  border: 'none',
-                  background: '#065935',
-                  color: '#ffffff',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  cursor: 'pointer'
-                }}
-              >
-                Search
-              </button>
-            </form>
-
-            <div style={{ flex: 1, overflowY: 'auto', padding: '12px 20px' }}>
-              {loadingPastBills ? (
-                <div style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
-                  Loading past POS bills...
-                </div>
-              ) : pastPosBills.length === 0 ? (
-                <div style={{ padding: '36px', textAlign: 'center', color: '#94a3b8', fontSize: '13px' }}>
-                  No past POS bills matched your search.
-                </div>
-              ) : (
-                <div style={{ display: 'grid', gap: '8px' }}>
-                  {pastPosBills.map((bill, idx) => {
-                    const isSelected = idx === selectedPastBillIdx;
-                    const itemCount = (bill.items || []).reduce((s, it) => s + Number(it.quantity || 1), 0);
-                    return (
-                      <div
-                        key={bill.id || idx}
-                        onClick={() => setSelectedPastBillIdx(idx)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '12px',
-                          padding: '11px 14px',
-                          borderRadius: '9px',
-                          border: isSelected ? '2px solid #065935' : '1px solid #e2e8f0',
-                          background: isSelected ? '#f0fdf4' : '#ffffff',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <span style={{ fontFamily: 'monospace', fontWeight: 900, fontSize: '13.5px', color: '#065935' }}>
-                              {bill.order_number}
-                            </span>
-                            <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b' }}>
-                              {bill.created_at
-                                ? new Date(bill.created_at).toLocaleString('en-IN', {
-                                    timeZone: 'Asia/Kolkata',
-                                    day: '2-digit',
-                                    month: 'short',
-                                    hour: '2-digit',
-                                    minute: '2-digit'
-                                  })
-                                : ''}
-                            </span>
-                            <span style={{ padding: '1px 7px', borderRadius: '4px', fontSize: '10.5px', fontWeight: 800, background: '#f1f5f9', color: '#334155', textTransform: 'uppercase' }}>
-                              {bill.payment_method || 'Cash'}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a', marginTop: '3px' }}>
-                            {bill.customer_name || 'Walk-in Customer'} {bill.customer_phone ? `· ${bill.customer_phone}` : ''}
-                          </div>
-                          <div style={{ fontSize: '11px', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {itemCount} unit(s): {(bill.items || []).map((i) => `${i.quantity}x ${i.product_name}`).join(', ')}
-                          </div>
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                          <strong style={{ fontSize: '14px', color: '#0f172a', marginRight: '4px' }}>
-                            ₹{Number(bill.total_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                          </strong>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setIsReprintModalOpen(false);
-                              setCompletedOrder(bill);
-                            }}
-                            style={{
-                              padding: '7px 11px',
-                              borderRadius: '6px',
-                              border: '1px solid #cbd5e1',
-                              background: '#ffffff',
-                              color: '#334155',
-                              fontSize: '11.5px',
-                              fontWeight: 800,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            Preview
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              printThermalReceipt(bill, thermalSettings, true);
-                              showToast(`🖨️ Reprinting Bill #${bill.order_number || bill.id}`, 'success', 2500);
-                            }}
-                            style={{
-                              padding: '7px 13px',
-                              borderRadius: '6px',
-                              border: 'none',
-                              background: '#065935',
-                              color: '#ffffff',
-                              fontSize: '11.5px',
-                              fontWeight: 800,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            🖨️ Reprint
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div style={{ padding: '10px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: '#64748b' }}>
-              <span>↑ ↓ Select · Enter Reprint · Ctrl+P Reprint Selected · Esc Close</span>
-              <strong>{pastPosBills.length} bill(s)</strong>
-            </div>
-          </div>
-        </div>
+        <ReprintBillsModal
+          lastCompletedOrder={lastCompletedOrder}
+          pastBillSearchRef={pastBillSearchRef}
+          pastBillSearch={pastBillSearch}
+          setPastBillSearch={setPastBillSearch}
+          loadingPastBills={loadingPastBills}
+          pastPosBills={pastPosBills}
+          selectedPastBillIdx={selectedPastBillIdx}
+          setSelectedPastBillIdx={setSelectedPastBillIdx}
+          thermalSettings={thermalSettings}
+          onReprintLastBill={handleReprintLastBill}
+          onLoadPastPosBills={loadPastPosBills}
+          onPreviewBill={setCompletedOrder}
+          onPrintBill={printThermalReceipt}
+          onClose={() => setIsReprintModalOpen(false)}
+          showToast={showToast}
+        />
       )}
 
       {/* 4. ORDER SUCCESS & LIVE THERMAL RECEIPT PREVIEW / SETTINGS MODAL */}
@@ -5729,374 +4896,39 @@ export function POSBillingModal() {
           </div>
         </div>
       )}
-      {/* 5. SALES STAFF MANAGEMENT MODAL */}
+      {/* LAZY CODE-SPLIT SALES STAFF MANAGEMENT MODAL */}
       {isStaffModalOpen && (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.7)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 99999,
-            padding: '20px'
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsStaffModalOpen(false);
-          }}
-        >
-          <div
-            style={{
-              background: '#ffffff',
-              borderRadius: '16px',
-              maxWidth: '520px',
-              width: '100%',
-              boxShadow: '0 25px 60px rgba(0,0,0,0.3)',
-              overflow: 'hidden',
-              display: 'flex',
-              flexDirection: 'column'
-            }}
-          >
-            {/* Modal Header */}
-            <div
-              style={{
-                padding: '16px 22px',
-                borderBottom: '1px solid #e2e8f0',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                background: '#f8fafc'
-              }}
-            >
-              <div>
-                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-                  Manage Sales Staff
-                </h3>
-                <p style={{ margin: '3px 0 0', fontSize: '11.5px', color: '#64748b' }}>
-                  Assign sales attribution & track employee commissions
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsStaffModalOpen(false)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  fontSize: '18px',
-                  fontWeight: 700,
-                  color: '#64748b',
-                  cursor: 'pointer',
-                  padding: '4px 8px',
-                  borderRadius: '6px'
-                }}
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Existing Staff List */}
-            <div style={{ padding: '16px 22px', maxHeight: '240px', overflowY: 'auto' }}>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '8px' }}>
-                Active Salespersons ({salespersons.length})
-              </div>
-              {salespersons.length === 0 ? (
-                <div style={{ padding: '16px', textAlign: 'center', color: '#94a3b8', fontSize: '12px' }}>
-                  No sales staff recorded yet.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {salespersons.map(staff => {
-                    const isEditing = editingStaffId === staff.id;
-                    const commVal = staff.commission_percent !== undefined ? staff.commission_percent : (staff.commission_rate || 0);
-
-                    return (
-                      <div
-                        key={staff.id}
-                        style={{
-                          padding: '10px 14px',
-                          background: isEditing ? '#fefce8' : '#f8fafc',
-                          border: `1px solid ${isEditing ? '#fde047' : '#e2e8f0'}`,
-                          borderRadius: '8px',
-                          display: 'flex',
-                          flexDirection: isEditing ? 'column' : 'row',
-                          alignItems: isEditing ? 'stretch' : 'center',
-                          justifyContent: 'space-between',
-                          gap: '10px'
-                        }}
-                      >
-                        {isEditing ? (
-                          /* Inline Edit Mode */
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                            <div style={{ fontSize: '11px', fontWeight: 800, color: '#b45309' }}>
-                              EDIT STAFF MEMBER #{staff.id}
-                            </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                              <input
-                                type="text"
-                                placeholder="Staff Name"
-                                value={editStaffName}
-                                onChange={(e) => setEditStaffName(e.target.value)}
-                                style={{ padding: '6px 8px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                              />
-                              <input
-                                type="text"
-                                placeholder="Staff Code"
-                                maxLength={50}
-                                value={editStaffCode}
-                                onChange={(e) => setEditStaffCode(e.target.value)}
-                                style={{ padding: '6px 8px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                              />
-                              <input
-                                type="tel"
-                                placeholder="Phone"
-                                value={editStaffPhone}
-                                onChange={(e) => setEditStaffPhone(e.target.value)}
-                                style={{ padding: '6px 8px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                              />
-                              <input
-                                type="number"
-                                step="0.1"
-                                min="0"
-                                placeholder="Comm. %"
-                                value={editStaffCommission}
-                                onChange={(e) => setEditStaffCommission(e.target.value)}
-                                style={{ padding: '6px 8px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px' }}
-                              />
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginTop: '2px' }}>
-                              <button
-                                type="button"
-                                onClick={() => setEditingStaffId(null)}
-                                style={{ padding: '5px 10px', borderRadius: '5px', background: '#f1f5f9', border: '1px solid #cbd5e1', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                disabled={savingStaff}
-                                onClick={() => handleUpdateStaff(staff.id)}
-                                style={{ padding: '5px 14px', borderRadius: '5px', background: '#065935', color: '#fff', border: 'none', fontSize: '11px', fontWeight: 800, cursor: 'pointer' }}
-                              >
-                                {savingStaff ? 'Saving...' : 'Save Changes'}
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          /* View Mode */
-                          <>
-                            <div>
-                              <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
-                                {staff.name} {staff.code ? <span style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 600 }}>({staff.code})</span> : null}
-                              </div>
-                              <div style={{ fontSize: '11px', color: '#64748b' }}>
-                                {staff.phone || 'No phone'} • Commission: <strong style={{ color: '#065935' }}>{commVal}%</strong>
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const staffId = String(staff.id);
-                                  setSelectedSalespersonId(staffId);
-                                  saveSalespersonId(staffId);
-                                  setIsStaffModalOpen(false);
-                                  showToast(`Selected: ${staff.name}`, 'success');
-                                }}
-                                style={{
-                                  padding: '5px 10px',
-                                  borderRadius: '6px',
-                                  background: selectedSalespersonId === String(staff.id) ? '#065935' : '#ffffff',
-                                  color: selectedSalespersonId === String(staff.id) ? '#ffffff' : '#065935',
-                                  border: '1px solid #065935',
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  cursor: 'pointer'
-                                }}
-                              >
-                                {selectedSalespersonId === String(staff.id) ? 'Selected' : 'Select'}
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => startEditStaff(staff)}
-                                title="Edit staff name & commission"
-                                style={{
-                                  padding: '5px 8px',
-                                  borderRadius: '6px',
-                                  background: '#f8fafc',
-                                  color: '#334155',
-                                  border: '1px solid #cbd5e1',
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  cursor: 'pointer'
-                                }}
-                              >
-                                Edit
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteStaff(staff)}
-                                title="Delete staff"
-                                style={{
-                                  padding: '5px 7px',
-                                  borderRadius: '6px',
-                                  background: '#fef2f2',
-                                  color: '#dc2626',
-                                  border: '1px solid #fee2e2',
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  cursor: 'pointer'
-                                }}
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div style={{ padding: '6px 22px 10px', display: 'flex', justifyContent: 'flex-end', background: '#f8fafc', borderTop: '1px solid #f1f5f9' }}>
-              <a
-                href="/salespersons"
-                target="_blank"
-                style={{ fontSize: '11px', fontWeight: 800, color: '#065935', textDecoration: 'none' }}
-              >
-                📊 Open Full Sales Staff Reports &rarr;
-              </a>
-            </div>
-
-            {/* Add New Staff Form */}
-            <form onSubmit={handleAddStaff} style={{ padding: '16px 22px', borderTop: '1px solid #e2e8f0', background: '#fafaf9' }}>
-              <div style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a', marginBottom: '10px' }}>
-                Add New Staff Member
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '12px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '10.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                    FULL NAME *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Priya S."
-                    value={newStaffName}
-                    onChange={(e) => setNewStaffName(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      fontSize: '12.5px',
-                      borderRadius: '6px',
-                      border: '1px solid #cbd5e1',
-                      outline: 'none'
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '10.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                    STAFF CODE
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Auto (SP-0000)"
-                    maxLength={50}
-                    value={newStaffCode}
-                    onChange={(e) => setNewStaffCode(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      fontSize: '12.5px',
-                      borderRadius: '6px',
-                      border: '1px solid #cbd5e1',
-                      outline: 'none'
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '10.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                    PHONE NUMBER
-                  </label>
-                  <input
-                    type="tel"
-                    placeholder="10-digit mobile"
-                    value={newStaffPhone}
-                    onChange={(e) => setNewStaffPhone(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      fontSize: '12.5px',
-                      borderRadius: '6px',
-                      border: '1px solid #cbd5e1',
-                      outline: 'none'
-                    }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '10.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                    COMM. %
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    placeholder="2.0"
-                    value={newStaffCommission}
-                    onChange={(e) => setNewStaffCommission(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      fontSize: '12.5px',
-                      borderRadius: '6px',
-                      border: '1px solid #cbd5e1',
-                      outline: 'none'
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={() => setIsStaffModalOpen(false)}
-                  style={{
-                    padding: '8px 14px',
-                    borderRadius: '6px',
-                    background: '#f1f5f9',
-                    border: '1px solid #cbd5e1',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingStaff}
-                  style={{
-                    padding: '8px 18px',
-                    borderRadius: '6px',
-                    background: '#065935',
-                    color: '#ffffff',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: savingStaff ? 'not-allowed' : 'pointer'
-                  }}
-                >
-                  {savingStaff ? 'Saving...' : '+ Add Staff'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <PosStaffModal
+          salespersons={salespersons}
+          editingStaffId={editingStaffId}
+          setEditingStaffId={setEditingStaffId}
+          editStaffName={editStaffName}
+          setEditStaffName={setEditStaffName}
+          editStaffCode={editStaffCode}
+          setEditStaffCode={setEditStaffCode}
+          editStaffPhone={editStaffPhone}
+          setEditStaffPhone={setEditStaffPhone}
+          editStaffCommission={editStaffCommission}
+          setEditStaffCommission={setEditStaffCommission}
+          savingStaff={savingStaff}
+          selectedSalespersonId={selectedSalespersonId}
+          setSelectedSalespersonId={setSelectedSalespersonId}
+          saveSalespersonId={saveSalespersonId}
+          newStaffName={newStaffName}
+          setNewStaffName={setNewStaffName}
+          newStaffCode={newStaffCode}
+          setNewStaffCode={setNewStaffCode}
+          newStaffPhone={newStaffPhone}
+          setNewStaffPhone={setNewStaffPhone}
+          newStaffCommission={newStaffCommission}
+          setNewStaffCommission={setNewStaffCommission}
+          onStartEditStaff={startEditStaff}
+          onUpdateStaff={handleUpdateStaff}
+          onDeleteStaff={handleDeleteStaff}
+          onAddStaff={handleAddStaff}
+          onClose={() => setIsStaffModalOpen(false)}
+          showToast={showToast}
+        />
       )}
 
       {/* OUT-OF-STOCK — ADD STOCK & CONTINUE */}

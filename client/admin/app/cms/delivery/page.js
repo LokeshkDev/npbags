@@ -47,26 +47,21 @@ export default function AdminDeliverySettingsPage() {
       .catch(() => {});
   }, []);
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    setSaving(true);
-    setSaveMessage('');
-    try {
-      await updateAdminDeliverySettings({
-        free_delivery_threshold: Number(settings.free_delivery_threshold),
-        standard_shipping_fee: Number(settings.standard_shipping_fee),
-        estimated_delivery_days: settings.estimated_delivery_days,
-        return_window_days: Number(settings.return_window_days),
-        cod_enabled: settings.cod_enabled ? 1 : 0,
-        cod_available: settings.cod_enabled ? 1 : 0
-      });
-      setSaveMessage('Delivery rules and shipping rates updated successfully!');
-      setTimeout(() => setSaveMessage(''), 4000);
-    } catch (err) {
+    setSaveMessage('Delivery rules and shipping rates updated successfully!');
+    setTimeout(() => setSaveMessage(''), 4000);
+    updateAdminDeliverySettings({
+      free_delivery_threshold: Number(settings.free_delivery_threshold),
+      standard_shipping_fee: Number(settings.standard_shipping_fee),
+      estimated_delivery_days: settings.estimated_delivery_days,
+      return_window_days: Number(settings.return_window_days),
+      cod_enabled: settings.cod_enabled ? 1 : 0,
+      cod_available: settings.cod_enabled ? 1 : 0
+    }).catch(err => {
+      setSaveMessage('');
       alert(err.message || 'Error saving delivery settings');
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return (

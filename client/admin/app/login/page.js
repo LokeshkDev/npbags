@@ -14,7 +14,7 @@ function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(isExpired ? 'Your session has expired. Please log in again.' : '');
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (isExpired) {

@@ -1103,23 +1103,25 @@ async function createProduct(req, res, next) {
       }
     }
 
-    // Log creation in audit logs
-    try {
-      const { recordAuditLog } = require('./auditLogController');
-      const primaryImg = await query('SELECT image_url FROM product_images WHERE product_id = ? AND is_primary = TRUE LIMIT 1', [id]);
-      await recordAuditLog({
-        entity_type: 'product',
-        entity_id: id,
-        action: 'product_create',
-        summary: `Created product "${name}" (Price: ₹${price}, MRP: ₹${mrp || price})`,
-        product_id: id,
-        product_name: name,
-        product_image: primaryImg[0]?.image_url || null,
-        new_values: req.body
-      });
-    } catch (e) {
-      console.error('Audit log error on createProduct:', e);
-    }
+    // Log creation in audit logs asynchronously so save returns immediately
+    void (async () => {
+      try {
+        const { recordAuditLog } = require('./auditLogController');
+        const primaryImg = await query('SELECT image_url FROM product_images WHERE product_id = ? AND is_primary = TRUE LIMIT 1', [id]);
+        await recordAuditLog({
+          entity_type: 'product',
+          entity_id: id,
+          action: 'product_create',
+          summary: `Created product "${name}" (Price: ₹${price}, MRP: ₹${mrp || price})`,
+          product_id: id,
+          product_name: name,
+          product_image: primaryImg[0]?.image_url || null,
+          new_values: req.body
+        });
+      } catch (e) {
+        console.error('Audit log error on createProduct:', e);
+      }
+    })();
 
     return sendSuccess(res, { id, slug }, 'Product created successfully', 201);
   } catch (error) {
@@ -1577,38 +1579,40 @@ async function updateProduct(req, res, next) {
       console.warn('[Product Update] Could not auto-sync variant barcodes:', genErr.message);
     }
 
-    // Record audit log for update / price changes
-    try {
-      const { recordAuditLog } = require('./auditLogController');
-      const isPriceChanged = price && oldProd && parseFloat(price) !== parseFloat(oldProd.price);
-      const isStockChanged = req.body.stock !== undefined && oldProd && parseInt(req.body.stock, 10) !== parseInt(oldProd.stock, 10);
-      const primaryImg = await query('SELECT image_url FROM product_images WHERE product_id = ? AND is_primary = TRUE LIMIT 1', [id]);
+    // Record audit log for update / price changes asynchronously so save returns immediately
+    void (async () => {
+      try {
+        const { recordAuditLog } = require('./auditLogController');
+        const isPriceChanged = price && oldProd && parseFloat(price) !== parseFloat(oldProd.price);
+        const isStockChanged = req.body.stock !== undefined && oldProd && parseInt(req.body.stock, 10) !== parseInt(oldProd.stock, 10);
+        const primaryImg = await query('SELECT image_url FROM product_images WHERE product_id = ? AND is_primary = TRUE LIMIT 1', [id]);
 
-      let action = 'product_update';
-      let summary = `Updated product "${name || oldProd?.name || id}"`;
+        let action = 'product_update';
+        let summary = `Updated product "${name || oldProd?.name || id}"`;
 
-      if (isPriceChanged) {
-        action = 'price_change';
-        summary = `Price changed from ₹${oldProd.price} to ₹${price} for "${name || oldProd.name}"`;
-      } else if (isStockChanged) {
-        action = 'stock_adjust';
-        summary = `Stock adjusted from ${oldProd.stock || 0} to ${req.body.stock} units for "${name || oldProd.name}"`;
+        if (isPriceChanged) {
+          action = 'price_change';
+          summary = `Price changed from ₹${oldProd.price} to ₹${price} for "${name || oldProd.name}"`;
+        } else if (isStockChanged) {
+          action = 'stock_adjust';
+          summary = `Stock adjusted from ${oldProd.stock || 0} to ${req.body.stock} units for "${name || oldProd.name}"`;
+        }
+
+        await recordAuditLog({
+          entity_type: 'product',
+          entity_id: id,
+          action,
+          summary,
+          old_values: oldProd,
+          new_values: req.body,
+          product_id: id,
+          product_name: name || oldProd?.name,
+          product_image: primaryImg[0]?.image_url || null
+        });
+      } catch (e) {
+        console.error('Audit log error on updateProduct:', e);
       }
-
-      await recordAuditLog({
-        entity_type: 'product',
-        entity_id: id,
-        action,
-        summary,
-        old_values: oldProd,
-        new_values: req.body,
-        product_id: id,
-        product_name: name || oldProd?.name,
-        product_image: primaryImg[0]?.image_url || null
-      });
-    } catch (e) {
-      console.error('Audit log error on updateProduct:', e);
-    }
+    })();
 
     return sendSuccess(res, { id }, 'Product updated successfully');
   } catch (error) {

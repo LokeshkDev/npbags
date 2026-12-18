@@ -31,6 +31,7 @@ const {
 const cmsController = require('./src/controllers/cmsController');
 const brandController = require('./src/controllers/brandController');
 const { publicCacheMiddleware, invalidatePublicCache } = require('./src/utils/publicCache');
+const { invalidateAdminCache } = require('./src/utils/adminCache');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -180,10 +181,23 @@ function triggerStorefrontRevalidate(tags = ['cms', 'categories', 'banners', 'pr
     });
 }
 
-app.use('/api/admin', noStorePrivate, (req, res, next) => {
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+app.use((req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !req.originalUrl.startsWith('/api/settings/launch-screen/complete')) {
     res.on('finish', () => {
       if (res.statusCode < 400) {
+        invalidateAdminCache();
+      }
+    });
+  }
+  next();
+});
+
+app.use('/api/admin', noStorePrivate, (req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    invalidateAdminCache();
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        invalidateAdminCache();
         invalidatePublicCache();
         triggerStorefrontRevalidate();
       }

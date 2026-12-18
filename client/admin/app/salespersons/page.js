@@ -123,18 +123,25 @@ export default function AdminSalespersonsPage() {
       return;
     }
 
+    if (editingStaff) {
+      const targetId = editingStaff.id;
+      const payloadSnapshot = { ...formData };
+      setIsModalOpen(false);
+      showToast(`Staff "${formData.name}" updated successfully.`);
+      updateAdminSalesperson(targetId, payloadSnapshot)
+        .then(() => fetchReport())
+        .catch(err => {
+          showToast(err.message || 'Failed to save salesperson.', 'error');
+          fetchReport();
+        });
+      return;
+    }
+
     try {
       setSaving(true);
       setErrorMsg('');
-
-      if (editingStaff) {
-        await updateAdminSalesperson(editingStaff.id, formData);
-        showToast(`Staff "${formData.name}" updated successfully.`);
-      } else {
-        await createAdminSalesperson(formData);
-        showToast(`Staff "${formData.name}" added successfully.`);
-      }
-
+      await createAdminSalesperson(formData);
+      showToast(`Staff "${formData.name}" added successfully.`);
       setIsModalOpen(false);
       fetchReport();
     } catch (err) {

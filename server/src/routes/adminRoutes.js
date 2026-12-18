@@ -3,6 +3,7 @@ const router = express.Router();
 const { authenticate } = require('../middleware/auth');
 const { requireAdmin } = require('../middleware/role');
 const { upload } = require('../middleware/upload');
+const { adminCacheMiddleware } = require('../utils/adminCache');
 
 const productController = require('../controllers/productController');
 const categoryController = require('../controllers/categoryController');
@@ -27,6 +28,17 @@ const printQueueController = require('../controllers/printQueueController');
 
 // All admin routes require authentication and admin role
 router.use(authenticate, requireAdmin);
+router.use(adminCacheMiddleware(20, {
+  skipPaths: [
+    '/print-jobs',
+    '/barcodes/lookup',
+    '/purchase-bills/scan',
+    '/purchase-bills/next-number',
+    '/customers/lookup',
+    '/held-bills',
+    '/media/proxy'
+  ]
+}));
 
 // Analytics / Stats
 router.get('/stats', settingsController.getAdminStats);

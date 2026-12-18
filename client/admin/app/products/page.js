@@ -1581,6 +1581,43 @@ export default function AdminProductsPage() {
       data.append('existing_image_url', selectedExistingCoverUrl);
     }
 
+    // Fast optimistic UI update when editing an existing product without uploading a new image file
+    if (editingProduct && !selectedFile) {
+      const snapshot = products;
+      const targetId = editingProduct.id;
+      const nextStock = Array.isArray(variants) && variants.length > 0
+        ? variants.reduce((sum, v) => sum + (parseInt(v.stock_quantity, 10) || 0), 0)
+        : (parseInt(formData.stock, 10) || 0);
+      const optimisticPatch = {
+        name: formData.name,
+        slug: formData.slug || editingProduct.slug,
+        brand: formData.brand || '',
+        category_id: formData.category_id ? Number(formData.category_id) : editingProduct.category_id,
+        price: parseFloat(formData.price) || editingProduct.price,
+        sale_price: formData.sale_price !== '' && formData.sale_price !== null ? parseFloat(formData.sale_price) : null,
+        mrp: formData.mrp !== '' && formData.mrp !== null ? parseFloat(formData.mrp) : editingProduct.mrp,
+        stock: nextStock,
+        is_active: formData.is_active ? 1 : 0,
+        is_online: formData.is_online ? 1 : 0,
+        is_featured: formData.is_featured ? 1 : 0,
+        is_new_arrival: formData.is_new_arrival ? 1 : 0,
+        is_best_selling: formData.is_best_selling ? 1 : 0,
+        variants
+      };
+      setProducts(prev => prev.map(p => p.id === targetId ? { ...p, ...optimisticPatch } : p));
+      setModalOpen(false);
+      setScanCode('');
+      setScanStatus(null);
+      updateAdminProduct(targetId, data)
+        .then(() => loadData())
+        .catch(err => {
+          setProducts(snapshot);
+          alert(err.message || 'Error saving product');
+        });
+      return;
+    }
+
+    setSaving(true);
     try {
       let createdRes = null;
       if (editingProduct) {
@@ -1624,10 +1661,12 @@ export default function AdminProductsPage() {
 
   const handleDelete = async (id, name) => {
     if (confirm(`Are you sure you want to delete "${name}"?`)) {
+      const snapshot = products;
+      setProducts(prev => prev.filter(p => p.id !== id));
       try {
         await deleteAdminProduct(id);
-        loadData();
       } catch (err) {
+        setProducts(snapshot);
         alert(err.message || 'Error deleting product');
       }
     }

@@ -73,30 +73,49 @@ export default function AdminCouponsPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setSaving(true);
-    try {
-      const payload = {
-        code: formData.code.toUpperCase().trim(),
-        discount_type: formData.discount_type,
-        discount_value: Number(formData.discount_value),
-        min_order_amount: formData.min_order_amount !== '' ? Number(formData.min_order_amount) : 0,
-        max_discount: formData.max_discount !== '' && formData.max_discount !== null ? Number(formData.max_discount) : null,
-        expiry_date: formData.expiry_date || null,
-        is_active: Boolean(formData.is_active)
-      };
+    const payload = {
+      code: formData.code.toUpperCase().trim(),
+      discount_type: formData.discount_type,
+      discount_value: Number(formData.discount_value),
+      min_order_amount: formData.min_order_amount !== '' ? Number(formData.min_order_amount) : 0,
+      max_discount: formData.max_discount !== '' && formData.max_discount !== null ? Number(formData.max_discount) : null,
+      expiry_date: formData.expiry_date || null,
+      is_active: Boolean(formData.is_active)
+    };
 
-      if (editingCoupon) {
-        await updateAdminCoupon(editingCoupon.id, payload);
-      } else {
-        await createAdminCoupon(payload);
-      }
-
+    if (editingCoupon) {
+      const snapshot = coupons;
+      const targetId = editingCoupon.id;
+      setCoupons(prev => prev.map(c => c.id === targetId ? { ...c, ...payload, is_active: payload.is_active ? 1 : 0 } : c));
       setIsModalOpen(false);
       setEditingCoupon(null);
       setFormData(EMPTY_COUPON_FORM);
-      loadCoupons();
+      updateAdminCoupon(targetId, payload)
+        .then(updated => {
+          if (updated && updated.id) {
+            setCoupons(prev => prev.map(c => c.id === targetId ? updated : c));
+          }
+        })
+        .catch(err => {
+          setCoupons(snapshot);
+          alert(err.message || 'Error updating coupon');
+        });
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const created = await createAdminCoupon(payload);
+      if (created && created.id) {
+        setCoupons(prev => [{ ...payload, ...created, is_active: 1 }, ...prev]);
+      } else {
+        loadCoupons();
+      }
+      setIsModalOpen(false);
+      setEditingCoupon(null);
+      setFormData(EMPTY_COUPON_FORM);
     } catch (err) {
-      alert(err.message || `Error ${editingCoupon ? 'updating' : 'creating'} coupon`);
+      alert(err.message || 'Error creating coupon');
     } finally {
       setSaving(false);
     }
@@ -104,10 +123,12 @@ export default function AdminCouponsPage() {
 
   const handleDelete = async (id) => {
     if (!confirm('Are you sure you want to delete this coupon?')) return;
+    const snapshot = coupons;
+    setCoupons(prev => prev.filter(c => c.id !== id));
     try {
       await deleteAdminCoupon(id);
-      loadCoupons();
     } catch (err) {
+      setCoupons(snapshot);
       alert(err.message || 'Error deleting coupon');
     }
   };

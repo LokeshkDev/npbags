@@ -75,115 +75,126 @@ async function applyOrderInventoryDelta(items = [], reference = '', poolOrOption
   const txType = direction < 0 ? 'Order Sale' : 'Order Restock';
   const actionVerb = direction < 0 ? 'Deducted' : 'Restocked';
 
+  // Group items by product key so distinct products run concurrently while same-product variants stay serialized
+  const productGroups = new Map();
   for (const item of items) {
-    const qty = Math.max(1, parseInt(item.quantity || item.qty, 10) || 1);
-    const signedQty = direction < 0 ? -qty : qty;
     const productId = item.product_id || item.id || null;
-    const sku = item.sku || item.variant?.sku || null;
-    const productName = (item.product_name || item.name || '').trim();
-    const size = item.size || item.size_name || item.variant?.size_name || item.variant?.size || null;
-    const color = item.color || item.color_name || item.variant?.color_name || item.variant?.color || null;
-
     if (String(productId || '').startsWith('custom-')) continue;
+    const productName = (item.product_name || item.name || '').trim();
+    const key = productId ? `id:${productId}` : `name:${productName.toLowerCase()}`;
+    if (!productGroups.has(key)) productGroups.set(key, []);
+    productGroups.get(key).push(item);
+  }
 
-    try {
-      let targetProduct = null;
-      if (productId) {
-        const rows = await db.query('SELECT * FROM products WHERE id = ?', [productId]);
-        if (rows && rows.length > 0) targetProduct = rows[0];
-      }
-      if (!targetProduct && productName) {
-        const rows = await db.query(
-          'SELECT * FROM products WHERE name = ? OR barcode_short_name = ?',
-          [productName, productName]
-        );
-        if (rows && rows.length > 0) targetProduct = rows[0];
-      }
+  await Promise.all(Array.from(productGroups.values()).map(async (groupItems) => {
+    for (const item of groupItems) {
+      const qty = Math.max(1, parseInt(item.quantity || item.qty, 10) || 1);
+      const signedQty = direction < 0 ? -qty : qty;
+      const productId = item.product_id || item.id || null;
+      const sku = item.sku || item.variant?.sku || null;
+      const productName = (item.product_name || item.name || '').trim();
+      const size = item.size || item.size_name || item.variant?.size_name || item.variant?.size || null;
+      const color = item.color || item.color_name || item.variant?.color_name || item.variant?.color || null;
 
-      if (!targetProduct) continue;
-      const pId = targetProduct.id;
-
-      const variants = await db.query('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC', [pId]);
-      const targetVariant = resolveVariantForItem(variants, item);
-      const variantSku = targetVariant?.sku || sku || (size && color ? `${size}-${color}` : 'DEFAULT');
-
-      let qtyBefore = 0;
-      let balanceAfter = 0;
-
-      if (isRegional) {
-        // Regional branch: mutate ONLY branch_variant_stocks & branch_stocks (never Main Store)
-        const branchUpdate = await adjustRegionalBranchStock(db, {
-          targetBranchId,
-          productId: pId,
-          variantId: targetVariant ? targetVariant.id : null,
-          signedQty
-        });
-        qtyBefore = branchUpdate?.before ?? 0;
-        balanceAfter = branchUpdate?.after ?? 0;
-      } else {
-        // Main Store: update product_variants & products + godown
-        if (targetVariant) {
-          let currentVariantStock = parseInt(targetVariant.stock_quantity, 10) || 0;
-          if (direction < 0 && variants.length === 1 && currentVariantStock === 0 && (parseInt(targetProduct.stock, 10) || 0) > 0) {
-            currentVariantStock = parseInt(targetProduct.stock, 10) || 0;
-          }
-          qtyBefore = currentVariantStock;
-          const updatedStock = Math.max(0, currentVariantStock + signedQty);
-          await db.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [updatedStock, targetVariant.id]);
-          const sumRow = await db.query('SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?', [pId]);
-          const newTotalStock = Math.max(0, parseInt(sumRow[0]?.total || 0, 10));
-          await db.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
-          balanceAfter = updatedStock;
-        } else {
-          qtyBefore = parseInt(targetProduct.stock, 10) || 0;
-          const newTotalStock = Math.max(0, qtyBefore + signedQty);
-          await db.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
-          balanceAfter = newTotalStock;
+      try {
+        let targetProduct = null;
+        if (productId) {
+          const rows = await db.query('SELECT * FROM products WHERE id = ?', [productId]);
+          if (rows && rows.length > 0) targetProduct = rows[0];
+        }
+        if (!targetProduct && productName) {
+          const rows = await db.query(
+            'SELECT * FROM products WHERE name = ? OR barcode_short_name = ?',
+            [productName, productName]
+          );
+          if (rows && rows.length > 0) targetProduct = rows[0];
         }
 
-        try {
-          if (direction < 0) {
-            await db.query(
-              'UPDATE product_godown_stock SET stock = GREATEST(0, stock - ?) WHERE product_id = ? ORDER BY stock DESC LIMIT 1',
-              [qty, pId]
-            );
-          } else {
-            await db.query(
-              'UPDATE product_godown_stock SET stock = stock + ? WHERE product_id = ? ORDER BY godown_id ASC LIMIT 1',
-              [qty, pId]
-            );
-          }
-        } catch (_) {}
-      }
+        if (!targetProduct) continue;
+        const pId = targetProduct.id;
 
-      // Log branch-scoped inventory transaction
-      try {
-        await db.query(
-          `INSERT INTO inventory_transactions (
-            product_id, variant_sku, type, change_qty, balance_after, reference, notes,
-            size, color, barcode, quantity_before, source, branch_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            pId,
-            variantSku,
-            txType,
-            signedQty,
-            balanceAfter,
-            reference || (direction < 0 ? 'ORDER-SALE' : 'RESTOCK'),
-            `${actionVerb} ${qty} units for order ${reference}`,
-            size,
-            color,
-            item.barcode || null,
-            qtyBefore,
-            'order',
-            targetBranchId
-          ]
-        );
-      } catch (_) {}
-    } catch (err) {
-      console.warn(`[Inventory] ${actionVerb} error:`, err.message);
+        const variants = await db.query('SELECT * FROM product_variants WHERE product_id = ? ORDER BY id ASC', [pId]);
+        const targetVariant = resolveVariantForItem(variants, item);
+        const variantSku = targetVariant?.sku || sku || (size && color ? `${size}-${color}` : 'DEFAULT');
+
+        let qtyBefore = 0;
+        let balanceAfter = 0;
+
+        if (isRegional) {
+          // Regional branch: mutate ONLY branch_variant_stocks & branch_stocks (never Main Store)
+          const branchUpdate = await adjustRegionalBranchStock(db, {
+            targetBranchId,
+            productId: pId,
+            variantId: targetVariant ? targetVariant.id : null,
+            signedQty
+          });
+          qtyBefore = branchUpdate?.before ?? 0;
+          balanceAfter = branchUpdate?.after ?? 0;
+        } else {
+          // Main Store: update product_variants & products + godown
+          if (targetVariant) {
+            let currentVariantStock = parseInt(targetVariant.stock_quantity, 10) || 0;
+            if (direction < 0 && variants.length === 1 && currentVariantStock === 0 && (parseInt(targetProduct.stock, 10) || 0) > 0) {
+              currentVariantStock = parseInt(targetProduct.stock, 10) || 0;
+            }
+            qtyBefore = currentVariantStock;
+            const updatedStock = Math.max(0, currentVariantStock + signedQty);
+            await db.query('UPDATE product_variants SET stock_quantity = ? WHERE id = ?', [updatedStock, targetVariant.id]);
+            const sumRow = await db.query('SELECT COALESCE(SUM(stock_quantity), 0) AS total FROM product_variants WHERE product_id = ?', [pId]);
+            const newTotalStock = Math.max(0, parseInt(sumRow[0]?.total || 0, 10));
+            await db.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
+            balanceAfter = updatedStock;
+          } else {
+            qtyBefore = parseInt(targetProduct.stock, 10) || 0;
+            const newTotalStock = Math.max(0, qtyBefore + signedQty);
+            await db.query('UPDATE products SET stock = ? WHERE id = ?', [newTotalStock, pId]);
+            balanceAfter = newTotalStock;
+          }
+
+          try {
+            if (direction < 0) {
+              await db.query(
+                'UPDATE product_godown_stock SET stock = GREATEST(0, stock - ?) WHERE product_id = ? ORDER BY stock DESC LIMIT 1',
+                [qty, pId]
+              );
+            } else {
+              await db.query(
+                'UPDATE product_godown_stock SET stock = stock + ? WHERE product_id = ? ORDER BY godown_id ASC LIMIT 1',
+                [qty, pId]
+              );
+            }
+          } catch (_) {}
+        }
+
+        // Log branch-scoped inventory transaction
+        try {
+          await db.query(
+            `INSERT INTO inventory_transactions (
+              product_id, variant_sku, type, change_qty, balance_after, reference, notes,
+              size, color, barcode, quantity_before, source, branch_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              pId,
+              variantSku,
+              txType,
+              signedQty,
+              balanceAfter,
+              reference || (direction < 0 ? 'ORDER-SALE' : 'RESTOCK'),
+              `${actionVerb} ${qty} units for order ${reference}`,
+              size,
+              color,
+              item.barcode || null,
+              qtyBefore,
+              'order',
+              targetBranchId
+            ]
+          );
+        } catch (_) {}
+      } catch (err) {
+        console.warn(`[Inventory] ${actionVerb} error:`, err.message);
+      }
     }
-  }
+  }));
 }
 
 /**

@@ -6,12 +6,28 @@ import { usePathname } from 'next/navigation';
 import { Icon } from './Icons';
 import { useSidebar } from '../lib/sidebar-context';
 import { useAdminAuth } from '../lib/auth';
+import { prefetchAdminRoute, warmCoreAdminCaches, syncAdminTokenCookie } from '../lib/api';
+
+let didWarmAdminCore = false;
 
 export const Sidebar = React.memo(function Sidebar() {
   const pathname = usePathname();
   const { isCollapsed, toggleSidebar } = useSidebar();
   const { adminUser } = useAdminAuth();
   const [isHovered, setIsHovered] = React.useState(false);
+
+  React.useEffect(() => {
+    syncAdminTokenCookie();
+    if (!didWarmAdminCore && adminUser) {
+      didWarmAdminCore = true;
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        const id = window.requestIdleCallback(() => warmCoreAdminCaches(), { timeout: 1200 });
+        return () => window.cancelIdleCallback?.(id);
+      }
+      const timer = setTimeout(() => warmCoreAdminCaches(), 350);
+      return () => clearTimeout(timer);
+    }
+  }, [adminUser]);
 
   // Default collapsed; expands smoothly on hover when collapsed
   const effectiveCollapsed = isCollapsed && !isHovered;
@@ -135,6 +151,9 @@ export const Sidebar = React.memo(function Sidebar() {
               <Link
                 key={i}
                 href={item.href}
+                prefetch={true}
+                onMouseEnter={() => prefetchAdminRoute(item.href)}
+                onFocus={() => prefetchAdminRoute(item.href)}
                 className={`admin-nav-item ${isActive ? 'is-active' : ''}`}
                 title={effectiveCollapsed ? item.label : undefined}
               >

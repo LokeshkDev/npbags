@@ -324,14 +324,24 @@ export default function BranchesPage() {
       return;
     }
 
+    if (editingBranch) {
+      const targetId = editingBranch.id;
+      const snapshot = branches;
+      setBranches(prev => prev.map(b => b.id === targetId ? { ...b, ...branchForm, is_active: branchForm.is_active ? 1 : 0 } : b));
+      setIsBranchModalOpen(false);
+      showToast(`Branch "${branchForm.name}" updated successfully.`);
+      updateAdminBranch(targetId, branchForm)
+        .then(() => loadData())
+        .catch(err => {
+          setBranches(snapshot);
+          alert(`Error saving branch: ${err.message || 'Server error'}`);
+        });
+      return;
+    }
+
     try {
-      if (editingBranch) {
-        await updateAdminBranch(editingBranch.id, branchForm);
-        showToast(`Branch "${branchForm.name}" updated successfully.`);
-      } else {
-        await createAdminBranch(branchForm);
-        showToast(`Branch "${branchForm.name}" created successfully.`);
-      }
+      await createAdminBranch(branchForm);
+      showToast(`Branch "${branchForm.name}" created successfully.`);
       setIsBranchModalOpen(false);
       loadData();
     } catch (err) {
@@ -407,17 +417,30 @@ export default function BranchesPage() {
       return;
     }
 
+    if (editingUser) {
+      const targetId = editingUser.id;
+      const snapshot = branchUsers;
+      const payload = { ...userForm };
+      setBranchUsers(prev => prev.map(u => u.id === targetId ? { ...u, name: payload.name, email: payload.email, role: payload.role, branch_id: Number(payload.branch_id), phone: payload.phone, allowed_menus: payload.allowed_menus } : u));
+      setIsUserModalOpen(false);
+      showToast(`User "${userForm.name}" updated successfully.`);
+      updateAdminBranchUser(targetId, payload)
+        .then((updateRes) => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('np_user_updated', { detail: updateRes?.user || null }));
+          }
+          loadData();
+        })
+        .catch(err => {
+          setBranchUsers(snapshot);
+          alert(`Error saving branch user: ${err.message || 'Server error'}`);
+        });
+      return;
+    }
+
     try {
-      if (editingUser) {
-        const updateRes = await updateAdminBranchUser(editingUser.id, userForm);
-        showToast(`User "${userForm.name}" updated successfully.`);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('np_user_updated', { detail: updateRes?.user || null }));
-        }
-      } else {
-        await createAdminBranchUser(userForm);
-        showToast(`Branch user "${userForm.name}" created with login access.`);
-      }
+      await createAdminBranchUser(userForm);
+      showToast(`Branch user "${userForm.name}" created with login access.`);
       setIsUserModalOpen(false);
       loadData();
     } catch (err) {
