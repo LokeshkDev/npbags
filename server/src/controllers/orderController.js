@@ -233,34 +233,55 @@ async function buildOrderDraft({
     throw error;
   }
 
-  // 1. Calculate subtotal
+  // 1. Batch-fetch products, variants, images, and delivery settings in parallel
+  const productIds = Array.from(new Set(items.map(it => it.id || it.product_id).filter(Boolean)));
+  const idPlaceholders = productIds.map(() => '?').join(', ');
+  const [prodRows, allVariantRows, allImageRows, deliveryRows] = await Promise.all([
+    productIds.length > 0
+      ? query(`SELECT id, name, price, sale_price FROM products WHERE id IN (${idPlaceholders})`, productIds)
+      : Promise.resolve([]),
+    productIds.length > 0
+      ? query(
+          `SELECT id, product_id, color_name, model_name, size_name, price, sale_price, sku, image_url FROM product_variants WHERE product_id IN (${idPlaceholders})`,
+          productIds
+        ).catch(() => [])
+      : Promise.resolve([]),
+    productIds.length > 0
+      ? query(
+          `SELECT product_id, image_url, color_name, is_primary, display_order FROM product_images WHERE product_id IN (${idPlaceholders}) ORDER BY is_primary DESC, display_order ASC, id ASC`,
+          productIds
+        ).catch(() => [])
+      : Promise.resolve([]),
+    query(`SELECT * FROM delivery_settings WHERE id = 1`)
+  ]);
+
+  const prodById = new Map(prodRows.map(p => [String(p.id), p]));
+  const variantsByProdId = new Map();
+  for (const v of allVariantRows) {
+    const k = String(v.product_id);
+    if (!variantsByProdId.has(k)) variantsByProdId.set(k, []);
+    variantsByProdId.get(k).push(v);
+  }
+  const imagesByProdId = new Map();
+  for (const img of allImageRows) {
+    const k = String(img.product_id);
+    if (!imagesByProdId.has(k)) imagesByProdId.set(k, []);
+    imagesByProdId.get(k).push(img);
+  }
+
   let subtotal = 0;
   const validatedItems = [];
 
   for (const item of items) {
-    const prods = await query(`SELECT id, name, price, sale_price FROM products WHERE id = ?`, [item.id || item.product_id]);
-    if (prods.length === 0) {
+    const prod = prodById.get(String(item.id || item.product_id));
+    if (!prod) {
       const error = new Error(`Product not found: ${item.name || item.id}`);
       error.statusCode = 400;
       throw error;
     }
-    const prod = prods[0];
 
-    // Match specific variant & variant-accurate image using shared helper
-    let pVariants = [];
-    let pImages = [];
-    try {
-      [pVariants, pImages] = await Promise.all([
-        query(
-          `SELECT id, color_name, model_name, size_name, price, sale_price, sku, image_url FROM product_variants WHERE product_id = ?`,
-          [prod.id]
-        ),
-        query(
-          `SELECT image_url, color_name, is_primary, display_order FROM product_images WHERE product_id = ? ORDER BY is_primary DESC, display_order ASC, id ASC`,
-          [prod.id]
-        )
-      ]);
-    } catch (_) {}
+    const pVariants = variantsByProdId.get(String(prod.id)) || [];
+    const pImages = imagesByProdId.get(String(prod.id)) || [];
 
     const resolved = resolveOrderVariantAndImage(item, pVariants, pImages);
     const matchedVariant = resolved.matchedVariant;
@@ -295,8 +316,7 @@ async function buildOrderDraft({
     });
   }
 
-  // 2. Fetch delivery settings for shipping fee & COD availability
-  const deliveryRows = await query(`SELECT * FROM delivery_settings WHERE id = 1`);
+  // 2. Delivery settings already fetched above
   const delivery = deliveryRows[0] || { free_delivery_threshold: 499.00, standard_shipping_fee: 49.00, cod_enabled: 1 };
 
   const codDisabled =

@@ -1394,18 +1394,29 @@ async function updateProduct(req, res, next) {
         parsedVariants = [];
       }
       if (Array.isArray(parsedVariants)) {
-        const existingBarcodeSnapshots = await query(
-          `SELECT pb.id, pb.variant_id, pb.barcode, pb.size, pb.color,
-                  pv.sku, pv.model_name, pv.color_name, pv.size_name
-           FROM product_barcodes pb
-           LEFT JOIN product_variants pv ON pb.variant_id = pv.id
-           WHERE pb.product_id = ? AND pb.status = 'active' AND pb.is_primary = 0`,
-          [id]
-        ).catch(() => []);
+        const [existingBarcodeSnapshots, existingProdImages] = await Promise.all([
+          query(
+            `SELECT pb.id, pb.variant_id, pb.barcode, pb.size, pb.color,
+                    pv.sku, pv.model_name, pv.color_name, pv.size_name
+             FROM product_barcodes pb
+             LEFT JOIN product_variants pv ON pb.variant_id = pv.id
+             WHERE pb.product_id = ? AND pb.status = 'active' AND pb.is_primary = 0`,
+            [id]
+          ).catch(() => []),
+          query(`SELECT id, image_url, display_order FROM product_images WHERE product_id = ?`, [id]).catch(() => [])
+        ]);
         const usedSnapshotIds = new Set();
+        const existingImgByUrl = new Map(existingProdImages.map(img => [String(img.image_url || '').trim(), img]));
+        let nextImageOrder = existingProdImages.reduce((mx, img) => Math.max(mx, Number(img.display_order ?? -1)), -1) + 1;
 
-        await query(`DELETE FROM product_variants WHERE product_id = ?`, [id]);
-        await query(`DELETE FROM branch_variant_stocks WHERE product_id = ?`, [id]);
+        await Promise.all([
+          query(`DELETE FROM product_variants WHERE product_id = ?`, [id]),
+          query(`DELETE FROM branch_variant_stocks WHERE product_id = ?`, [id])
+        ]);
+
+        const branchVariantUpserts = [];
+        const followUpTasks = [];
+
         for (const v of parsedVariants) {
           const normalizedSize = (v.size_name && v.size_name.trim() && v.size_name.trim().toLowerCase() !== 'standard' && v.size_name.trim().toLowerCase() !== 'one size') ? v.size_name.trim() : null;
           const vPrice = v.price !== undefined && v.price !== null && v.price !== '' ? parseFloat(v.price) : (price ? parseFloat(price) : null);
@@ -1434,20 +1445,20 @@ async function updateProduct(req, res, next) {
             ]
           );
 
-          // Persist / re-link a scanner-captured barcode or preserved snapshot for this variant
+          // Persist / re-link barcode concurrently after insert
           const explicitBarcode = normalizeBarcodeText(v.barcode || '');
           if (explicitBarcode) {
-            try {
-              await assignVariantBarcode(
+            followUpTasks.push(
+              assignVariantBarcode(
                 { query },
                 id,
                 variantResult.insertId,
                 { size: normalizedSize, color: v.color_name || 'Standard', barcode: explicitBarcode },
                 req.user?.id || null
-              );
-            } catch (bErr) {
-              console.warn('[Product Update] Could not assign variant barcode:', bErr.message);
-            }
+              ).catch(bErr => {
+                console.warn('[Product Update] Could not assign variant barcode:', bErr.message);
+              })
+            );
           } else {
             const matchedSnapshot = findMatchingBarcodeSnapshot(
               existingBarcodeSnapshots,
@@ -1456,68 +1467,71 @@ async function updateProduct(req, res, next) {
               normalizedSize
             );
             if (matchedSnapshot) {
-              try {
-                await query(
+              followUpTasks.push(
+                query(
                   `UPDATE product_barcodes SET variant_id = ?, size = ?, color = ? WHERE id = ?`,
                   [variantResult.insertId, normalizedSize, v.color_name || 'Standard', matchedSnapshot.id]
-                );
-              } catch (bErr) {
-                console.warn('[Product Update] Could not re-link variant barcode:', bErr.message);
-              }
+                ).catch(bErr => {
+                  console.warn('[Product Update] Could not re-link variant barcode:', bErr.message);
+                })
+              );
             }
           }
 
-          // Restore other branch variant stocks if present
+          // Collect branch variant stock rows for a single batched upsert
           if (Array.isArray(v.branch_stocks)) {
             for (const bs of v.branch_stocks) {
               if (String(bs.branch_id) !== String(req.body.branch_id)) {
-                try {
-                  await query(`
-                    INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock)
-                    VALUES (?, ?, ?, ?)
-                    ON DUPLICATE KEY UPDATE stock = VALUES(stock)
-                  `, [parseInt(bs.branch_id, 10), id, variantResult.insertId, parseInt(bs.stock, 10) || 0]);
-                } catch (bErr) {
-                  // ignore
-                }
+                branchVariantUpserts.push([parseInt(bs.branch_id, 10), id, variantResult.insertId, parseInt(bs.stock, 10) || 0]);
               }
             }
           }
-
-          // Save / update branch stock for this variant if branch_id provided
           if (req.body.branch_id && v.branch_stock !== undefined && v.branch_stock !== '') {
-            try {
-              const bId = parseInt(req.body.branch_id, 10);
-              const vBStock = parseInt(v.branch_stock, 10) || 0;
-              await query(`
-                INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock)
-                VALUES (?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE stock = VALUES(stock)
-              `, [bId, id, variantResult.insertId, vBStock]);
-            } catch (bvErr) {
-              console.warn('[Product Update] Could not save branch variant stock:', bvErr.message);
-            }
+            branchVariantUpserts.push([parseInt(req.body.branch_id, 10), id, variantResult.insertId, parseInt(v.branch_stock, 10) || 0]);
           }
 
-          // If variant has an image_url, ensure it is also linked in product_images with color_name
+          // Link variant image in product_images using pre-fetched map (zero per-variant SELECTs)
           if (v.image_url && v.image_url.trim()) {
             const cleanUrl = v.image_url.trim();
-            const existingImg = await query(`SELECT id FROM product_images WHERE product_id = ? AND image_url = ?`, [id, cleanUrl]);
-            if (existingImg.length === 0) {
-              const maxOrder = await query(`SELECT MAX(display_order) AS max_order FROM product_images WHERE product_id = ?`, [id]);
-              const nextOrder = ((maxOrder[0]?.max_order !== null && maxOrder[0]?.max_order !== undefined) ? maxOrder[0].max_order : -1) + 1;
-              await query(
-                `INSERT INTO product_images (product_id, image_url, color_name, is_primary, display_order)
-                 VALUES (?, ?, ?, 0, ?)`,
-                [id, cleanUrl, v.color_name || null, nextOrder]
+            const existingImg = existingImgByUrl.get(cleanUrl);
+            if (!existingImg) {
+              const orderIdx = nextImageOrder++;
+              existingImgByUrl.set(cleanUrl, { id: null, image_url: cleanUrl, display_order: orderIdx });
+              followUpTasks.push(
+                query(
+                  `INSERT INTO product_images (product_id, image_url, color_name, is_primary, display_order)
+                   VALUES (?, ?, ?, 0, ?)`,
+                  [id, cleanUrl, v.color_name || null, orderIdx]
+                ).catch(() => {})
               );
-            } else {
-              await query(
-                `UPDATE product_images SET color_name = COALESCE(?, color_name) WHERE id = ?`,
-                [v.color_name || null, existingImg[0].id]
+            } else if (existingImg.id && v.color_name) {
+              followUpTasks.push(
+                query(
+                  `UPDATE product_images SET color_name = COALESCE(?, color_name) WHERE id = ?`,
+                  [v.color_name || null, existingImg.id]
+                ).catch(() => {})
               );
             }
           }
+        }
+
+        if (branchVariantUpserts.length > 0) {
+          const bvsPlaceholders = branchVariantUpserts.map(() => '(?, ?, ?, ?)').join(', ');
+          const bvsParams = branchVariantUpserts.flat();
+          followUpTasks.push(
+            query(
+              `INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock)
+               VALUES ${bvsPlaceholders}
+               ON DUPLICATE KEY UPDATE stock = VALUES(stock)`,
+              bvsParams
+            ).catch(bvErr => {
+              console.warn('[Product Update] Could not batch-save branch variant stocks:', bvErr.message);
+            })
+          );
+        }
+
+        if (followUpTasks.length > 0) {
+          await Promise.all(followUpTasks);
         }
       }
     }

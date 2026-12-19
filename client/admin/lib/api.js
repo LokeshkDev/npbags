@@ -244,11 +244,33 @@ async function adminFetch(endpoint, options = {}) {
       }
     }
 
-    const res = await fetch(`${API_BASE}${endpoint}`, {
-      cache: 'no-store',
-      ...fetchOpts,
-      headers
-    });
+    const timeoutMs = endpoint.includes('/auth/')
+      ? 12000
+      : (method === 'GET' ? 15000 : 30000);
+    const hasExternalSignal = Boolean(fetchOpts.signal);
+    const controller = !hasExternalSignal && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutTimer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+    let res;
+    try {
+      res = await fetch(`${API_BASE}${endpoint}`, {
+        cache: 'no-store',
+        ...fetchOpts,
+        ...(controller ? { signal: controller.signal } : {}),
+        headers
+      });
+    } catch (fetchErr) {
+      if (fetchErr && fetchErr.name === 'AbortError') {
+        throw new Error(
+          endpoint.includes('/auth/')
+            ? 'Login request timed out. Please check your connection and try again.'
+            : 'Request timed out. The server took too long to respond — please try again.'
+        );
+      }
+      throw fetchErr;
+    } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    }
 
     const data = await res.json().catch(() => ({}));
 

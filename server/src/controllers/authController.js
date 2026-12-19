@@ -108,7 +108,10 @@ async function login(req, res, next) {
       return sendError(res, 'Email and password are required.', 400);
     }
 
-    const users = await query('SELECT * FROM users WHERE email = ?', [email.toLowerCase().trim()]);
+    const users = await query(
+      'SELECT id, name, email, password, role, phone FROM users WHERE email = ? LIMIT 1',
+      [email.toLowerCase().trim()]
+    );
     if (users.length === 0) {
       return sendError(res, 'Invalid email or password.', 401);
     }
@@ -119,7 +122,7 @@ async function login(req, res, next) {
       return sendError(res, 'Invalid email or password.', 401);
     }
 
-    const token = generateAdminToken(user);
+    const token = generateToken(user);
     const safeUser = {
       id: user.id,
       name: user.name,
@@ -143,10 +146,12 @@ async function adminLogin(req, res, next) {
     }
 
     const users = await query(
-      `SELECT u.*, b.name AS branch_name, b.code AS branch_code
+      `SELECT u.id, u.name, u.email, u.password, u.role, u.branch_id, u.allowed_menus, u.phone,
+              b.name AS branch_name, b.code AS branch_code
        FROM users u
        LEFT JOIN branches b ON u.branch_id = b.id
-       WHERE u.email = ? AND u.role IN ('admin', 'branch_admin', 'branch_staff')`,
+       WHERE u.email = ? AND u.role IN ('admin', 'branch_admin', 'branch_staff')
+       LIMIT 1`,
       [email.toLowerCase().trim()]
     );
     if (users.length === 0) {

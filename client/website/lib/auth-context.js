@@ -56,8 +56,14 @@ export function AuthProvider({ children }) {
       cachedUser = savedUser ? JSON.parse(savedUser) : null;
     } catch (e) {}
 
-    // Verify the token BEFORE exposing the session, so protected pages
-    // don't fire authenticated requests with a stale/invalid token.
+    // Hydrate valid non-expired cached session immediately so pages never block on /auth/me
+    if (cachedUser) {
+      setToken(savedToken);
+      setUser(cachedUser);
+      setLoading(false);
+    }
+
+    // Validate token silently in the background; clear only on explicit 401/403
     getMyProfile(savedToken)
       .then(data => {
         const profile = (data && data.user) || cachedUser;
@@ -71,18 +77,17 @@ export function AuthProvider({ children }) {
       })
       .catch(error => {
         if (error && (error.status === 401 || error.status === 403)) {
-          // Expired/invalid token – clear the stale session instead of
-          // repeatedly hitting protected endpoints that return 401.
           clearStoredSession();
           setToken(null);
           setUser(null);
-        } else {
-          // Backend/network hiccup – keep the cached session usable.
+        } else if (!cachedUser) {
           setToken(savedToken);
-          setUser(cachedUser);
+          setUser(null);
         }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!cachedUser) setLoading(false);
+      });
   }, []);
 
   const login = async (email, password) => {

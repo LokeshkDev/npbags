@@ -6,7 +6,11 @@ const EXPLICITLY_ENABLED = process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true';
 export const isRecaptchaEnabled = EXPLICITLY_ENABLED;
 export const recaptchaSiteKey = SITE_KEY;
 
-let scriptPromise = null;
+const LOAD_TIMEOUT_MS = 7000;
+const EXECUTE_TIMEOUT_MS = 6000;
+const SCRIPT_SELECTOR = 'script[data-npgrand-recaptcha="v3"]';
+
+let loadPromise = null;
 
 function ensurePreconnect(href, key, crossOrigin = false) {
   if (typeof document === 'undefined' || !document.head) return;
@@ -19,46 +23,127 @@ function ensurePreconnect(href, key, crossOrigin = false) {
   document.head.appendChild(link);
 }
 
-function waitForGrecaptchaReady(timeoutMs = 15000) {
+function isApiReady() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.grecaptcha?.ready === 'function' &&
+    typeof window.grecaptcha?.execute === 'function'
+  );
+}
+
+export function resetRecaptcha() {
+  loadPromise = null;
+  if (typeof document === 'undefined') return;
+  const stale = document.querySelector(SCRIPT_SELECTOR);
+  if (stale) stale.remove();
+}
+
+function loadRecaptchaOnce() {
   return new Promise((resolve, reject) => {
-    const start = Date.now();
-    let readyCallbackQueued = false;
+    let settled = false;
+    let pollTimer = null;
+    let timeoutTimer = null;
+    let readyQueued = false;
 
-    const finishWhenReady = (api) => {
-      if (readyCallbackQueued) return;
-      readyCallbackQueued = true;
-      const remaining = Math.max(2000, timeoutMs - (Date.now() - start));
-      const warmTimer = setTimeout(() => {
-        reject(new Error('Google reCAPTCHA did not initialize in time. Please check your connection and try again.'));
-      }, remaining);
-
-      try {
-        api.ready(() => {
-          clearTimeout(warmTimer);
-          resolve(api);
-        });
-      } catch (_) {
-        clearTimeout(warmTimer);
-        reject(new Error('Google reCAPTCHA failed to initialize. Please refresh and try again.'));
+    const cleanup = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
       }
     };
 
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(true);
+    };
+
+    const fail = (err, removeScript = false) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      loadPromise = null;
+      if (removeScript && typeof document !== 'undefined') {
+        const el = document.querySelector(SCRIPT_SELECTOR);
+        if (el) el.remove();
+      }
+      reject(err);
+    };
+
+    const waitReadyCallback = () => {
+      if (settled || readyQueued) return;
+      if (typeof window === 'undefined' || typeof window.grecaptcha?.ready !== 'function') return;
+      readyQueued = true;
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      try {
+        window.grecaptcha.ready(() => {
+          if (typeof window.grecaptcha?.execute === 'function') {
+            succeed();
+          } else {
+            fail(new Error('Google reCAPTCHA v3 execution is unavailable. Ensure a v3 site key is configured.'));
+          }
+        });
+      } catch (_) {
+        fail(new Error('Google reCAPTCHA failed to initialize. Please refresh and try again.'));
+      }
+    };
+
+    timeoutTimer = setTimeout(() => {
+      fail(
+        new Error('Security verification took too long to load. Please check your internet connection or ad blocker and try again.'),
+        true
+      );
+    }, LOAD_TIMEOUT_MS);
+
     if (typeof window !== 'undefined' && typeof window.grecaptcha?.ready === 'function') {
-      finishWhenReady(window.grecaptcha);
+      waitReadyCallback();
       return;
     }
 
-    const interval = setInterval(() => {
+    // Single onload hook shared across script tag and window callback
+    window.__npgrandRecaptchaOnload = () => {
+      waitReadyCallback();
+    };
+
+    const existing = document.querySelector(SCRIPT_SELECTOR);
+    if (existing) {
+      pollTimer = setInterval(() => {
+        if (typeof window !== 'undefined' && typeof window.grecaptcha?.ready === 'function') {
+          waitReadyCallback();
+        }
+      }, 60);
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = `https://www.google.com/recaptcha/api.js?onload=__npgrandRecaptchaOnload&render=${encodeURIComponent(SITE_KEY)}`;
+    script.async = true;
+    script.defer = true;
+    script.setAttribute('data-npgrand-recaptcha', 'v3');
+    script.onload = () => {
+      waitReadyCallback();
+    };
+    script.onerror = () => {
+      fail(
+        new Error('Unable to load Google reCAPTCHA security script. Please check your connection or ad blocker.'),
+        true
+      );
+    };
+    document.head.appendChild(script);
+
+    pollTimer = setInterval(() => {
       if (typeof window !== 'undefined' && typeof window.grecaptcha?.ready === 'function') {
-        clearInterval(interval);
-        finishWhenReady(window.grecaptcha);
-        return;
+        waitReadyCallback();
       }
-      if (Date.now() - start >= timeoutMs) {
-        clearInterval(interval);
-        reject(new Error('Google reCAPTCHA did not load in time. Please check your connection or ad blocker.'));
-      }
-    }, 50);
+    }, 80);
   });
 }
 
@@ -69,62 +154,78 @@ export function preloadRecaptcha() {
   ensurePreconnect('https://www.google.com', 'google-recaptcha');
   ensurePreconnect('https://www.gstatic.com', 'gstatic-recaptcha', true);
 
-  if (typeof window.grecaptcha?.ready === 'function' && typeof window.grecaptcha?.execute === 'function') {
+  if (isApiReady()) {
     return Promise.resolve(true);
   }
-  if (scriptPromise) {
-    return scriptPromise;
+  if (loadPromise) {
+    return loadPromise;
   }
 
-  scriptPromise = new Promise((resolve, reject) => {
+  // Single-flight load with at most one clean retry if an existing stale script failed
+  const hadExistingScript = Boolean(document.querySelector(SCRIPT_SELECTOR));
+  loadPromise = loadRecaptchaOnce().catch((err) => {
+    if (hadExistingScript) {
+      resetRecaptcha();
+      loadPromise = loadRecaptchaOnce();
+      return loadPromise;
+    }
+    throw err;
+  });
+
+  return loadPromise;
+}
+
+function executeOnce(action) {
+  return new Promise((resolve, reject) => {
     let settled = false;
-    const settleResolve = () => {
+    const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      resolve(true);
+      reject(new Error('Security verification timed out. Please try again.'));
+    }, EXECUTE_TIMEOUT_MS);
+
+    const finishOk = (token) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(token);
     };
-    const settleReject = (err) => {
+
+    const finishErr = (err) => {
       if (settled) return;
       settled = true;
-      scriptPromise = null;
+      clearTimeout(timer);
       reject(err);
     };
 
-    window.__npgrandRecaptchaOnload = () => {
-      waitForGrecaptchaReady(15000).then(settleResolve).catch(settleReject);
-    };
+    try {
+      const api = window.grecaptcha;
+      if (!api || typeof api.ready !== 'function') {
+        finishErr(new Error('Google reCAPTCHA is unavailable right now. Please refresh and try again.'));
+        return;
+      }
 
-    const existing = document.querySelector('script[data-npgrand-recaptcha="v3"]');
-    if (existing) {
-      waitForGrecaptchaReady(15000)
-        .then(settleResolve)
-        .catch(() => {
-          existing.remove();
-          scriptPromise = null;
-          if (!settled) {
-            settled = true;
-            preloadRecaptcha().then(resolve).catch(reject);
-          }
-        });
-      return;
+      api.ready(() => {
+        if (typeof api.execute !== 'function') {
+          finishErr(new Error('Google reCAPTCHA v3 execution is unavailable. Ensure a v3 site key is configured.'));
+          return;
+        }
+        Promise.resolve(api.execute(SITE_KEY, { action }))
+          .then((token) => {
+            if (!token) {
+              finishErr(new Error('Failed to verify security check. Please refresh and try again.'));
+              return;
+            }
+            finishOk(token);
+          })
+          .catch(() => {
+            finishErr(new Error('Security verification failed. Ensure your reCAPTCHA v3 keys and domain are configured.'));
+          });
+      });
+    } catch (_) {
+      finishErr(new Error('Unable to run security verification. Please try again.'));
     }
-
-    const script = document.createElement('script');
-    script.src = `https://www.google.com/recaptcha/api.js?onload=__npgrandRecaptchaOnload&render=${encodeURIComponent(SITE_KEY)}`;
-    script.async = true;
-    script.defer = true;
-    script.setAttribute('data-npgrand-recaptcha', 'v3');
-    script.onload = () => {
-      waitForGrecaptchaReady(15000).then(settleResolve).catch(settleReject);
-    };
-    script.onerror = () => {
-      script.remove();
-      settleReject(new Error('Unable to load Google reCAPTCHA security script. Please check your connection or ad blocker.'));
-    };
-    document.head.appendChild(script);
   });
-
-  return scriptPromise;
 }
 
 export async function executeRecaptcha(action = 'submit') {
@@ -134,43 +235,12 @@ export async function executeRecaptcha(action = 'submit') {
   }
 
   await preloadRecaptcha();
-
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error('Security verification timed out. Please try again.'));
-    }, 15000);
-
-    try {
-      const api = window.grecaptcha;
-      if (!api || typeof api.ready !== 'function') {
-        clearTimeout(timer);
-        reject(new Error('Google reCAPTCHA is unavailable right now. Please refresh and try again.'));
-        return;
-      }
-
-      api.ready(() => {
-        if (typeof api.execute !== 'function') {
-          clearTimeout(timer);
-          reject(new Error('Google reCAPTCHA v3 execution is unavailable. Ensure a v3 site key is configured.'));
-          return;
-        }
-        Promise.resolve(api.execute(SITE_KEY, { action }))
-          .then((token) => {
-            clearTimeout(timer);
-            if (!token) {
-              reject(new Error('Failed to verify security check. Please refresh and try again.'));
-              return;
-            }
-            resolve(token);
-          })
-          .catch(() => {
-            clearTimeout(timer);
-            reject(new Error('Security verification failed. Ensure your reCAPTCHA v3 keys and domain are configured.'));
-          });
-      });
-    } catch (_) {
-      clearTimeout(timer);
-      reject(new Error('Unable to run security verification. Please try again.'));
+  try {
+    return await executeOnce(action);
+  } catch (err) {
+    if (isApiReady() && /timed out/i.test(err?.message || '')) {
+      return await executeOnce(action);
     }
-  });
+    throw err;
+  }
 }

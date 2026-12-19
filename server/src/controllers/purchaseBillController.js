@@ -129,6 +129,52 @@ function httpError(message, statusCode = 400) {
   return error;
 }
 
+async function batchInsertPurchaseBillItems(tx, billId, normalizedItems) {
+  if (!Array.isArray(normalizedItems) || normalizedItems.length === 0) return;
+  const rowPlaceholders = [];
+  const values = [];
+  for (const item of normalizedItems) {
+    rowPlaceholders.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    values.push(
+      billId,
+      item.product_id,
+      item.variant_id || null,
+      item.product_name,
+      item.variant_info || null,
+      item.model_name || null,
+      item.quantity,
+      item.purchase_rate || null,
+      item.rate_value || 0,
+      item.purchase_rate_alias || null,
+      item.mrp || null,
+      item.price || null,
+      item.sale_price || item.price || null,
+      item.gst_type || null,
+      item.gst_rate !== undefined ? item.gst_rate : null,
+      item.discount_type || 'flat',
+      item.discount_value || 0,
+      item.discount_amount || 0,
+      item.landing_cost || 0,
+      item.purchase_margin || 0,
+      item.landing_margin || 0,
+      item.manufacturing_date || null,
+      item.expiry_date || null,
+      item.stock_applied_qty || 0,
+      item.total_amount
+    );
+  }
+  await tx.query(
+    `INSERT INTO purchase_bill_items (
+      purchase_bill_id, product_id, variant_id, product_name, variant_info, model_name,
+      quantity, purchase_rate, rate_value, purchase_rate_alias, mrp, price, sale_price, gst_type, gst_rate,
+      discount_type, discount_value, discount_amount,
+      landing_cost, purchase_margin, landing_margin, manufacturing_date, expiry_date,
+      stock_applied_qty, total_amount
+    ) VALUES ${rowPlaceholders.join(', ')}`,
+    values
+  );
+}
+
 function formatDate(value) {
   if (!value) return new Date().toISOString().slice(0, 10);
   const date = new Date(value);
@@ -1393,44 +1439,7 @@ async function createPurchaseBill(req, res, next) {
         grand_total: grandTotal
       };
 
-      for (const item of normalizedItems) {
-        await tx.query(
-          `INSERT INTO purchase_bill_items (
-            purchase_bill_id, product_id, variant_id, product_name, variant_info, model_name,
-            quantity, purchase_rate, rate_value, purchase_rate_alias, mrp, price, sale_price, gst_type, gst_rate,
-            discount_type, discount_value, discount_amount,
-            landing_cost, purchase_margin, landing_margin, manufacturing_date, expiry_date,
-            stock_applied_qty, total_amount
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            billId,
-            item.product_id,
-            item.variant_id || null,
-            item.product_name,
-            item.variant_info || null,
-            item.model_name || null,
-            item.quantity,
-            item.purchase_rate || null,
-            item.rate_value || 0,
-            item.purchase_rate_alias || null,
-            item.mrp || null,
-            item.price || null,
-            item.sale_price || item.price || null,
-            item.gst_type || null,
-            item.gst_rate !== undefined ? item.gst_rate : null,
-            item.discount_type || 'flat',
-            item.discount_value || 0,
-            item.discount_amount || 0,
-            item.landing_cost || 0,
-            item.purchase_margin || 0,
-            item.landing_margin || 0,
-            item.manufacturing_date || null,
-            item.expiry_date || null,
-            item.stock_applied_qty || 0,
-            item.total_amount
-          ]
-        );
-      }
+      await batchInsertPurchaseBillItems(tx, billId, normalizedItems);
 
       if (paid > 0) {
         await tx.query(
@@ -1455,11 +1464,11 @@ async function createPurchaseBill(req, res, next) {
       return { id: billId, bill_number: billNo, grand_total: grandTotal };
     });
 
-    try {
-      await ensureBarcodesForBillItems(result.id, userId);
-    } catch (barcodeError) {
+    // Generate barcodes asynchronously after commit so bill save responds fast
+    // (Print Barcodes also guarantees barcodes exist when opened)
+    void ensureBarcodesForBillItems(result.id, userId).catch((barcodeError) => {
       console.warn('[PurchaseBill] Could not generate barcodes after create:', barcodeError.message);
-    }
+    });
 
     const created = await query('SELECT * FROM purchase_bills WHERE id = ?', [result.id]);
     return sendSuccess(res, created[0], 'Purchase bill created successfully', 201);
@@ -1637,44 +1646,7 @@ async function updatePurchaseBill(req, res, next) {
         branch_id: targetBranchId,
         grand_total: grandTotal
       };
-      for (const item of normalizedItems) {
-        await tx.query(
-          `INSERT INTO purchase_bill_items (
-            purchase_bill_id, product_id, variant_id, product_name, variant_info, model_name,
-            quantity, purchase_rate, rate_value, purchase_rate_alias, mrp, price, sale_price, gst_type, gst_rate,
-            discount_type, discount_value, discount_amount,
-            landing_cost, purchase_margin, landing_margin, manufacturing_date, expiry_date,
-            stock_applied_qty, total_amount
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            id,
-            item.product_id,
-            item.variant_id || null,
-            item.product_name,
-            item.variant_info || null,
-            item.model_name || null,
-            item.quantity,
-            item.purchase_rate || null,
-            item.rate_value || 0,
-            item.purchase_rate_alias || null,
-            item.mrp || null,
-            item.price || null,
-            item.sale_price || item.price || null,
-            item.gst_type || null,
-            item.gst_rate !== undefined ? item.gst_rate : null,
-            item.discount_type || 'flat',
-            item.discount_value || 0,
-            item.discount_amount || 0,
-            item.landing_cost || 0,
-            item.purchase_margin || 0,
-            item.landing_margin || 0,
-            item.manufacturing_date || null,
-            item.expiry_date || null,
-            item.stock_applied_qty || 0,
-            item.total_amount
-          ]
-        );
-      }
+      await batchInsertPurchaseBillItems(tx, id, normalizedItems);
 
       const paidDiff = toMoney(targetPaid - Number(existing.amount_paid || 0));
       if (Math.abs(paidDiff) >= 0.01) {
@@ -1700,11 +1672,10 @@ async function updatePurchaseBill(req, res, next) {
       return bill;
     });
 
-    try {
-      await ensureBarcodesForBillItems(result.id, userId);
-    } catch (barcodeError) {
+    // Generate barcodes asynchronously after commit so bill update responds fast
+    void ensureBarcodesForBillItems(result.id, userId).catch((barcodeError) => {
       console.warn('[PurchaseBill] Could not generate barcodes after update:', barcodeError.message);
-    }
+    });
 
     const updated = await query('SELECT * FROM purchase_bills WHERE id = ?', [result.id]);
     return sendSuccess(res, updated[0], 'Purchase bill updated successfully');

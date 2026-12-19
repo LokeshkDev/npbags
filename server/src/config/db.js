@@ -9,6 +9,9 @@ const pool = mysql.createPool({
   database: env.db.database,
   waitForConnections: true,
   connectionLimit: 15,
+  maxIdle: 10,
+  idleTimeout: 60000,
+  connectTimeout: 10000,
   queueLimit: 0,
   enableKeepAlive: true,
   keepAliveInitialDelay: 10000,
@@ -16,10 +19,27 @@ const pool = mysql.createPool({
   timezone: process.env.DB_TIMEZONE || 'Z'
 });
 
+const SLOW_QUERY_MS = Number(process.env.DB_SLOW_QUERY_MS || 500);
+const USE_PREPARED = process.env.DB_USE_PREPARED === 'true';
+
+async function runSql(executor, sql, params) {
+  const start = env.nodeEnv !== 'test' ? Date.now() : 0;
+  // pool.query avoids the extra remote PREPARE round-trip of pool.execute while remaining fully parameterized
+  const [rows] = USE_PREPARED
+    ? await executor.execute(sql, params || [])
+    : await executor.query(sql, params || []);
+  if (start && SLOW_QUERY_MS > 0) {
+    const elapsed = Date.now() - start;
+    if (elapsed >= SLOW_QUERY_MS) {
+      console.warn(`[DB Slow Query] ${elapsed}ms - ${String(sql).replace(/\s+/g, ' ').trim().slice(0, 140)}`);
+    }
+  }
+  return rows;
+}
+
 async function query(sql, params) {
   try {
-    const [rows, fields] = await pool.execute(sql, params || []);
-    return rows;
+    return await runSql(pool, sql, params);
   } catch (error) {
     console.error(`[DB Query Error] ${error.message} - SQL: ${sql}`);
     throw error;
@@ -31,8 +51,7 @@ async function withTransaction(handler) {
   const tx = {
     raw: connection,
     query: async (sql, params) => {
-      const [rows] = await connection.execute(sql, params || []);
-      return rows;
+      return await runSql(connection, sql, params);
     }
   };
 

@@ -302,43 +302,65 @@ function createVerifyRecaptcha(expectedAction = null) {
       return sendError(res, 'Security verification failed (missing reCAPTCHA token). Please refresh and try again.', 400);
     }
 
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
+    const verifyOnce = async () => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+      const startMs = Date.now();
+      try {
+        const params = new URLSearchParams({
+          secret: env.recaptcha.secretKey,
+          response: token
+        });
+        if (req.ip) params.set('remoteip', req.ip);
 
+        const verifyRes = await fetch('https://www.google.com/recaptcha/api/siteverify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+          ...(controller ? { signal: controller.signal } : {})
+        });
+        const data = await verifyRes.json();
+        const elapsed = Date.now() - startMs;
+        if (elapsed > 800) {
+          console.warn(`[reCAPTCHA] Slow siteverify (${elapsed}ms) action=${expectedAction || 'any'}`);
+        }
+        return data;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    let data = null;
     try {
-      const params = new URLSearchParams({
-        secret: env.recaptcha.secretKey,
-        response: token
-      });
-      if (req.ip) params.set('remoteip', req.ip);
-
-      const verifyRes = await fetch('https://www.google.com/recaptcha/api/siteverify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString(),
-        ...(controller ? { signal: controller.signal } : {})
-      });
-      const data = await verifyRes.json();
-
-      if (!data?.success) {
-        return sendError(res, 'Google reCAPTCHA verification failed. Please refresh the page and try again.', 400);
+      data = await verifyOnce();
+    } catch (firstErr) {
+      // Retry once on transient network/timeout failure
+      try {
+        await new Promise((r) => setTimeout(r, 300));
+        data = await verifyOnce();
+      } catch (err) {
+        console.warn('[reCAPTCHA] Verification request error:', err?.message || firstErr?.message || err);
+        if (process.env.RECAPTCHA_FAIL_OPEN === 'true') {
+          console.warn(`[reCAPTCHA] RECAPTCHA_FAIL_OPEN=true allowing ${expectedAction || 'request'} after Google outage.`);
+          return next();
+        }
+        return sendError(res, 'Unable to verify reCAPTCHA right now. Please try again.', 503);
       }
-
-      if (expectedAction && data.action && data.action !== expectedAction) {
-        return sendError(res, 'Invalid reCAPTCHA action for this request. Please refresh and try again.', 400);
-      }
-
-      if (typeof data.score === 'number' && data.score < env.recaptcha.minScore) {
-        return sendError(res, 'Automated activity detected by security check. Please try again.', 400);
-      }
-
-      return next();
-    } catch (err) {
-      console.warn('[reCAPTCHA] Verification request error:', err?.message || err);
-      return sendError(res, 'Unable to verify reCAPTCHA right now. Please try again.', 503);
-    } finally {
-      if (timer) clearTimeout(timer);
     }
+
+    if (!data?.success) {
+      return sendError(res, 'Google reCAPTCHA verification failed. Please refresh the page and try again.', 400);
+    }
+
+    if (expectedAction && data.action && data.action !== expectedAction) {
+      return sendError(res, 'Invalid reCAPTCHA action for this request. Please refresh and try again.', 400);
+    }
+
+    if (typeof data.score === 'number' && data.score < env.recaptcha.minScore) {
+      return sendError(res, 'Automated activity detected by security check. Please try again.', 400);
+    }
+
+    return next();
   };
 }
 

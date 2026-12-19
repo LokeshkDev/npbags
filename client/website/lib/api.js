@@ -18,11 +18,14 @@ async function safeFetch(endpoint, options = {}, fallback = null) {
           ? { next: { revalidate: revalidateSeconds, ...(Array.isArray(tags) && tags.length > 0 ? { tags } : {}) } }
           : { cache: 'no-store' };
 
-    // Prevent slow origin spikes from hitting Vercel 10s Serverless timeout during SSR/ISR
+    // Prevent slow origin spikes from hanging SSR or stalling browser auth/save buttons
     let signal = fetchOptions.signal;
-    if (!signal && typeof window === 'undefined' && method === 'GET') {
+    if (!signal && typeof AbortController !== 'undefined') {
       const controller = new AbortController();
-      timeoutId = setTimeout(() => controller.abort(), 4500);
+      const timeoutMs = typeof window === 'undefined'
+        ? 4500
+        : (endpoint.startsWith('/auth/') ? 12000 : (method === 'GET' ? 15000 : 25000));
+      timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       signal = controller.signal;
     }
 
@@ -48,6 +51,13 @@ async function safeFetch(endpoint, options = {}, fallback = null) {
     return data.data !== undefined ? data.data : data;
   } catch (error) {
     if (fallback !== null) return fallback;
+    if (error && error.name === 'AbortError') {
+      throw new Error(
+        endpoint.startsWith('/auth/')
+          ? 'Login request timed out. Please check your connection and try again.'
+          : 'Request timed out. The server took too long to respond — please try again.'
+      );
+    }
     throw error;
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
