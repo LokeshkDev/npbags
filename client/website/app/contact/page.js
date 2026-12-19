@@ -46,7 +46,7 @@ export default async function ContactPage() {
     <div className="contact-page" style={{ padding: '48px 0 96px' }}>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(contactJsonLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(contactJsonLd).replace(/</g, '\\u003c') }}
       />
 
       <div className="container" style={{ maxWidth: '1020px' }}>

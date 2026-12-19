@@ -420,7 +420,7 @@ function ShopContent({
                 }))
               }
             ]
-          })
+          }).replace(/</g, '\\u003c')
         }}
       />
 

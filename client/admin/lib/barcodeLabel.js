@@ -11,25 +11,35 @@ import {
 
 export { generateCode128SVG, getCleanBarcodeSVG, formatLabelMoney, getLabelDetails };
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function renderToySticker(item, options = {}) {
   const label = getLabelDetails(item, options);
   const barcodeText = item?.barcode ? (toCode128Text(item.barcode) || item.barcode) : 'NO BARCODE';
   const svgHtml = getCleanBarcodeSVG(item, { height: 22, quietZone: 12 });
 
   // Arrival code line (if any)
+  const arrivalRaw = label.arrivalCode ? String(label.arrivalCode) : '';
   const arrivalHtml = label.hasArrivalCode
-    ? `<span class="pname-text" title="${label.arrivalCode}">${label.arrivalCode.length > 24 ? label.arrivalCode.slice(0, 24) : label.arrivalCode}</span>`
+    ? `<span class="pname-text" title="${escapeHtml(arrivalRaw)}">${escapeHtml(arrivalRaw.length > 24 ? arrivalRaw.slice(0, 24) : arrivalRaw)}</span>`
     : '<span class="pname-text"></span>';
 
-  const priceDisplayHtml = `<span class="mrp-label">MRP </span>&#8377;${label.mrp}`;
+  const priceDisplayHtml = `<span class="mrp-label">MRP </span>&#8377;${escapeHtml(label.mrp)}`;
 
   return `
     <div class="barcode-sticker">
       ${svgHtml}
       <div class="info-row">
-        <span class="code-text">${barcodeText}</span>${arrivalHtml}
+        <span class="code-text">${escapeHtml(barcodeText)}</span>${arrivalHtml}
       </div>
-      <div class="product-name" style="font-size:6.5pt;opacity:0.85;">${label.productName}</div>
+      <div class="product-name" style="font-size:6.5pt;opacity:0.85;">${escapeHtml(label.productName)}</div>
       <div class="mrp-text">${priceDisplayHtml}</div>
     </div>
   `;
@@ -50,19 +60,19 @@ export function renderNormalSticker(item, options = {}) {
   const arrivalCodeText = rawArrivalCode ? String(rawArrivalCode).trim() : '';
 
   const rightColHtml = arrivalCodeText
-    ? `<span class="variant-text" title="${arrivalCodeText}">${arrivalCodeText.length > 20 ? arrivalCodeText.slice(0, 20) : arrivalCodeText}</span>`
+    ? `<span class="variant-text" title="${escapeHtml(arrivalCodeText)}">${escapeHtml(arrivalCodeText.length > 20 ? arrivalCodeText.slice(0, 20) : arrivalCodeText)}</span>`
     : '<span class="variant-text"></span>';
 
   const svgHtml = getCleanBarcodeSVG(item, { height: 20, quietZone: 6 });
   const encodedBarcodeText = item?.barcode ? (toCode128Text(item.barcode) || item.barcode) : 'NO BARCODE';
 
   const sizeBadgeHtml = (label.isFootwear && label.size && !arrivalCodeText.includes(label.size))
-    ? `<span class="size-badge">SZ: ${label.size}</span>`
+    ? `<span class="size-badge">SZ: ${escapeHtml(label.size)}</span>`
     : '';
-  const priceDisplayHtml = `<span class="mrp-label">MRP </span>&#8377;${label.mrp}${sizeBadgeHtml}`;
+  const priceDisplayHtml = `<span class="mrp-label">MRP </span>&#8377;${escapeHtml(label.mrp)}${sizeBadgeHtml}`;
 
   const productNameHtml = label.productName
-    ? `<div class="product-name">${label.productName}</div>`
+    ? `<div class="product-name">${escapeHtml(label.productName)}</div>`
     : '';
 
   return `
@@ -71,7 +81,7 @@ export function renderNormalSticker(item, options = {}) {
       <div class="barcode-bars-block">
         <div class="barcode-svg-container">${svgHtml}</div>
         <div class="info-row">
-          <span class="code-text">${encodedBarcodeText}</span>
+          <span class="code-text">${escapeHtml(encodedBarcodeText)}</span>
           ${rightColHtml}
         </div>
       </div>
