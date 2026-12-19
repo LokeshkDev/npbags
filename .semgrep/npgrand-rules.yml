@@ -38,7 +38,11 @@ rules:
     metadata:
       category: security
       cwe: "CWE-79"
-    pattern: dangerouslySetInnerHTML={{ __html: $HTML }}
+    pattern-either:
+      - pattern: |
+          <$TAG ... dangerouslySetInnerHTML={{ __html: $HTML }} ... />
+      - pattern: |
+          <$TAG ... dangerouslySetInnerHTML={{ __html: $HTML }} ...>...</$TAG>
     paths:
       include:
         - client/
