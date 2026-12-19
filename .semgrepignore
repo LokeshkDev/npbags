@@ -1,0 +1,26 @@
+# Dependencies & build output
+node_modules/
+.next/
+out/
+build/
+dist/
+coverage/
+
+# Lockfiles & minified assets
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+*.min.js
+*.min.css
+
+# Local environment & uploaded media
+.env
+.env.*
+!.env.example
+server/public/uploads/
+print-agent/agent-config.json
+
+# Docs & generated artifacts
+*.md
+*.log
+*.sarif

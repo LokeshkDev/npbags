@@ -1,0 +1,80 @@
+rules:
+  - id: npgrand-sql-template-interpolation
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Potential SQL injection or unsafe query construction: avoid interpolating
+      variables directly into SQL query strings. Use parameterized `?` placeholders instead.
+    metadata:
+      category: security
+      cwe: "CWE-89"
+    pattern-either:
+      - pattern-regex: '\b(?:pool|executor|connection)?\.?query\s*\(\s*`[^`]*\$\{'
+      - pattern: query($SQL + $VAR, ...)
+      - pattern: pool.query($SQL + $VAR, ...)
+      - pattern: executor.query($SQL + $VAR, ...)
+      - pattern: connection.query($SQL + $VAR, ...)
+    paths:
+      include:
+        - server/src/
+
+  - id: npgrand-no-hardcoded-razorpay-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Hardcoded Razorpay API key or secret detected. Move credentials into
+      environment variables (process.env.RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET).
+    metadata:
+      category: security
+      cwe: "CWE-798"
+    pattern-regex: "(rzp_(live|test)_[A-Za-z0-9]{14,})"
+
+  - id: npgrand-no-dangerously-set-inner-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Avoid dangerouslySetInnerHTML with dynamic content in React/Next.js components.
+      If HTML is required, sanitize it first or render JSX directly.
+    metadata:
+      category: security
+      cwe: "CWE-79"
+    pattern: dangerouslySetInnerHTML={{ __html: $HTML }}
+    paths:
+      include:
+        - client/
+
+  - id: npgrand-no-eval-or-new-function
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Avoid eval() and new Function() as they execute arbitrary code.
+    metadata:
+      category: security
+      cwe: "CWE-95"
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+
+  - id: npgrand-no-tls-reject-unauthorized-false
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is disabled (rejectUnauthorized: false).
+      This exposes connections to man-in-the-middle attacks.
+    metadata:
+      category: security
+      cwe: "CWE-295"
+    pattern: "{ ..., rejectUnauthorized: false, ... }"
+
+  - id: npgrand-open-redirect
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Potential open redirect: validate redirect targets against an allowlist
+      before passing request input to res.redirect().
+    metadata:
+      category: security
+      cwe: "CWE-601"
+    pattern-either:
+      - pattern: res.redirect(req.query.$X)
+      - pattern: res.redirect(req.body.$X)

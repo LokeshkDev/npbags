@@ -1,0 +1,50 @@
+name: Semgrep Security Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly scan every Monday at 03:00 UTC
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  semgrep:
+    name: Run Semgrep SAST
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:latest
+    # Skip bot PRs if desired
+    if: github.actor != 'dependabot[bot]'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep scan (summary + SARIF)
+        run: |
+          semgrep scan \
+            --config p/security-audit \
+            --config p/javascript \
+            --config p/nodejs \
+            --config p/react \
+            --config p/secrets \
+            --config .semgrep/npgrand-rules.yml \
+            --severity ERROR \
+            --severity WARNING \
+            --sarif-output=semgrep-results.sarif \
+            --text
+
+      - name: Upload Semgrep SARIF report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-sarif-report
+          path: semgrep-results.sarif
+          if-no-files-found: ignore
