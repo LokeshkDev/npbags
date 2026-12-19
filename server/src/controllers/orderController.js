@@ -977,7 +977,7 @@ async function validateCoupon(req, res, next) {
 // Admin: List all orders
 async function getAllOrdersAdmin(req, res, next) {
   try {
-    const { status, search, page = 1, limit = 20, is_accountable } = req.query;
+    const { status, search, page = 1, limit = 20, is_accountable, order_type } = req.query;
 
     // Branch scoping: Branch staff see only their branch; Super Admin can filter by branch_id
     const effectiveBranchId = (req.user && req.user.role !== 'admin')
@@ -985,56 +985,77 @@ async function getAllOrdersAdmin(req, res, next) {
       : (req.query.branch_id && req.query.branch_id !== 'all' ? parseInt(req.query.branch_id, 10) : null);
 
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
-    const parsedLimit = Math.max(1, parseInt(limit, 10) || 20);
+    const parsedLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
     const offset = (parsedPage - 1) * parsedLimit;
 
-    // Build shared filter SQL once so count and list queries stay in sync
-    let filterSql = '';
-    const filterParams = [];
+    // Base filters shared across tab counts so All / Online / POS badges stay exact
+    let baseFilterSql = '';
+    const baseFilterParams = [];
     if (is_accountable === '0' || is_accountable === 0) {
-      filterSql += ` AND o.is_accountable = 0`;
+      baseFilterSql += ` AND o.is_accountable = 0`;
     } else if (is_accountable !== 'all') {
-      filterSql += ` AND COALESCE(o.is_accountable, 1) = 1`;
+      baseFilterSql += ` AND COALESCE(o.is_accountable, 1) = 1`;
     }
     if (effectiveBranchId) {
       const mainBranchId = await getMainBranchId({ query });
-      filterSql += ` AND (o.branch_id = ? OR (o.branch_id IS NULL AND ? = ?))`;
-      filterParams.push(effectiveBranchId, effectiveBranchId, mainBranchId);
+      baseFilterSql += ` AND (o.branch_id = ? OR (o.branch_id IS NULL AND ? = ?))`;
+      baseFilterParams.push(effectiveBranchId, effectiveBranchId, mainBranchId);
     }
     if (status && status !== 'all') {
-      filterSql += ` AND o.order_status = ?`;
-      filterParams.push(status);
+      baseFilterSql += ` AND o.order_status = ?`;
+      baseFilterParams.push(status);
     }
     if (search) {
-      filterSql += ` AND (o.order_number LIKE ? OR o.customer_name LIKE ? OR o.customer_email LIKE ? OR o.customer_phone LIKE ?)`;
-      filterParams.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+      baseFilterSql += ` AND (o.order_number LIKE ? OR o.customer_name LIKE ? OR o.customer_email LIKE ? OR o.customer_phone LIKE ?)`;
+      baseFilterParams.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    }
+
+    const normalizedType = String(order_type || 'all').trim().toLowerCase();
+    let listFilterSql = baseFilterSql;
+    if (normalizedType === 'online') {
+      listFilterSql += ` AND LOWER(COALESCE(o.order_type, '')) != 'pos'`;
+    } else if (normalizedType === 'pos') {
+      listFilterSql += ` AND LOWER(COALESCE(o.order_type, '')) = 'pos'`;
     }
 
     const listSql = `SELECT o.*, b.name AS branch_name, b.code AS branch_code
       FROM orders o
       LEFT JOIN branches b ON o.branch_id = b.id
-      WHERE 1=1 ${filterSql}
+      WHERE 1=1 ${listFilterSql}
       ORDER BY o.created_at DESC
       LIMIT ? OFFSET ?`;
 
-    const orders = await query(listSql, [...filterParams, parsedLimit, offset]);
-    const needsCountQuery = parsedPage > 1 || orders.length >= parsedLimit;
+    const countsSql = `SELECT
+        COUNT(*) AS total_all,
+        SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) != 'pos' THEN 1 ELSE 0 END) AS total_online,
+        SUM(CASE WHEN LOWER(COALESCE(o.order_type, '')) = 'pos' THEN 1 ELSE 0 END) AS total_pos
+      FROM orders o
+      WHERE 1=1 ${baseFilterSql}`;
 
-    const [, countResult] = await Promise.all([
-      attachItemsAndImagesToOrders(orders),
-      needsCountQuery
-        ? query(`SELECT COUNT(*) AS total FROM orders o WHERE 1=1 ${filterSql}`, filterParams)
-        : Promise.resolve([{ total: orders.length }])
+    const [orders, countRows] = await Promise.all([
+      query(listSql, [...baseFilterParams, parsedLimit, offset]),
+      query(countsSql, baseFilterParams)
     ]);
-    const total = countResult[0] ? countResult[0].total : orders.length;
+
+    await attachItemsAndImagesToOrders(orders);
+
+    const allCount = Number(countRows?.[0]?.total_all || 0);
+    const onlineCount = Number(countRows?.[0]?.total_online || 0);
+    const posCount = Number(countRows?.[0]?.total_pos || 0);
+    const total = normalizedType === 'online' ? onlineCount : normalizedType === 'pos' ? posCount : allCount;
 
     return sendSuccess(res, {
       orders,
+      counts: {
+        all: allCount,
+        online: onlineCount,
+        pos: posCount
+      },
       pagination: {
         total,
         page: parsedPage,
         limit: parsedLimit,
-        pages: Math.ceil(total / parsedLimit)
+        pages: Math.max(1, Math.ceil(total / parsedLimit))
       }
     });
   } catch (error) {

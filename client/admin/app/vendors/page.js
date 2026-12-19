@@ -2077,65 +2077,143 @@ export default function AdminVendorsPage() {
       return <div style={{ padding: '28px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>{opts.empty || 'No purchase bills found.'}</div>;
     }
     return (
-      <div style={{ overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
-          <thead>
-            <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '11px', textAlign: 'left', textTransform: 'uppercase' }}>
-              <th style={{ padding: '10px 14px' }}>Bill No.</th>
-              <th style={{ padding: '10px 14px' }}>Branch</th>
-              {!opts.hideVendor && <th style={{ padding: '10px 14px' }}>Vendor</th>}
-              <th style={{ padding: '10px 14px' }}>Date</th>
-              <th style={{ padding: '10px 14px', textAlign: 'center' }}>Items</th>
-              <th style={{ padding: '10px 14px', textAlign: 'right' }}>Total</th>
-              <th style={{ padding: '10px 14px', textAlign: 'right' }}>Paid</th>
-              <th style={{ padding: '10px 14px', textAlign: 'right' }}>Outstanding</th>
-              <th style={{ padding: '10px 14px', textAlign: 'center' }}>Status</th>
-              <th style={{ padding: '10px 14px', textAlign: 'right' }}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.map(bill => (
-              <tr key={bill.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                <td style={{ padding: '10px 14px', fontWeight: 800, color: '#0f172a' }}>
-                  {bill.bill_number}
-                  {bill.status === 'draft' && <span style={{ marginLeft: '6px', fontSize: '10px', color: '#b45309', background: '#fef3c7', padding: '1px 6px', borderRadius: '8px' }}>DRAFT</span>}
-                </td>
-                <td style={{ padding: '10px 14px' }}>
-                  <span style={{
-                    fontSize: '10.5px',
-                    fontWeight: 800,
-                    padding: '2px 7px',
-                    borderRadius: '4px',
-                    background: bill.branch_id > 1 ? '#eff6ff' : '#f8fafc',
-                    color: bill.branch_id > 1 ? '#1d4ed8' : '#475569',
-                    border: `1px solid ${bill.branch_id > 1 ? '#bfdbfe' : '#e2e8f0'}`
-                  }}>
-                    🏢 {bill.branch_name || (bill.branch_id === 3 ? 'Manali Branch' : 'Main Store')}
-                  </span>
-                </td>
-                {!opts.hideVendor && <td style={{ padding: '10px 14px', color: '#334155' }}>{bill.vendor_name || '—'}</td>}
-                <td style={{ padding: '10px 14px', color: '#475569' }}>{shortDate(bill.purchase_date)}</td>
-                <td style={{ padding: '10px 14px', textAlign: 'center' }}>{bill.item_count || 0}</td>
-                <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800 }}>₹{money(bill.grand_total)}</td>
-                <td style={{ padding: '10px 14px', textAlign: 'right', color: '#15803d' }}>₹{money(bill.amount_paid)}</td>
-                <td style={{ padding: '10px 14px', textAlign: 'right', color: Number(bill.outstanding_amount) > 0 ? '#b91c1c' : '#64748b', fontWeight: 800 }}>₹{money(bill.outstanding_amount)}</td>
-                <td style={{ padding: '10px 14px', textAlign: 'center' }}><PaymentBadge status={bill.payment_status} /></td>
-                <td style={{ padding: '10px 14px', textAlign: 'right' }}>
-                  <div style={{ display: 'inline-flex', gap: '5px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                    <button type="button" onClick={() => openBillDetail(bill)} style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #cbd5e1', background: '#fff', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>View</button>
-                    <button type="button" onClick={() => openBarcodePrint(bill)} title="Print barcodes for items in this bill" style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontSize: '11px', fontWeight: 800, cursor: 'pointer' }}>Barcode</button>
-                    {bill.status === 'draft' && (
-                      <button type="button" onClick={() => handleConfirmBill(bill)} style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #86efac', background: '#f0fdf4', color: '#15803d', fontSize: '11px', fontWeight: 800, cursor: 'pointer' }}>Confirm</button>
-                    )}
-                    <button type="button" onClick={() => openEditBill(bill)} style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #cbd5e1', background: '#fff', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>Edit</button>
-                    <button type="button" onClick={() => handleDeleteBill(bill)} style={{ padding: '4px 8px', borderRadius: '5px', border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>Del</button>
-                  </div>
-                </td>
+      <>
+        <div className="desktop-only-table" style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+            <thead>
+              <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '11px', textAlign: 'left', textTransform: 'uppercase' }}>
+                <th style={{ padding: '10px 14px' }}>Bill No.</th>
+                <th style={{ padding: '10px 14px' }}>Branch</th>
+                {!opts.hideVendor && <th style={{ padding: '10px 14px' }}>Vendor</th>}
+                <th style={{ padding: '10px 14px' }}>Date</th>
+                <th style={{ padding: '10px 14px', textAlign: 'center' }}>Items</th>
+                <th style={{ padding: '10px 14px', textAlign: 'right' }}>Total</th>
+                <th style={{ padding: '10px 14px', textAlign: 'right' }}>Paid</th>
+                <th style={{ padding: '10px 14px', textAlign: 'right' }}>Outstanding</th>
+                <th style={{ padding: '10px 14px', textAlign: 'center' }}>Status</th>
+                <th style={{ padding: '10px 14px', textAlign: 'right' }}>Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {list.map(bill => (
+                <tr key={bill.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                  <td style={{ padding: '10px 14px', fontWeight: 800, color: '#0f172a' }}>
+                    {bill.bill_number}
+                    {bill.status === 'draft' && <span style={{ marginLeft: '6px', fontSize: '10px', color: '#b45309', background: '#fef3c7', padding: '1px 6px', borderRadius: '8px' }}>DRAFT</span>}
+                  </td>
+                  <td style={{ padding: '10px 14px' }}>
+                    <span style={{
+                      fontSize: '10.5px',
+                      fontWeight: 800,
+                      padding: '2px 7px',
+                      borderRadius: '4px',
+                      background: bill.branch_id > 1 ? '#eff6ff' : '#f8fafc',
+                      color: bill.branch_id > 1 ? '#1d4ed8' : '#475569',
+                      border: `1px solid ${bill.branch_id > 1 ? '#bfdbfe' : '#e2e8f0'}`
+                    }}>
+                      🏢 {bill.branch_name || (bill.branch_id === 3 ? 'Manali Branch' : 'Main Store')}
+                    </span>
+                  </td>
+                  {!opts.hideVendor && <td style={{ padding: '10px 14px', color: '#334155' }}>{bill.vendor_name || '—'}</td>}
+                  <td style={{ padding: '10px 14px', color: '#475569' }}>{shortDate(bill.purchase_date)}</td>
+                  <td style={{ padding: '10px 14px', textAlign: 'center' }}>{bill.item_count || 0}</td>
+                  <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800 }}>₹{money(bill.grand_total)}</td>
+                  <td style={{ padding: '10px 14px', textAlign: 'right', color: '#15803d' }}>₹{money(bill.amount_paid)}</td>
+                  <td style={{ padding: '10px 14px', textAlign: 'right', color: Number(bill.outstanding_amount) > 0 ? '#b91c1c' : '#64748b', fontWeight: 800 }}>₹{money(bill.outstanding_amount)}</td>
+                  <td style={{ padding: '10px 14px', textAlign: 'center' }}><PaymentBadge status={bill.payment_status} /></td>
+                  <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                    <div style={{ display: 'inline-flex', gap: '5px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <button type="button" onClick={() => openBillDetail(bill)} style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #cbd5e1', background: '#fff', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>View</button>
+                      <button type="button" onClick={() => openBarcodePrint(bill)} title="Print barcodes for items in this bill" style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontSize: '11px', fontWeight: 800, cursor: 'pointer' }}>Barcode</button>
+                      {bill.status === 'draft' && (
+                        <button type="button" onClick={() => handleConfirmBill(bill)} style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #86efac', background: '#f0fdf4', color: '#15803d', fontSize: '11px', fontWeight: 800, cursor: 'pointer' }}>Confirm</button>
+                      )}
+                      <button type="button" onClick={() => openEditBill(bill)} style={{ padding: '4px 9px', borderRadius: '5px', border: '1px solid #cbd5e1', background: '#fff', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>Edit</button>
+                      <button type="button" onClick={() => handleDeleteBill(bill)} style={{ padding: '4px 8px', borderRadius: '5px', border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>Del</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Mobile Screenshot-Style Card Table for Purchase Bills */}
+        <div className="mobile-only-cards">
+          <div className="mobile-record-list">
+            {safeList.map(bill => {
+              const payTone = bill.payment_status === 'Paid' ? 'teal' : bill.payment_status === 'Partially Paid' ? 'amber' : 'red';
+              const payShort = bill.payment_status === 'Paid' ? 'P' : bill.payment_status === 'Partially Paid' ? '½' : 'U';
+              const branchLabel = bill.branch_name || (bill.branch_id === 3 ? 'Manali' : 'Main');
+              return (
+                <div key={bill.id} className="mobile-record-card" onClick={() => openBillDetail(bill)}>
+                  <div className="mobile-record-row">
+                    <div className="mobile-record-cell">
+                      <div className="mobile-record-label">Bill No.</div>
+                      <div className="mobile-record-value" style={{ fontSize: '12.5px' }}>{bill.bill_number}</div>
+                    </div>
+                    <div className="mobile-record-cell">
+                      <div className="mobile-record-label">{opts.hideVendor ? 'Status' : 'Vendor'}</div>
+                      <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '12px' }}>
+                        {opts.hideVendor ? (bill.status === 'draft' ? 'Draft' : 'Confirmed') : (bill.vendor_name || '—')}
+                      </div>
+                    </div>
+                    <div className="mobile-record-cell">
+                      <div className="mobile-record-label">Branch</div>
+                      <div className="mobile-record-value mobile-record-value--blue" style={{ fontSize: '12px' }}>{branchLabel}</div>
+                    </div>
+                    <div className="mobile-record-right">
+                      <span className={`mobile-record-badge mobile-record-badge--${payTone}`} title={bill.payment_status || 'Unpaid'}>
+                        {payShort}
+                      </span>
+                      <span className="mobile-record-chevron"><Icon name="chevronRight" size={16} /></span>
+                    </div>
+                  </div>
+
+                  <div className="mobile-record-row mobile-record-row--4" style={{ marginTop: '10px' }}>
+                    <div className="mobile-record-cell">
+                      <div className="mobile-record-label">Date</div>
+                      <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '11.5px' }}>{shortDate(bill.purchase_date)}</div>
+                    </div>
+                    <div className="mobile-record-cell">
+                      <div className="mobile-record-label">Items</div>
+                      <div className="mobile-record-value" style={{ fontSize: '12px' }}>{bill.item_count || 0}</div>
+                    </div>
+                    <div className="mobile-record-cell">
+                      <div className="mobile-record-label">Paid</div>
+                      <div className="mobile-record-value mobile-record-value--green" style={{ fontSize: '12px' }}>₹{money(bill.amount_paid)}</div>
+                    </div>
+                    <div className="mobile-record-cell">
+                      <div className="mobile-record-label">Due</div>
+                      <div className={`mobile-record-value ${Number(bill.outstanding_amount) > 0 ? 'mobile-record-value--red' : 'mobile-record-value--muted'}`} style={{ fontSize: '12px' }}>
+                        ₹{money(bill.outstanding_amount)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mobile-record-divider" />
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                    <div>
+                      <div className="mobile-record-label">Grand Total</div>
+                      <div className="mobile-record-value" style={{ fontSize: '14px' }}>₹{money(bill.grand_total)}</div>
+                    </div>
+                    <div className="mobile-record-actions">
+                      <button type="button" className="mobile-record-action-btn" onClick={() => openBillDetail(bill)}>View</button>
+                      <button type="button" className="mobile-record-action-btn" style={{ color: '#1d4ed8', borderColor: '#bfdbfe', background: '#eff6ff' }} onClick={() => openBarcodePrint(bill)}>Barcode</button>
+                      {bill.status === 'draft' && (
+                        <button type="button" className="mobile-record-action-btn" style={{ color: '#15803d', borderColor: '#86efac', background: '#f0fdf4' }} onClick={() => handleConfirmBill(bill)}>Confirm</button>
+                      )}
+                      <button type="button" className="mobile-record-action-btn" onClick={() => openEditBill(bill)}>Edit</button>
+                      <button type="button" className="mobile-record-action-btn" style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fef2f2' }} onClick={() => handleDeleteBill(bill)}>Del</button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </>
     );
   };
 
@@ -2431,20 +2509,20 @@ export default function AdminVendorsPage() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
             <div>
               <h1 className="admin-page-title" style={{ margin: 0, fontSize: '28px', fontWeight: 800, color: '#0f172a' }}>Vendor Management &amp; Purchases</h1>
-              <p style={{ margin: '5px 0 0', color: '#64748b', fontSize: '15px' }}>Manage suppliers, purchase bills, payments and outstanding payables.</p>
+              <p className="admin-desktop-only" style={{ margin: '5px 0 0', color: '#64748b', fontSize: '15px' }}>Manage suppliers, purchase bills, payments and outstanding payables.</p>
             </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div className="vendor-header-actions" style={{ display: 'flex', gap: '8px' }}>
               <button type="button" onClick={() => openNewBill('')} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#b45309', color: '#fff', padding: '11px 18px', borderRadius: '8px', fontWeight: 800, fontSize: '14px', cursor: 'pointer', border: 'none' }} title="Create new vendor purchase bill [Shortcut: F2]">
-                + New Purchase Bill [F2]
+                + New Purchase Bill<span className="admin-desktop-only"> [F2]</span>
               </button>
               <button type="button" onClick={openAddModal} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: '#065935', color: '#fff', padding: '11px 18px', borderRadius: '8px', fontWeight: 800, fontSize: '14px', cursor: 'pointer', border: 'none' }} title="Add a new vendor / supplier [Shortcut: F3]">
                 <Icon name="plus" size={16} />
-                <span>Add Vendor [F3]</span>
+                <span>Add Vendor<span className="admin-desktop-only"> [F3]</span></span>
               </button>
             </div>
           </div>
 
-          <div role="note" aria-label="Keyboard shortcuts" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '16px', padding: '9px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
+          <div className="shortcut-bar-desktop" role="note" aria-label="Keyboard shortcuts" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '16px', padding: '9px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
             <span style={{ fontSize: '11.5px', fontWeight: 900, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Shortcuts</span>
             {[
               ['F2', 'New Bill'],
@@ -2461,25 +2539,27 @@ export default function AdminVendorsPage() {
             ))}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
+            <div className="mobile-scroll-tabs" style={{ gap: '8px' }}>
               {[
                 { key: 'vendors', label: `Vendors (${safeVendors.length})` },
-                { key: 'purchase-bills', label: `All Purchase Bills (${safeBills.length})` },
-                { key: 'outstanding', label: `Outstanding Payables (${safeOutstandingBills.length})` }
+                { key: 'purchase-bills', label: `Purchase Bills (${safeBills.length})` },
+                { key: 'outstanding', label: `Outstanding (${safeOutstandingBills.length})` }
               ].map(tab => (
                 <button
                   key={tab.key}
                   type="button"
                   onClick={() => setMainTab(tab.key)}
                   style={{
-                    padding: '9px 16px',
+                    padding: '9px 14px',
                     borderRadius: '8px',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
                     border: mainTab === tab.key ? '1px solid #065935' : '1px solid #cbd5e1',
                     background: mainTab === tab.key ? '#065935' : '#ffffff',
                     color: mainTab === tab.key ? '#ffffff' : '#334155',
                     fontWeight: 800,
-                    fontSize: '14.5px',
+                    fontSize: '13px',
                     cursor: 'pointer'
                   }}
                 >
@@ -2522,7 +2602,7 @@ export default function AdminVendorsPage() {
             )}
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginBottom: '20px' }}>
+          <div className="vendor-stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginBottom: '20px' }}>
             <StatCard label="Total Vendors" value={stats.total} hint={`${stats.active} active partners`} />
             <StatCard label="Linked Products" value={stats.totalProducts} hint="Catalog items from suppliers" color="#065935" />
             <StatCard label="Total Purchases" value={`₹${money(stats.totalPurchase)}`} hint="Confirmed and draft bills" color="#0284c7" />
@@ -2558,24 +2638,102 @@ export default function AdminVendorsPage() {
                     <button type="button" onClick={openAddModal} style={{ padding: '8px 16px', borderRadius: '8px', background: '#065935', color: '#fff', border: 'none', fontWeight: 700, fontSize: '12.5px', cursor: 'pointer' }}>+ Add Vendor</button>
                   </div>
                 ) : (
-                  <div style={{ overflowX: 'auto' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-                      <thead>
-                        <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                          <th style={{ padding: '14px 18px' }}>Vendor &amp; Company</th>
-                          <th style={{ padding: '14px 18px' }}>Contact</th>
-                          <th style={{ padding: '14px 18px' }}>GSTIN &amp; Terms</th>
-                          <th style={{ padding: '14px 18px' }}>Location</th>
-                          <th style={{ padding: '14px 18px', textAlign: 'center' }}>Products</th>
-                          <th style={{ padding: '14px 18px', textAlign: 'right' }}>Purchases</th>
-                          <th style={{ padding: '14px 18px', textAlign: 'right' }}>Outstanding</th>
-                          <th style={{ padding: '14px 18px', textAlign: 'center' }}>Status</th>
-                          <th style={{ padding: '14px 18px', textAlign: 'right' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>{paginatedVendors.map(renderVendorRow)}</tbody>
-                    </table>
-                  </div>
+                  <>
+                    <div className="desktop-only-table" style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+                        <thead>
+                          <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontWeight: 700, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                            <th style={{ padding: '14px 18px' }}>Vendor &amp; Company</th>
+                            <th style={{ padding: '14px 18px' }}>Contact</th>
+                            <th style={{ padding: '14px 18px' }}>GSTIN &amp; Terms</th>
+                            <th style={{ padding: '14px 18px' }}>Location</th>
+                            <th style={{ padding: '14px 18px', textAlign: 'center' }}>Products</th>
+                            <th style={{ padding: '14px 18px', textAlign: 'right' }}>Purchases</th>
+                            <th style={{ padding: '14px 18px', textAlign: 'right' }}>Outstanding</th>
+                            <th style={{ padding: '14px 18px', textAlign: 'center' }}>Status</th>
+                            <th style={{ padding: '14px 18px', textAlign: 'right' }}>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>{paginatedVendors.map(renderVendorRow)}</tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile Screenshot-Style Card Table for Vendors */}
+                    <div className="mobile-only-cards">
+                      <div className="mobile-record-list">
+                        {paginatedVendors.map(vendor => {
+                          const branchLabel = !vendor.branch_id
+                            ? 'All'
+                            : (vendor.branch_name || branches.find(b => Number(b.id) === Number(vendor.branch_id))?.name || 'Main');
+                          return (
+                            <div key={vendor.id} className="mobile-record-card" onClick={() => openEditModal(vendor)}>
+                              <div className="mobile-record-row">
+                                <div className="mobile-record-cell">
+                                  <div className="mobile-record-label">Vendor</div>
+                                  <div className="mobile-record-value" style={{ fontSize: '13px' }}>{vendor.name}</div>
+                                </div>
+                                <div className="mobile-record-cell">
+                                  <div className="mobile-record-label">Branch</div>
+                                  <div className="mobile-record-value mobile-record-value--blue" style={{ fontSize: '12px' }}>{branchLabel}</div>
+                                </div>
+                                <div className="mobile-record-cell">
+                                  <div className="mobile-record-label">Products</div>
+                                  <div className="mobile-record-value" style={{ fontSize: '12.5px' }}>{vendor.products_count || 0}</div>
+                                </div>
+                                <div className="mobile-record-right">
+                                  <span className={`mobile-record-badge mobile-record-badge--${vendor.is_active ? 'teal' : 'red'}`} title={vendor.is_active ? 'Active' : 'Inactive'}>
+                                    {vendor.is_active ? 'A' : 'I'}
+                                  </span>
+                                  <span className="mobile-record-chevron"><Icon name="chevronRight" size={16} /></span>
+                                </div>
+                              </div>
+
+                              <div className="mobile-record-row mobile-record-row--3" style={{ marginTop: '10px' }}>
+                                <div className="mobile-record-cell">
+                                  <div className="mobile-record-label">Phone</div>
+                                  <div className="mobile-record-value mobile-record-value--green" style={{ fontSize: '12px' }}>{vendor.phone || '—'}</div>
+                                </div>
+                                <div className="mobile-record-cell">
+                                  <div className="mobile-record-label">Terms</div>
+                                  <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '12px' }}>{vendor.payment_terms || 'Net 30'}</div>
+                                </div>
+                                <div className="mobile-record-cell">
+                                  <div className="mobile-record-label">City</div>
+                                  <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '12px' }}>{vendor.city || '—'}</div>
+                                </div>
+                              </div>
+
+                              <div className="mobile-record-divider" />
+
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                                <div style={{ display: 'flex', gap: '14px' }}>
+                                  <div>
+                                    <div className="mobile-record-label">Purchases</div>
+                                    <div className="mobile-record-value" style={{ fontSize: '12.5px' }}>₹{money(vendor.total_purchase_value)}</div>
+                                  </div>
+                                  <div>
+                                    <div className="mobile-record-label">Due</div>
+                                    <div className={`mobile-record-value ${Number(vendor.total_outstanding) > 0 ? 'mobile-record-value--red' : 'mobile-record-value--green'}`} style={{ fontSize: '12.5px' }}>
+                                      ₹{money(vendor.total_outstanding)}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="mobile-record-actions">
+                                  <button type="button" className="mobile-record-action-btn" style={{ color: '#065935', borderColor: '#86efac', background: '#f0fdf4' }} onClick={() => openNewBill(vendor.id)}>+ Bill</button>
+                                  <button type="button" className="mobile-record-action-btn" onClick={() => openEditModal(vendor)} aria-label="Edit vendor">
+                                    <Icon name="edit" size={13} />
+                                  </button>
+                                  <button type="button" className="mobile-record-action-btn" style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fef2f2' }} onClick={() => handleDeleteVendor(vendor)} aria-label="Delete vendor">
+                                    <Icon name="trash" size={13} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
                 )}
                 {!loading && filteredVendors.length > 0 && (
                   <PaginationBar
@@ -2639,7 +2797,7 @@ export default function AdminVendorsPage() {
                 <button type="button" onClick={resetBillFilters} style={{ padding: '8px 14px', borderRadius: '7px', border: '1px solid #cbd5e1', background: '#fff', color: '#475569', fontWeight: 800, fontSize: '12.5px', cursor: 'pointer' }}>RESET</button>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '14px' }}>
+              <div className="vendor-stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '14px' }}>
                 <StatCard label="Bills" value={billSummary.total_bills || 0} />
                 <StatCard label="Purchase Value" value={`₹${money(billSummary.total_purchase_value)}`} />
                 <StatCard label="Paid" value={`₹${money(billSummary.total_paid)}`} color="#15803d" />
@@ -2670,7 +2828,7 @@ export default function AdminVendorsPage() {
 
           {mainTab === 'outstanding' && (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '16px' }}>
+              <div className="vendor-stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '16px' }}>
                 <StatCard label="Outstanding Bills" value={safeOutstandingSummary.bill_count || 0} />
                 <StatCard label="Bill Value" value={`₹${money(safeOutstandingSummary.total_bill_amount)}`} />
                 <StatCard label="Already Paid" value={`₹${money(safeOutstandingSummary.total_paid)}`} color="#15803d" />
@@ -2823,7 +2981,7 @@ export default function AdminVendorsPage() {
                 <label htmlFor="vendor_is_active" style={{ fontSize: '13px', fontWeight: 600, color: '#334155', cursor: 'pointer' }}>Vendor is active for purchase bills and catalog assignments</label>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px', borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
+              <div className="admin-sticky-form-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px', borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
                 <button type="button" onClick={() => setIsModalOpen(false)} style={{ padding: '9px 18px', borderRadius: '8px', background: '#f1f5f9', border: '1px solid #cbd5e1', fontSize: '13px', fontWeight: 700, cursor: 'pointer' }}>Cancel</button>
                 <button type="submit" disabled={saving} style={{ padding: '9px 24px', borderRadius: '8px', background: '#065935', color: '#fff', border: 'none', fontSize: '13px', fontWeight: 800, cursor: saving ? 'not-allowed' : 'pointer' }}>{saving ? 'Saving...' : (editingVendor ? 'Update Vendor' : 'Create Vendor')}</button>
               </div>
@@ -3742,7 +3900,7 @@ export default function AdminVendorsPage() {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
+              <div className="admin-sticky-form-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
                 <button type="button" onClick={closeBillModal} style={{ padding: '9px 18px', borderRadius: '8px', background: '#f1f5f9', border: '1px solid #cbd5e1', fontSize: '13px', fontWeight: 700, cursor: 'pointer' }}>Cancel</button>
                 <button type="submit" disabled={savingBill} style={{ padding: '9px 24px', borderRadius: '8px', background: '#b45309', color: '#fff', border: 'none', fontSize: '13px', fontWeight: 800, cursor: savingBill ? 'not-allowed' : 'pointer' }}>{savingBill ? 'Saving Bill...' : (editingBill ? 'Update Purchase Bill' : 'Create Purchase Bill')}</button>
               </div>

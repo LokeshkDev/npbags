@@ -31,6 +31,11 @@ export default function AdminOrdersPage() {
   const [branches, setBranches] = useState([]);
   const [selectedBranchId, setSelectedBranchId] = useState(isSuperAdmin ? 'all' : (userBranchId || '1'));
   const [orders, setOrders] = useState([]);
+  const [orderCounts, setOrderCounts] = useState({ all: 0, online: 0, pos: 0 });
+  const [orderPaginationMeta, setOrderPaginationMeta] = useState({ total: 0, page: 1, limit: 20, pages: 1 });
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [loadingOrders, setLoadingOrders] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState(() => {
     if (typeof window === 'undefined') return '';
@@ -115,28 +120,55 @@ export default function AdminOrdersPage() {
     setImagePreview({ items: normalized, index: idx });
   };
 
-  // Load orders from API
+  // Load orders from API with exact server-side pagination & tab counts
   const loadOrders = () => {
     if (ordersAbortRef.current) ordersAbortRef.current.abort();
     const controller = new AbortController();
     ordersAbortRef.current = controller;
+    setLoadingOrders(true);
     const params = {
       status: statusFilter === 'all' ? '' : statusFilter,
       search: debouncedSearch,
       is_accountable: billingLedger === 'kaccha' ? '0' : '1',
-      limit: 100
+      order_type: activeOrderTypeTab,
+      page: currentPage,
+      limit: pageSize
     };
     if (selectedBranchId && selectedBranchId !== 'all') {
       params.branch_id = selectedBranchId;
     }
     getAdminOrders(params, { signal: controller.signal })
       .then(data => {
-        if (data && data.orders) setOrders(data.orders);
+        if (data && Array.isArray(data.orders)) setOrders(data.orders);
+        if (data && data.counts) {
+          setOrderCounts({
+            all: Number(data.counts.all || 0),
+            online: Number(data.counts.online || 0),
+            pos: Number(data.counts.pos || 0)
+          });
+        }
+        if (data && data.pagination) {
+          setOrderPaginationMeta({
+            total: Number(data.pagination.total || 0),
+            page: Number(data.pagination.page || currentPage),
+            limit: Number(data.pagination.limit || pageSize),
+            pages: Math.max(1, Number(data.pagination.pages || 1))
+          });
+        }
       })
       .catch(err => {
         if (err?.name !== 'AbortError') console.warn(err);
+      })
+      .finally(() => {
+        if (ordersAbortRef.current === controller) {
+          setLoadingOrders(false);
+        }
       });
   };
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, debouncedSearch, billingLedger, selectedBranchId, activeOrderTypeTab, pageSize]);
 
   useEffect(() => {
     loadOrders();
@@ -145,7 +177,7 @@ export default function AdminOrdersPage() {
     };
     window.addEventListener('np_order_updated', handleOrderUpdated);
     return () => window.removeEventListener('np_order_updated', handleOrderUpdated);
-  }, [statusFilter, debouncedSearch, billingLedger, selectedBranchId]);
+  }, [statusFilter, debouncedSearch, billingLedger, selectedBranchId, activeOrderTypeTab, currentPage, pageSize]);
 
   // Load catalog products only when inline editPOSOrder modal is opened
   useEffect(() => {
@@ -188,21 +220,11 @@ export default function AdminOrdersPage() {
     }
   };
 
-  const onlineCount = orders.filter(o => (o.order_type || '').toLowerCase() !== 'pos').length;
-  const posCount = orders.filter(o => (o.order_type || '').toLowerCase() === 'pos').length;
-
-  const filteredOrders = orders.filter(o => {
-    if (activeOrderTypeTab === 'online') {
-      return (o.order_type || '').toLowerCase() !== 'pos';
-    }
-    if (activeOrderTypeTab === 'pos') {
-      return (o.order_type || '').toLowerCase() === 'pos';
-    }
-    return true;
-  });
-
-  const ordersPagination = usePagination(filteredOrders, 20);
-  const paginatedOrders = ordersPagination.paginatedItems;
+  const onlineCount = orderCounts.online;
+  const posCount = orderCounts.pos;
+  const allOrdersCount = orderCounts.all;
+  const filteredOrders = orders;
+  const paginatedOrders = orders;
 
   // ----------------------------------------------------
   // ACTION HANDLERS
@@ -216,16 +238,24 @@ export default function AdminOrdersPage() {
     if (!window.confirm(confirmMsg)) return;
 
     const snapshot = orders;
+    const prevCounts = orderCounts;
     const prevSelected = selectedOrder;
     setOrders(prev => prev.filter(o => o.id !== order.id));
+    setOrderCounts(prev => ({
+      all: Math.max(0, prev.all - 1),
+      online: isPOS ? prev.online : Math.max(0, prev.online - 1),
+      pos: isPOS ? Math.max(0, prev.pos - 1) : prev.pos
+    }));
     if (selectedOrder && selectedOrder.id === order.id) {
       setSelectedOrder(null);
     }
 
     try {
       await deleteAdminOrder(order.id, true);
+      loadOrders();
     } catch (err) {
       setOrders(snapshot);
+      setOrderCounts(prevCounts);
       if (prevSelected) setSelectedOrder(prevSelected);
       alert(`Delete failed: ${err.message || 'Server error'}`);
     }
@@ -942,43 +972,47 @@ export default function AdminOrdersPage() {
 
         <div className="admin-content">
           {/* Top Ledger Selection: Accountable (Pakka) vs Unaccountable (Kaccha) */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-            <div style={{ display: 'flex', gap: '6px', background: '#e2e8f0', padding: '4px', borderRadius: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
+            <div className="mobile-scroll-tabs" style={{ gap: '6px', background: '#e2e8f0', padding: '4px', borderRadius: '8px' }}>
               <button
                 type="button"
                 onClick={() => setBillingLedger('pakka')}
                 style={{
-                  padding: '7px 18px',
+                  padding: '7px 14px',
                   borderRadius: '6px',
                   border: 'none',
+                  whiteSpace: 'nowrap',
                   background: billingLedger === 'pakka' ? '#065935' : 'transparent',
                   color: billingLedger === 'pakka' ? '#ffffff' : '#475569',
                   fontWeight: 800,
-                  fontSize: '12.5px',
+                  fontSize: '12px',
                   cursor: 'pointer',
                   boxShadow: billingLedger === 'pakka' ? '0 1px 4px rgba(6, 89, 53, 0.25)' : 'none',
                   transition: 'all 0.15s ease'
                 }}
               >
-                ✓ Official Orders &amp; Pakka Bills (Accountable)
+                <span className="admin-desktop-only">✓ Official Orders &amp; Pakka Bills (Accountable)</span>
+                <span className="admin-mobile-only">✓ Official / Pakka</span>
               </button>
               <button
                 type="button"
                 onClick={() => setBillingLedger('kaccha')}
                 style={{
-                  padding: '7px 18px',
+                  padding: '7px 14px',
                   borderRadius: '6px',
                   border: 'none',
+                  whiteSpace: 'nowrap',
                   background: billingLedger === 'kaccha' ? '#0f172a' : 'transparent',
                   color: billingLedger === 'kaccha' ? '#ffffff' : '#475569',
                   fontWeight: 800,
-                  fontSize: '12.5px',
+                  fontSize: '12px',
                   cursor: 'pointer',
                   boxShadow: billingLedger === 'kaccha' ? '0 1px 4px rgba(15, 23, 42, 0.25)' : 'none',
                   transition: 'all 0.15s ease'
                 }}
               >
-                ⊘ Kaccha Bills Ledger (Unaccountable)
+                <span className="admin-desktop-only">⊘ Kaccha Bills Ledger (Unaccountable)</span>
+                <span className="admin-mobile-only">⊘ Kaccha Bills</span>
               </button>
             </div>
 
@@ -990,65 +1024,116 @@ export default function AdminOrdersPage() {
           </div>
 
           {/* Order Type Tabs (Online vs Walk-in POS Billing) */}
-          <div style={{ display: 'flex', gap: '8px', background: '#e2e8f0', padding: '4px', borderRadius: '8px', marginBottom: '20px', width: 'fit-content' }}>
+          <div className="mobile-scroll-tabs" style={{ gap: '6px', background: '#e2e8f0', padding: '4px', borderRadius: '8px', marginBottom: '14px', width: 'fit-content' }}>
             <button
               type="button"
               onClick={() => setActiveOrderTypeTab('all')}
               style={{
-                padding: '8px 20px',
+                padding: '8px 16px',
                 borderRadius: '6px',
                 border: 'none',
+                whiteSpace: 'nowrap',
                 background: activeOrderTypeTab === 'all' ? '#ffffff' : 'transparent',
                 color: activeOrderTypeTab === 'all' ? '#0f172a' : '#64748b',
                 fontWeight: activeOrderTypeTab === 'all' ? 800 : 600,
-                fontSize: '13px',
+                fontSize: '12.5px',
                 cursor: 'pointer',
                 boxShadow: activeOrderTypeTab === 'all' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
                 transition: 'all 0.15s ease'
               }}
             >
-              All Orders ({orders.length})
+              All ({allOrdersCount.toLocaleString('en-IN')})
             </button>
             <button
               type="button"
               onClick={() => setActiveOrderTypeTab('online')}
               style={{
-                padding: '8px 20px',
+                padding: '8px 16px',
                 borderRadius: '6px',
                 border: 'none',
+                whiteSpace: 'nowrap',
                 background: activeOrderTypeTab === 'online' ? '#ffffff' : 'transparent',
                 color: activeOrderTypeTab === 'online' ? '#0369a1' : '#64748b',
                 fontWeight: activeOrderTypeTab === 'online' ? 800 : 600,
-                fontSize: '13px',
+                fontSize: '12.5px',
                 cursor: 'pointer',
                 boxShadow: activeOrderTypeTab === 'online' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
                 transition: 'all 0.15s ease'
               }}
             >
-              Online Orders ({onlineCount})
+              Online ({onlineCount.toLocaleString('en-IN')})
             </button>
             <button
               type="button"
               onClick={() => setActiveOrderTypeTab('pos')}
               style={{
-                padding: '8px 20px',
+                padding: '8px 16px',
                 borderRadius: '6px',
                 border: 'none',
+                whiteSpace: 'nowrap',
                 background: activeOrderTypeTab === 'pos' ? '#ffffff' : 'transparent',
                 color: activeOrderTypeTab === 'pos' ? '#065935' : '#64748b',
                 fontWeight: activeOrderTypeTab === 'pos' ? 800 : 600,
-                fontSize: '13px',
+                fontSize: '12.5px',
                 cursor: 'pointer',
                 boxShadow: activeOrderTypeTab === 'pos' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
                 transition: 'all 0.15s ease'
               }}
             >
-              Walk-in / POS Billing ({posCount})
+              POS Bills ({posCount.toLocaleString('en-IN')})
             </button>
           </div>
 
-          {/* Search & Filters */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '14px' }}>
+          {/* Mobile App Search & Filter Toolbar (matches reference screenshot) */}
+          <div className="mobile-only-cards" style={{ marginBottom: '12px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div className="mobile-search-bar">
+                <div className="mobile-search-pill">
+                  <span className="mobile-search-pill__icon"><Icon name="search" size={16} /></span>
+                  <input
+                    type="search"
+                    placeholder="Search order #, name, phone..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="mobile-icon-btn mobile-icon-btn--accent"
+                  onClick={loadOrders}
+                  title="Refresh orders"
+                  aria-label="Refresh orders"
+                >
+                  <Icon name="refresh" size={18} />
+                </button>
+              </div>
+              <div className="mobile-filter-pair">
+                <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                  <option value="all">All Statuses</option>
+                  <option value="pending">Pending</option>
+                  <option value="paid">Paid</option>
+                  <option value="shipped">Shipped</option>
+                  <option value="delivered">Delivered</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+                {isSuperAdmin ? (
+                  <select value={selectedBranchId} onChange={(e) => setSelectedBranchId(e.target.value)}>
+                    <option value="all">All Branches</option>
+                    {branches.map(b => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#e0f2fe', color: '#0369a1', borderRadius: '999px', fontSize: '12px', fontWeight: 800, padding: '0 12px', border: '1px solid #bae6fd' }}>
+                    {branches.find(b => String(b.id) === String(selectedBranchId))?.name || 'My Branch'}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Desktop Search & Filters */}
+          <div className="desktop-only-table" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '14px' }}>
             <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
               <input
                 type="search"
@@ -1105,9 +1190,9 @@ export default function AdminOrdersPage() {
             </button>
           </div>
 
-          {/* Orders Table */}
+          {/* Orders Table (Desktop) + Screenshot-Style Card Rows (Mobile) */}
           <div className="admin-card">
-            <div style={{ overflowX: 'auto' }}>
+            <div className="desktop-only-table" style={{ overflowX: 'auto' }}>
               <table className="admin-table">
                 <thead>
                   <tr>
@@ -1348,13 +1433,152 @@ export default function AdminOrdersPage() {
                 </tbody>
               </table>
             </div>
+
+            {/* Mobile Screenshot-Style Card Table */}
+            <div className="mobile-only-cards">
+              {loadingOrders && paginatedOrders.length === 0 ? (
+                <div style={{ padding: '32px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
+                  Loading orders...
+                </div>
+              ) : paginatedOrders.length === 0 ? (
+                <div style={{ padding: '32px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
+                  {activeOrderTypeTab === 'online' ? 'No online orders found matching criteria.' : activeOrderTypeTab === 'pos' ? 'No walk-in / POS billing orders found.' : 'No orders recorded yet.'}
+                </div>
+              ) : (
+                <div className="mobile-record-list">
+                  {paginatedOrders.map(o => {
+                    const isPOS = (o.order_type || '').toLowerCase() === 'pos';
+                    const branchLabel = o.branch_name || (o.branch_id === 3 ? 'Manali' : 'Main Store');
+                    const statusBadgeTone =
+                      o.order_status === 'delivered' || o.order_status === 'paid'
+                        ? 'teal'
+                        : o.order_status === 'shipped'
+                        ? 'blue'
+                        : o.order_status === 'cancelled'
+                        ? 'red'
+                        : 'amber';
+                    const shortStatus =
+                      o.order_status === 'delivered' ? 'D'
+                      : o.order_status === 'paid' ? 'P'
+                      : o.order_status === 'shipped' ? 'S'
+                      : o.order_status === 'cancelled' ? 'X'
+                      : '•';
+                    const dateStr = new Date(o.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+                    return (
+                      <div key={o.id} className="mobile-record-card" onClick={() => setSelectedOrder(o)}>
+                        {/* Row 1: Order # / Branch / Date + Badge & Chevron */}
+                        <div className="mobile-record-row">
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Order #</div>
+                            <div className="mobile-record-value" style={{ fontSize: '12px' }}>{o.order_number}</div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Type</div>
+                            <div className={`mobile-record-value ${isPOS ? 'mobile-record-value--green' : 'mobile-record-value--blue'}`}>
+                              {isPOS ? 'POS' : 'ONLINE'}
+                            </div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Branch</div>
+                            <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '12px' }}>{branchLabel}</div>
+                          </div>
+                          <div className="mobile-record-right">
+                            <span
+                              className={`mobile-record-badge mobile-record-badge--${statusBadgeTone}`}
+                              title={o.order_status}
+                            >
+                              {shortStatus}
+                            </span>
+                            <span className="mobile-record-chevron"><Icon name="chevronRight" size={16} /></span>
+                          </div>
+                        </div>
+
+                        {/* Row 2: Customer / Phone / Payment / Status */}
+                        <div className="mobile-record-row mobile-record-row--3" style={{ marginTop: '10px' }}>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Customer</div>
+                            <div className="mobile-record-value" style={{ fontSize: '12.5px' }}>{o.customer_name || 'Walk-in'}</div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Phone</div>
+                            <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '12px' }}>{o.customer_phone || '—'}</div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Payment</div>
+                            <div className="mobile-record-value" style={{ fontSize: '12px', textTransform: 'uppercase' }}>{o.payment_method || '—'}</div>
+                          </div>
+                        </div>
+
+                        <div className="mobile-record-divider" />
+
+                        {/* Row 3: Date / Items / Total / Quick Status */}
+                        <div className="mobile-record-row mobile-record-row--4" style={{ alignItems: 'end' }}>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Date</div>
+                            <div className="mobile-record-value" style={{ fontSize: '12px' }}>{dateStr}</div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Items</div>
+                            <div className="mobile-record-value" style={{ fontSize: '12px' }}>{o.items ? o.items.length : 0}</div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Total</div>
+                            <div className="mobile-record-value mobile-record-value--green" style={{ fontSize: '12.5px' }}>
+                              ₹{Number(o.total_amount || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                            </div>
+                          </div>
+                          <div className="mobile-record-cell" onClick={(e) => e.stopPropagation()}>
+                            <div className="mobile-record-label">Status</div>
+                            <select
+                              className={`badge ${getStatusBadge(o.order_status)}`}
+                              style={{ border: 'none', cursor: 'pointer', fontFamily: 'inherit', width: '100%', padding: '3px 4px', fontSize: '10px', textTransform: 'capitalize' }}
+                              value={o.order_status}
+                              onChange={(e) => handleUpdateStatus(o.id, e.target.value)}
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="paid">Paid</option>
+                              <option value="shipped">Shipped</option>
+                              <option value="delivered">Delivered</option>
+                              <option value="cancelled">Cancelled</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Quick Action Buttons Strip */}
+                        <div className="mobile-record-actions" style={{ marginTop: '10px', justifyContent: 'flex-start' }} onClick={(e) => e.stopPropagation()}>
+                          <button type="button" className="mobile-record-action-btn" onClick={() => setSelectedOrder(o)}>
+                            <Icon name="eye" size={13} /> View
+                          </button>
+                          {isPOS && (
+                            <button type="button" className="mobile-record-action-btn" style={{ color: '#065935', borderColor: '#86efac', background: '#f0fdf4' }} onClick={() => handleOpenEditPOS(o)}>
+                              <Icon name="edit" size={13} /> Edit
+                            </button>
+                          )}
+                          <button type="button" className="mobile-record-action-btn" style={{ color: '#b45309', borderColor: '#fde68a', background: '#fffbeb' }} onClick={() => handleOpenReturnModal(o)}>
+                            <Icon name="refresh" size={13} /> Return
+                          </button>
+                          <button type="button" className="mobile-record-action-btn" style={{ color: '#15803d', borderColor: '#bbf7d0', background: '#f0fdf4' }} onClick={() => handleSendWhatsApp(o)}>
+                            <Icon name="whatsapp" size={13} /> WA
+                          </button>
+                          <button type="button" className="mobile-record-action-btn" style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fef2f2', marginLeft: 'auto' }} onClick={() => handleDeleteOrder(o)} aria-label="Delete order">
+                            <Icon name="trash" size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             <PaginationBar
-              page={ordersPagination.page}
-              totalItems={ordersPagination.totalItems}
-              pageSize={ordersPagination.pageSize}
-              onPageChange={ordersPagination.setPage}
-              onPageSizeChange={ordersPagination.setPageSize}
-              itemLabel="orders"
+              page={currentPage}
+              totalItems={orderPaginationMeta.total}
+              pageSize={pageSize}
+              totalPagesOverride={orderPaginationMeta.pages}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(next) => { setPageSize(next); setCurrentPage(1); }}
+              itemLabel={activeOrderTypeTab === 'online' ? 'online orders' : activeOrderTypeTab === 'pos' ? 'POS bills' : 'orders'}
             />
           </div>
         </div>

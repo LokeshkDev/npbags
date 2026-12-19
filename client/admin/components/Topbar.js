@@ -9,7 +9,7 @@ import { prefetchAdminRoute } from '../lib/api';
 
 export function Topbar({ title }) {
   const { adminUser, logout } = useAdminAuth();
-  const { isCollapsed, toggleSidebar } = useSidebar();
+  const { isCollapsed, toggleSidebar, toggleMobileSidebar } = useSidebar();
   const { openPOS } = usePOSModal();
 
   // Thermal Print Settings Modal State
@@ -44,15 +44,24 @@ export function Topbar({ title }) {
   return (
     <>
       <header className="admin-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+        <div className="admin-topbar__left" style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
           <button
             type="button"
             onClick={toggleSidebar}
-            className="admin-sidebar-toggle-btn"
+            className="admin-sidebar-toggle-btn admin-desktop-only"
             title={isCollapsed ? 'Show Sidebar' : 'Collapse Sidebar'}
             aria-label={isCollapsed ? 'Show Sidebar' : 'Collapse Sidebar'}
           >
             <Icon name="menu" size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={toggleMobileSidebar}
+            className="admin-sidebar-toggle-btn admin-mobile-only"
+            title="Open Menu"
+            aria-label="Open Menu"
+          >
+            <Icon name="menu" size={19} />
           </button>
           <div className="admin-topbar__title">{title}</div>
         </div>
@@ -70,6 +79,7 @@ export function Topbar({ title }) {
               import('./POSBillingModal').catch(() => {});
               prefetchAdminRoute('/pos');
             }}
+            className="admin-topbar__pos-btn"
             style={{
               padding: '7px 16px',
               fontSize: '13px',
@@ -85,13 +95,15 @@ export function Topbar({ title }) {
             }}
             title="Launch Full-Screen POS Billing Register"
           >
-            POS Billing
+            <span className="admin-desktop-only">POS Billing</span>
+            <span className="admin-mobile-only">POS</span>
           </button>
 
           {/* Thermal Print Settings Button (Right next to POS Billing) */}
           <button
             type="button"
             onClick={() => setIsThermalSettingsOpen(true)}
+            className="admin-topbar__thermal-btn admin-desktop-only"
             style={{
               padding: '7px 14px',
               fontSize: '12.5px',
@@ -112,7 +124,7 @@ export function Topbar({ title }) {
             <span>Thermal Settings</span>
           </button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+          <div className="admin-topbar__user admin-desktop-only" style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
             <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--brand-green)' }} />
             <Icon name="user" size={16} />
             <span style={{ fontWeight: 600 }}>{adminUser?.name || 'Administrator'}</span>
@@ -129,12 +141,13 @@ export function Topbar({ title }) {
 
           <button
             type="button"
-            className="admin-btn admin-btn-outline"
+            className="admin-btn admin-btn-outline admin-topbar__logout-btn"
             onClick={logout}
             style={{ padding: '6px 12px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+            aria-label="Logout"
           >
             <Icon name="logout" size={14} />
-            <span>Logout</span>
+            <span className="admin-desktop-only">Logout</span>
           </button>
         </div>
       </header>

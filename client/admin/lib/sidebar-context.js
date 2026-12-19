@@ -1,15 +1,20 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
 const SidebarContext = createContext({
   isCollapsed: true,
   toggleSidebar: () => {},
-  setIsCollapsed: () => {}
+  setIsCollapsed: () => {},
+  isMobileOpen: false,
+  openMobileSidebar: () => {},
+  closeMobileSidebar: () => {},
+  toggleMobileSidebar: () => {}
 });
 
 export function SidebarProvider({ children }) {
   const [isCollapsed, setIsCollapsed] = useState(true);
+  const [isMobileOpen, setIsMobileOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -22,7 +27,7 @@ export function SidebarProvider({ children }) {
     } catch (e) {}
   }, []);
 
-  const toggleSidebar = () => {
+  const toggleSidebar = useCallback(() => {
     setIsCollapsed(prev => {
       const next = !prev;
       try {
@@ -30,10 +35,33 @@ export function SidebarProvider({ children }) {
       } catch (e) {}
       return next;
     });
-  };
+  }, []);
+
+  const openMobileSidebar = useCallback(() => setIsMobileOpen(true), []);
+  const closeMobileSidebar = useCallback(() => setIsMobileOpen(false), []);
+  const toggleMobileSidebar = useCallback(() => setIsMobileOpen(prev => !prev), []);
+
+  useEffect(() => {
+    if (!isMobileOpen) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setIsMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isMobileOpen]);
 
   return (
-    <SidebarContext.Provider value={{ isCollapsed, toggleSidebar, setIsCollapsed }}>
+    <SidebarContext.Provider
+      value={{
+        isCollapsed,
+        toggleSidebar,
+        setIsCollapsed,
+        isMobileOpen,
+        openMobileSidebar,
+        closeMobileSidebar,
+        toggleMobileSidebar
+      }}
+    >
       {children}
     </SidebarContext.Provider>
   );

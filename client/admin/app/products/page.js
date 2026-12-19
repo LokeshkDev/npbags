@@ -94,6 +94,7 @@ export default function AdminProductsPage() {
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [search, setSearch] = useState('');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
@@ -1987,7 +1988,7 @@ export default function AdminProductsPage() {
           )}
 
           {/* Department Quick Filter Tabs */}
-          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <div className="mobile-scroll-tabs" style={{ gap: '8px', marginBottom: '12px', alignItems: 'center' }}>
             {[
               { id: 'all', label: 'All Products', count: products.length },
               { id: 'women', label: '👩 Women', count: countWomen },
@@ -2006,6 +2007,8 @@ export default function AdminProductsPage() {
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
                   padding: '7px 14px',
                   borderRadius: '20px',
                   fontSize: '12.5px',
@@ -2034,11 +2037,35 @@ export default function AdminProductsPage() {
             ))}
           </div>
 
+          {/* Mobile Search Pill + Filter Toggle Row (matches reference screenshot) */}
+          <div className="mobile-only-cards" style={{ marginBottom: '12px' }}>
+            <div className="mobile-search-bar">
+              <div className="mobile-search-pill">
+                <span className="mobile-search-pill__icon"><Icon name="search" size={16} /></span>
+                <input
+                  type="search"
+                  placeholder="Search product, SKU, category..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className={`mobile-icon-btn ${mobileFiltersOpen || hasActiveFilters ? 'mobile-icon-btn--accent' : ''}`}
+                onClick={() => setMobileFiltersOpen(prev => !prev)}
+                title="Toggle filters"
+                aria-label="Toggle filters"
+              >
+                <Icon name="filter" size={18} />
+              </button>
+            </div>
+          </div>
+
           {/* Comprehensive Multi-Filter Bar (Category, Stock, Badges, Search, Sorting) */}
           <div className="admin-card" style={{ padding: '16px 18px', marginBottom: '20px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', alignItems: 'center' }}>
+            <div className={`products-filter-grid-mobile ${!mobileFiltersOpen ? 'is-collapsed-mobile' : ''}`} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', alignItems: 'center' }}>
               {/* Search text box */}
-              <div style={{ position: 'relative' }}>
+              <div className="admin-desktop-only" style={{ position: 'relative' }}>
                 <input
                   type="text"
                   placeholder="Search title, slug, SKU, category..."
@@ -2254,7 +2281,7 @@ export default function AdminProductsPage() {
           </div>
 
           <div className="admin-card">
-            <div style={{ overflowX: 'auto' }}>
+            <div className="desktop-only-table" style={{ overflowX: 'auto' }}>
               <table className="admin-table">
                 <thead>
                   <tr>
@@ -2467,6 +2494,149 @@ export default function AdminProductsPage() {
                 </tbody>
               </table>
             </div>
+
+            {/* Mobile Screenshot-Style Card Table for Products */}
+            <div className="mobile-only-cards">
+              {filtered.length === 0 ? (
+                <div style={{ padding: '32px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
+                  No products found matching your current filter criteria.
+                </div>
+              ) : (
+                <div className="mobile-record-list">
+                  {paginatedProducts.map(p => {
+                    const img = p.primary_image || (p.gallery && p.gallery[0]) || (p.images && p.images[0]) || '/assets/brand-logo.png';
+                    const totalStock = getProductStock(p);
+                    const isActiveProd = Number(p.is_active) === 1 || p.is_active === true;
+                    const isOnlineProd = Number(p.is_online) === 1 || p.is_online === true || p.is_online === null || p.is_online === undefined;
+                    const stockTone = totalStock === 0 ? 'red' : totalStock <= 10 ? 'amber' : 'teal';
+                    return (
+                      <div key={p.id} className="mobile-record-card" onClick={() => openEditModal(p)}>
+                        {/* Row 1: Thumb + Product Name / Category + Stock Badge & Chevron */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <img
+                            src={img}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreviewImageModal({
+                                url: img,
+                                title: p.name || 'Product Image',
+                                subtitle: p.category_name || p.cat || ''
+                              });
+                            }}
+                            className="mobile-record-thumb"
+                            onError={(e) => {
+                              e.currentTarget.onerror = null;
+                              e.currentTarget.src = '/assets/brand-logo.png';
+                            }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="mobile-record-label">Product</div>
+                            <div className="mobile-record-value" style={{ fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {p.name}
+                            </div>
+                          </div>
+                          <div className="mobile-record-right">
+                            <span className={`mobile-record-badge mobile-record-badge--${stockTone}`}>
+                              {totalStock}
+                            </span>
+                            <span className="mobile-record-chevron"><Icon name="chevronRight" size={16} /></span>
+                          </div>
+                        </div>
+
+                        {/* Row 2: Category / Price / Sale / Variants */}
+                        <div className="mobile-record-row mobile-record-row--4" style={{ marginTop: '10px' }}>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Category</div>
+                            <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '11.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {p.category_name || p.cat || '—'}
+                            </div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Price</div>
+                            <div className="mobile-record-value" style={{ fontSize: '12.5px' }}>₹{p.price}</div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Sale</div>
+                            <div className="mobile-record-value mobile-record-value--green" style={{ fontSize: '12.5px' }}>
+                              {p.sale_price > 0 ? `₹${p.sale_price}` : '—'}
+                            </div>
+                          </div>
+                          <div className="mobile-record-cell">
+                            <div className="mobile-record-label">Variants</div>
+                            <div className="mobile-record-value" style={{ fontSize: '11.5px' }}>
+                              {p.colors && p.colors.length > 0 ? (
+                                <span style={{ display: 'inline-flex', gap: '3px', alignItems: 'center' }}>
+                                  {p.colors.slice(0, 3).map((c, idx) => (
+                                    <span key={idx} style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: c.hex, border: '1px solid #cbd5e1', display: 'inline-block' }} />
+                                  ))}
+                                  {p.colors.length > 3 && <span style={{ fontSize: '10px', color: '#64748b' }}>+{p.colors.length - 3}</span>}
+                                </span>
+                              ) : 'Std'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mobile-record-divider" />
+
+                        {/* Row 3: Status / Channel / Actions */}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleProductStatus(p, 'is_active')}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: '999px',
+                                border: 'none',
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                background: isActiveProd ? '#dcfce7' : '#fee2e2',
+                                color: isActiveProd ? '#15803d' : '#b91c1c',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {isActiveProd ? '● Active' : '○ Off'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleProductStatus(p, 'is_online')}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: '999px',
+                                border: 'none',
+                                fontSize: '10.5px',
+                                fontWeight: 700,
+                                background: isOnlineProd ? '#eff6ff' : '#f1f5f9',
+                                color: isOnlineProd ? '#1d4ed8' : '#64748b',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {isOnlineProd ? 'Online' : 'In-Store'}
+                            </button>
+                          </div>
+
+                          <div className="mobile-record-actions">
+                            <button type="button" className="mobile-record-action-btn" onClick={() => openEditModal(p)} aria-label="Edit product">
+                              <Icon name="edit" size={13} /> Edit
+                            </button>
+                            <button type="button" className="mobile-record-action-btn" style={{ color: '#065935', borderColor: '#86efac', background: '#f0fdf4' }} onClick={() => handleOpenBarcodePopup(p)} aria-label="Product barcode">
+                              <Icon name="barcode" size={13} />
+                            </button>
+                            <button type="button" className="mobile-record-action-btn" style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fef2f2' }} onClick={() => handleDelete(p.id, p.name)} aria-label="Delete product">
+                              <Icon name="trash" size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             <PaginationBar
               page={productsPagination.page}
               totalItems={productsPagination.totalItems}
@@ -4263,7 +4433,7 @@ export default function AdminProductsPage() {
             </div>
           )}
 
-          <div className="modal-footer" style={{ padding: '16px 0 0', marginTop: '20px' }}>
+          <div className="modal-footer admin-sticky-form-footer" style={{ padding: '16px 0 0', marginTop: '20px' }}>
             <button
               type="button"
               className="admin-btn admin-btn-outline"
