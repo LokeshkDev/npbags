@@ -91,35 +91,51 @@ function normalizeGstType(value) {
   return 'inclusive';
 }
 
+function toFiniteNumberOrNull(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'null' || lower === 'undefined' || lower === 'nan') return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function toFiniteIntOrNull(value) {
+  const num = toFiniteNumberOrNull(value);
+  return num === null ? null : Math.trunc(num);
+}
+
 function calculateProductCosting({ purchasePrice, mrp, price, salePrice, gstType, gstRate, landingCost, purchaseMargin, landingMargin }) {
-  const pPrice = purchasePrice !== undefined && purchasePrice !== null && purchasePrice !== '' ? parseFloat(purchasePrice) : 0;
-  const targetMrp = mrp !== undefined && mrp !== null && mrp !== '' ? parseFloat(mrp) : (parseFloat(salePrice || price) || 0);
-  const sellPrice = parseFloat(salePrice || price) || 0;
-  const rate = gstRate !== undefined && gstRate !== null && gstRate !== '' ? parseFloat(gstRate) : 18.0;
+  const pPrice = toFiniteNumberOrNull(purchasePrice) ?? 0;
+  const sellPrice = toFiniteNumberOrNull(salePrice) || toFiniteNumberOrNull(price) || 0;
+  const targetMrp = toFiniteNumberOrNull(mrp) ?? sellPrice;
+  const rate = toFiniteNumberOrNull(gstRate) ?? 18.0;
   const type = normalizeGstType(gstType);
 
-  let landing = landingCost !== undefined && landingCost !== null && landingCost !== '' ? parseFloat(landingCost) : null;
-  if ((landing === null || isNaN(landing)) && pPrice > 0) {
+  let landing = toFiniteNumberOrNull(landingCost);
+  if (landing === null && pPrice > 0) {
     landing = (type === 'exclusive' && rate > 0)
       ? Math.round(pPrice * (1 + rate / 100) * 100) / 100
       : pPrice;
   }
 
-  let pMargin = purchaseMargin !== undefined && purchaseMargin !== null && purchaseMargin !== '' ? parseFloat(purchaseMargin) : null;
-  if ((pMargin === null || isNaN(pMargin)) && targetMrp > 0 && landing !== null && landing > 0) {
+  let pMargin = toFiniteNumberOrNull(purchaseMargin);
+  if (pMargin === null && targetMrp > 0 && landing !== null && landing > 0) {
     // Purchase Margin % INCLUDING GST %: ((MRP - Cost with GST) / MRP) * 100
     pMargin = Math.round(((targetMrp - landing) / targetMrp) * 100 * 10) / 10;
   }
 
-  let lMargin = landingMargin !== undefined && landingMargin !== null && landingMargin !== '' ? parseFloat(landingMargin) : null;
-  if ((lMargin === null || isNaN(lMargin)) && sellPrice > 0 && landing !== null && landing > 0) {
+  let lMargin = toFiniteNumberOrNull(landingMargin);
+  if (lMargin === null && sellPrice > 0 && landing !== null && landing > 0) {
     lMargin = Math.round(((sellPrice - landing) / sellPrice) * 100 * 10) / 10;
   }
 
   return {
-    landingCost: landing !== null && !isNaN(landing) ? landing : null,
-    purchaseMargin: pMargin !== null && !isNaN(pMargin) ? pMargin : null,
-    landingMargin: lMargin !== null && !isNaN(lMargin) ? lMargin : null
+    landingCost: landing !== null && Number.isFinite(landing) ? landing : null,
+    purchaseMargin: pMargin !== null && Number.isFinite(pMargin) ? pMargin : null,
+    landingMargin: lMargin !== null && Number.isFinite(lMargin) ? lMargin : null
   };
 }
 
@@ -834,11 +850,21 @@ async function createProduct(req, res, next) {
 
     // Build dimensions text fallback if separate dimensions provided
     let finalDimensions = dimensions;
-    const w = dimension_w ? parseFloat(dimension_w) : null;
-    const h = dimension_h ? parseFloat(dimension_h) : null;
-    const l = dimension_l ? parseFloat(dimension_l) : null;
+    const w = toFiniteNumberOrNull(dimension_w);
+    const h = toFiniteNumberOrNull(dimension_h);
+    const l = toFiniteNumberOrNull(dimension_l);
     if (!finalDimensions && (w || h || l)) {
       finalDimensions = `W: ${w || 0}cm × H: ${h || 0}cm × L: ${l || 0}cm`;
+    }
+
+    const parsedPrice = toFiniteNumberOrNull(price);
+    const parsedSalePrice = toFiniteNumberOrNull(sale_price) ?? 0;
+    const parsedVendorId = toFiniteIntOrNull(vendor_id);
+    const parsedMrp = toFiniteNumberOrNull(mrp);
+    const parsedPurchasePrice = toFiniteNumberOrNull(purchase_price);
+    const parsedGstRate = toFiniteNumberOrNull(gst_rate) ?? 18.00;
+    if (parsedPrice === null) {
+      return sendError(res, 'Valid numeric price is required.', 400);
     }
 
     const isNewArrivalVal = (is_new_arrival === true || is_new_arrival === 'true' || is_new_arrival === '1' || is_new_arrival === 1) ? 1 : 0;
@@ -880,8 +906,8 @@ async function createProduct(req, res, next) {
         brand ? String(brand).trim() : null,
         category_id || null,
         genderVal,
-        parseFloat(price),
-        sale_price ? parseFloat(sale_price) : 0,
+        parsedPrice,
+        parsedSalePrice,
         badge || null,
         tagline || null,
         description || null,
@@ -903,13 +929,13 @@ async function createProduct(req, res, next) {
         isBestSellingVal,
         isActiveVal,
         isOnlineVal,
-        vendor_id ? parseInt(vendor_id, 10) : null,
+        parsedVendorId,
         ownerBranchId,
-        mrp ? parseFloat(mrp) : null,
-        purchase_price ? parseFloat(purchase_price) : null,
+        parsedMrp,
+        parsedPurchasePrice,
         purchased_rate !== undefined && purchased_rate !== null && String(purchased_rate).trim() !== '' ? String(purchased_rate).trim() : null,
         normalizeGstType(gst_type),
-        gst_rate ? parseFloat(gst_rate) : 18.00,
+        parsedGstRate,
         costing.landingCost,
         costing.purchaseMargin,
         costing.landingMargin
@@ -965,10 +991,10 @@ async function createProduct(req, res, next) {
 
     for (const v of parsedVariants) {
       const normalizedSize = (v.size_name && v.size_name.trim() && v.size_name.trim().toLowerCase() !== 'standard' && v.size_name.trim().toLowerCase() !== 'one size') ? v.size_name.trim() : null;
-      const vPrice = v.price !== undefined && v.price !== null && v.price !== '' ? parseFloat(v.price) : (price ? parseFloat(price) : null);
-      const vSalePrice = v.sale_price !== undefined && v.sale_price !== null && v.sale_price !== '' ? parseFloat(v.sale_price) : (sale_price ? parseFloat(sale_price) : null);
-      const vMrp = v.mrp !== undefined && v.mrp !== null && v.mrp !== '' ? parseFloat(v.mrp) : (mrp ? parseFloat(mrp) : (price ? parseFloat(price) : null));
-      const vPurchasePrice = v.purchase_price !== undefined && v.purchase_price !== null && v.purchase_price !== '' ? parseFloat(v.purchase_price) : (purchase_price ? parseFloat(purchase_price) : null);
+      const vPrice = toFiniteNumberOrNull(v.price) ?? parsedPrice;
+      const vSalePrice = toFiniteNumberOrNull(v.sale_price) ?? toFiniteNumberOrNull(sale_price);
+      const vMrp = toFiniteNumberOrNull(v.mrp) ?? parsedMrp ?? parsedPrice;
+      const vPurchasePrice = toFiniteNumberOrNull(v.purchase_price) ?? parsedPurchasePrice;
 
       const variantResult = await query(
         `INSERT INTO product_variants (product_id, color_name, color_hex, model_name, size_name, stock_quantity, purchase_price, price, sale_price, mrp, sku, image_url)
@@ -979,7 +1005,7 @@ async function createProduct(req, res, next) {
           v.color_hex || '#000000',
           normalizeBarcodeText(v.model_name) || null,
           normalizedSize,
-          v.stock_quantity !== undefined && v.stock_quantity !== null ? parseInt(v.stock_quantity, 10) : 0,
+          toFiniteIntOrNull(v.stock_quantity) ?? 0,
           vPurchasePrice,
           vPrice,
           vSalePrice,
@@ -1007,13 +1033,15 @@ async function createProduct(req, res, next) {
       // Save initial branch stock for this variant if branch_id provided
       if (req.body.branch_id && v.branch_stock !== undefined && v.branch_stock !== '') {
         try {
-          const bId = parseInt(req.body.branch_id, 10);
-          const vBStock = parseInt(v.branch_stock, 10) || 0;
-          await query(`
-            INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock)
-            VALUES (?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE stock = VALUES(stock)
-          `, [bId, id, variantResult.insertId, vBStock]);
+          const bId = toFiniteIntOrNull(req.body.branch_id);
+          const vBStock = toFiniteIntOrNull(v.branch_stock) ?? 0;
+          if (bId !== null) {
+            await query(`
+              INSERT INTO branch_variant_stocks (branch_id, product_id, variant_id, stock)
+              VALUES (?, ?, ?, ?)
+              ON DUPLICATE KEY UPDATE stock = VALUES(stock)
+            `, [bId, id, variantResult.insertId, vBStock]);
+          }
         } catch (bvErr) {
           console.warn('[Product Create] Could not save branch variant stock:', bvErr.message);
         }
@@ -1079,25 +1107,27 @@ async function createProduct(req, res, next) {
     // Save initial branch stock allocation & visibility if provided
     if (req.body.branch_id) {
       try {
-        const bId = parseInt(req.body.branch_id, 10);
-        const sumBvs = await query('SELECT COALESCE(SUM(stock), 0) AS total FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ?', [bId, id]);
-        const bStock = (sumBvs[0]?.total > 0 || (parsedVariants && parsedVariants.length > 0))
-          ? (sumBvs[0]?.total || 0)
-          : (req.body.branch_stock !== undefined && req.body.branch_stock !== '' ? parseInt(req.body.branch_stock, 10) : 0);
-        const defaultActive = bId === ownerBranchId && isRegionalOwner ? 1 : 0;
-        const bActive = req.body.is_branch_active !== undefined
-          ? (req.body.is_branch_active === '1' || req.body.is_branch_active === 1 || req.body.is_branch_active === true || req.body.is_branch_active === 'true' ? 1 : 0)
-          : defaultActive;
+        const bId = toFiniteIntOrNull(req.body.branch_id);
+        if (bId !== null) {
+          const sumBvs = await query('SELECT COALESCE(SUM(stock), 0) AS total FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ?', [bId, id]);
+          const bStock = (sumBvs[0]?.total > 0 || (parsedVariants && parsedVariants.length > 0))
+            ? (sumBvs[0]?.total || 0)
+            : (toFiniteIntOrNull(req.body.branch_stock) ?? 0);
+          const defaultActive = bId === ownerBranchId && isRegionalOwner ? 1 : 0;
+          const bActive = req.body.is_branch_active !== undefined
+            ? (req.body.is_branch_active === '1' || req.body.is_branch_active === 1 || req.body.is_branch_active === true || req.body.is_branch_active === 'true' ? 1 : 0)
+            : defaultActive;
 
-        await query(
-          `INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)
-           VALUES (?, ?, ?, 5, ?)
-           ON DUPLICATE KEY UPDATE
-             stock = VALUES(stock),
-             is_active = VALUES(is_active),
-             updated_at = CURRENT_TIMESTAMP`,
-          [bId, id, bStock, bActive]
-        );
+          await query(
+            `INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)
+             VALUES (?, ?, ?, 5, ?)
+             ON DUPLICATE KEY UPDATE
+               stock = VALUES(stock),
+               is_active = VALUES(is_active),
+               updated_at = CURRENT_TIMESTAMP`,
+            [bId, id, bStock, bActive]
+          );
+        }
       } catch (bErr) {
         console.warn('[Product Create] Error saving initial branch stock:', bErr.message);
       }
@@ -1189,9 +1219,15 @@ async function updateProduct(req, res, next) {
       await query(`UPDATE products SET slug = ? WHERE id = ?`, [cleanSlug, id]);
     }
 
-    const w = dimension_w !== undefined && dimension_w !== '' ? parseFloat(dimension_w) : null;
-    const h = dimension_h !== undefined && dimension_h !== '' ? parseFloat(dimension_h) : null;
-    const l = dimension_l !== undefined && dimension_l !== '' ? parseFloat(dimension_l) : null;
+    const w = toFiniteNumberOrNull(dimension_w);
+    const h = toFiniteNumberOrNull(dimension_h);
+    const l = toFiniteNumberOrNull(dimension_l);
+    const updatedPrice = toFiniteNumberOrNull(price);
+    const updatedSalePrice = sale_price !== undefined ? (toFiniteNumberOrNull(sale_price) ?? 0) : null;
+    const updatedVendorId = vendor_id !== undefined ? toFiniteIntOrNull(vendor_id) : null;
+    const updatedMrp = mrp !== undefined ? toFiniteNumberOrNull(mrp) : null;
+    const updatedPurchasePrice = purchase_price !== undefined ? toFiniteNumberOrNull(purchase_price) : null;
+    const updatedGstRate = gst_rate !== undefined ? toFiniteNumberOrNull(gst_rate) : null;
 
     let finalDimensions = dimensions;
     if (!finalDimensions && (w || h || l)) {
@@ -1272,8 +1308,8 @@ async function updateProduct(req, res, next) {
         brand !== undefined ? 1 : null,
         brand !== undefined ? (brand ? String(brand).trim() : null) : null,
         category_id || null,
-        price ? parseFloat(price) : null,
-        sale_price !== undefined ? parseFloat(sale_price) : null,
+        updatedPrice,
+        updatedSalePrice,
         badge !== undefined ? 1 : null,
         badge !== undefined ? (badge || null) : null,
         tagline || null,
@@ -1306,18 +1342,18 @@ async function updateProduct(req, res, next) {
         isActiveVal !== null ? isActiveVal : null,
         isOnlineVal !== null ? isOnlineVal : null,
         isOnlineVal !== null ? isOnlineVal : null,
-        vendor_id !== undefined ? (vendor_id ? parseInt(vendor_id, 10) : null) : null,
-        vendor_id !== undefined ? (vendor_id ? parseInt(vendor_id, 10) : null) : null,
-        mrp !== undefined ? (mrp ? parseFloat(mrp) : null) : null,
-        mrp !== undefined ? (mrp ? parseFloat(mrp) : null) : null,
-        purchase_price !== undefined ? (purchase_price ? parseFloat(purchase_price) : null) : null,
-        purchase_price !== undefined ? (purchase_price ? parseFloat(purchase_price) : null) : null,
+        updatedVendorId,
+        updatedVendorId,
+        updatedMrp,
+        updatedMrp,
+        updatedPurchasePrice,
+        updatedPurchasePrice,
         purchased_rate !== undefined ? 1 : null,
         purchased_rate !== undefined ? (String(purchased_rate).trim() !== '' ? String(purchased_rate).trim() : null) : null,
         gstTypeVal,
         gstTypeVal,
-        gst_rate !== undefined ? parseFloat(gst_rate) : null,
-        gst_rate !== undefined ? parseFloat(gst_rate) : null,
+        updatedGstRate,
+        updatedGstRate,
         shouldUpdateCosting ? 1 : null,
         costing.landingCost,
         shouldUpdateCosting ? 1 : null,
@@ -1419,10 +1455,10 @@ async function updateProduct(req, res, next) {
 
         for (const v of parsedVariants) {
           const normalizedSize = (v.size_name && v.size_name.trim() && v.size_name.trim().toLowerCase() !== 'standard' && v.size_name.trim().toLowerCase() !== 'one size') ? v.size_name.trim() : null;
-          const vPrice = v.price !== undefined && v.price !== null && v.price !== '' ? parseFloat(v.price) : (price ? parseFloat(price) : null);
-          const vSalePrice = v.sale_price !== undefined && v.sale_price !== null && v.sale_price !== '' ? parseFloat(v.sale_price) : (sale_price !== undefined && sale_price !== null && sale_price !== '' ? parseFloat(sale_price) : null);
-          const vMrp = v.mrp !== undefined && v.mrp !== null && v.mrp !== '' ? parseFloat(v.mrp) : (mrp ? parseFloat(mrp) : (price ? parseFloat(price) : null));
-          const vPurchasePrice = v.purchase_price !== undefined && v.purchase_price !== null && v.purchase_price !== '' ? parseFloat(v.purchase_price) : (purchase_price ? parseFloat(purchase_price) : null);
+          const vPrice = toFiniteNumberOrNull(v.price) ?? updatedPrice;
+          const vSalePrice = toFiniteNumberOrNull(v.sale_price) ?? (sale_price !== undefined ? toFiniteNumberOrNull(sale_price) : null);
+          const vMrp = toFiniteNumberOrNull(v.mrp) ?? updatedMrp ?? updatedPrice;
+          const vPurchasePrice = toFiniteNumberOrNull(v.purchase_price) ?? updatedPurchasePrice;
           const cleanModelName = normalizeBarcodeText(v.model_name) || null;
           const cleanSku = normalizeBarcodeText(v.sku) || null;
 
@@ -1435,7 +1471,7 @@ async function updateProduct(req, res, next) {
               v.color_hex || '#000000',
               cleanModelName,
               normalizedSize,
-              v.stock_quantity !== undefined && v.stock_quantity !== null ? parseInt(v.stock_quantity, 10) : 0,
+              toFiniteIntOrNull(v.stock_quantity) ?? 0,
               vPurchasePrice,
               vPrice,
               vSalePrice,
@@ -1481,13 +1517,17 @@ async function updateProduct(req, res, next) {
           // Collect branch variant stock rows for a single batched upsert
           if (Array.isArray(v.branch_stocks)) {
             for (const bs of v.branch_stocks) {
-              if (String(bs.branch_id) !== String(req.body.branch_id)) {
-                branchVariantUpserts.push([parseInt(bs.branch_id, 10), id, variantResult.insertId, parseInt(bs.stock, 10) || 0]);
+              const bsBranchId = toFiniteIntOrNull(bs.branch_id);
+              if (bsBranchId !== null && String(bsBranchId) !== String(req.body.branch_id)) {
+                branchVariantUpserts.push([bsBranchId, id, variantResult.insertId, toFiniteIntOrNull(bs.stock) ?? 0]);
               }
             }
           }
           if (req.body.branch_id && v.branch_stock !== undefined && v.branch_stock !== '') {
-            branchVariantUpserts.push([parseInt(req.body.branch_id, 10), id, variantResult.insertId, parseInt(v.branch_stock, 10) || 0]);
+            const reqBranchId = toFiniteIntOrNull(req.body.branch_id);
+            if (reqBranchId !== null) {
+              branchVariantUpserts.push([reqBranchId, id, variantResult.insertId, toFiniteIntOrNull(v.branch_stock) ?? 0]);
+            }
           }
 
           // Link variant image in product_images using pre-fetched map (zero per-variant SELECTs)
@@ -1542,24 +1582,26 @@ async function updateProduct(req, res, next) {
     // Save or update branch stock allocation & visibility if provided
     if (req.body.branch_id) {
       try {
-        const bId = parseInt(req.body.branch_id, 10);
-        const sumBvs = await query('SELECT COALESCE(SUM(stock), 0) AS total FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ?', [bId, id]);
-        const bStock = (sumBvs[0]?.total > 0 || (parsedVariants && parsedVariants.length > 0))
-          ? (sumBvs[0]?.total || 0)
-          : (req.body.branch_stock !== undefined && req.body.branch_stock !== '' ? parseInt(req.body.branch_stock, 10) : null);
-        const bActive = req.body.is_branch_active !== undefined
-          ? (req.body.is_branch_active === '1' || req.body.is_branch_active === 1 || req.body.is_branch_active === true || req.body.is_branch_active === 'true' ? 1 : 0)
-          : null;
+        const bId = toFiniteIntOrNull(req.body.branch_id);
+        if (bId !== null) {
+          const sumBvs = await query('SELECT COALESCE(SUM(stock), 0) AS total FROM branch_variant_stocks WHERE branch_id = ? AND product_id = ?', [bId, id]);
+          const bStock = (sumBvs[0]?.total > 0 || (parsedVariants && parsedVariants.length > 0))
+            ? (sumBvs[0]?.total || 0)
+            : toFiniteIntOrNull(req.body.branch_stock);
+          const bActive = req.body.is_branch_active !== undefined
+            ? (req.body.is_branch_active === '1' || req.body.is_branch_active === 1 || req.body.is_branch_active === true || req.body.is_branch_active === 'true' ? 1 : 0)
+            : null;
 
-        await query(
-          `INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)
-           VALUES (?, ?, COALESCE(?, 0), 5, COALESCE(?, 1))
-           ON DUPLICATE KEY UPDATE
-             stock = COALESCE(?, stock),
-             is_active = COALESCE(?, is_active),
-             updated_at = CURRENT_TIMESTAMP`,
-          [bId, id, bStock, bActive, bStock, bActive]
-        );
+          await query(
+            `INSERT INTO branch_stocks (branch_id, product_id, stock, low_stock_threshold, is_active)
+             VALUES (?, ?, COALESCE(?, 0), 5, COALESCE(?, 1))
+             ON DUPLICATE KEY UPDATE
+               stock = COALESCE(?, stock),
+               is_active = COALESCE(?, is_active),
+               updated_at = CURRENT_TIMESTAMP`,
+            [bId, id, bStock, bActive, bStock, bActive]
+          );
+        }
       } catch (bErr) {
         console.warn('[Product Update] Error updating branch stock:', bErr.message);
       }

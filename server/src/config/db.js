@@ -22,12 +22,58 @@ const pool = mysql.createPool({
 const SLOW_QUERY_MS = Number(process.env.DB_SLOW_QUERY_MS || 500);
 const USE_PREPARED = process.env.DB_USE_PREPARED === 'true';
 
+function sanitizeSqlValue(value, stats) {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    stats.count += 1;
+    return null;
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const next = sanitizeSqlValue(item, stats);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    !(value instanceof Date) &&
+    !Buffer.isBuffer(value) &&
+    !ArrayBuffer.isView(value) &&
+    !(value instanceof RegExp)
+  ) {
+    let changed = false;
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const next = sanitizeSqlValue(v, stats);
+      if (next !== v) changed = true;
+      out[k] = next;
+    }
+    return changed ? out : value;
+  }
+  return value;
+}
+
+function sanitizeSqlParams(params, sql) {
+  if (!params) return [];
+  const stats = { count: 0 };
+  const sanitized = sanitizeSqlValue(params, stats);
+  if (stats.count > 0) {
+    const snippet = String(sql).replace(/\s+/g, ' ').trim().slice(0, 140);
+    console.warn(`[DB Sanitized Non-Finite] Replaced ${stats.count} NaN/Infinity param(s) with NULL - SQL: ${snippet}`);
+  }
+  return sanitized;
+}
+
 async function runSql(executor, sql, params) {
   const start = env.nodeEnv !== 'test' ? Date.now() : 0;
+  const safeParams = sanitizeSqlParams(params, sql);
   // pool.query avoids the extra remote PREPARE round-trip of pool.execute while remaining fully parameterized
   const [rows] = USE_PREPARED
-    ? await executor.execute(sql, params || [])
-    : await executor.query(sql, params || []);
+    ? await executor.execute(sql, safeParams)
+    : await executor.query(sql, safeParams);
   if (start && SLOW_QUERY_MS > 0) {
     const elapsed = Date.now() - start;
     if (elapsed >= SLOW_QUERY_MS) {
