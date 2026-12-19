@@ -1,13 +1,18 @@
 'use client';
 
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCart } from '../../lib/cart-context';
 import { useAuth } from '../../lib/auth-context';
 import { validateCheckoutFields, sanitizeText } from '../../lib/formValidation';
-import { RecaptchaBox } from '../../components/checkout/RecaptchaBox';
-import { executeRecaptcha, isRecaptchaEnabled } from '../../lib/recaptcha';
+
+const RecaptchaBox = dynamic(
+  () => import('../../components/checkout/RecaptchaBox').then((m) => m.RecaptchaBox),
+  { ssr: false }
+);
+const RECAPTCHA_ENABLED = process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true';
 import {
   createOrder,
   createRazorpayPayment,
@@ -342,7 +347,9 @@ export default function CheckoutPage() {
     setOrderError('');
 
     try {
-      const recaptchaToken = isRecaptchaEnabled ? await executeRecaptcha('checkout') : '';
+      const recaptchaToken = RECAPTCHA_ENABLED
+        ? await (await import('../../lib/recaptcha')).executeRecaptcha('checkout')
+        : '';
 
       const orderPayload = {
         customer_name: safeFields.name,

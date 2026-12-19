@@ -2658,15 +2658,30 @@ export default function AdminVendorsPage() {
                       </table>
                     </div>
 
-                    {/* Mobile Screenshot-Style Card Table for Vendors */}
+                    {/* Mobile Screenshot-Style Card Table + Expandable Accordion for Vendors */}
                     <div className="mobile-only-cards">
                       <div className="mobile-record-list">
                         {paginatedVendors.map(vendor => {
+                          const isExpanded = expandedVendorId === vendor.id;
+                          const history = vendorHistory[vendor.id] || {};
+                          const historySummary = history.summary || {};
+                          const historyBills = Array.isArray(history.bills) ? history.bills : [];
+                          const historyPayments = Array.isArray(history.payments) ? history.payments : [];
+                          const outstandingBills = historyBills.filter(b => Number(b.outstanding_amount) > 0 && b.status !== 'cancelled');
                           const branchLabel = !vendor.branch_id
                             ? 'All'
                             : (vendor.branch_name || branches.find(b => Number(b.id) === Number(vendor.branch_id))?.name || 'Main');
                           return (
-                            <div key={vendor.id} className="mobile-record-card" onClick={() => openEditModal(vendor)}>
+                            <div
+                              key={vendor.id}
+                              className="mobile-record-card"
+                              style={{
+                                background: isExpanded ? '#f0fdf4' : '#ffffff',
+                                borderLeft: isExpanded ? '3px solid #065935' : '3px solid transparent',
+                                cursor: 'pointer'
+                              }}
+                              onClick={() => toggleVendor(vendor)}
+                            >
                               <div className="mobile-record-row">
                                 <div className="mobile-record-cell">
                                   <div className="mobile-record-label">Vendor</div>
@@ -2684,7 +2699,9 @@ export default function AdminVendorsPage() {
                                   <span className={`mobile-record-badge mobile-record-badge--${vendor.is_active ? 'teal' : 'red'}`} title={vendor.is_active ? 'Active' : 'Inactive'}>
                                     {vendor.is_active ? 'A' : 'I'}
                                   </span>
-                                  <span className="mobile-record-chevron"><Icon name="chevronRight" size={16} /></span>
+                                  <span className="mobile-record-chevron" style={{ color: isExpanded ? '#065935' : '#64748b' }}>
+                                    <Icon name={isExpanded ? 'chevronDown' : 'chevronRight'} size={17} />
+                                  </span>
                                 </div>
                               </div>
 
@@ -2719,6 +2736,9 @@ export default function AdminVendorsPage() {
                                   </div>
                                 </div>
                                 <div className="mobile-record-actions">
+                                  <button type="button" className="mobile-record-action-btn" style={{ color: '#065935', borderColor: '#86efac', background: '#ffffff' }} onClick={() => toggleVendor(vendor)}>
+                                    {isExpanded ? 'Hide Ledger' : 'Ledger'}
+                                  </button>
                                   <button type="button" className="mobile-record-action-btn" style={{ color: '#065935', borderColor: '#86efac', background: '#f0fdf4' }} onClick={() => openNewBill(vendor.id)}>+ Bill</button>
                                   <button type="button" className="mobile-record-action-btn" onClick={() => openEditModal(vendor)} aria-label="Edit vendor">
                                     <Icon name="edit" size={13} />
@@ -2728,6 +2748,143 @@ export default function AdminVendorsPage() {
                                   </button>
                                 </div>
                               </div>
+
+                              {/* EXPANDED MOBILE ACCORDION PANEL */}
+                              {isExpanded && (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={{
+                                    marginTop: '12px',
+                                    padding: '12px',
+                                    background: '#f8fafc',
+                                    borderRadius: '10px',
+                                    border: '1px solid #cbd5e1',
+                                    cursor: 'default'
+                                  }}
+                                >
+                                  {loadingHistory && !historySummary.total_bills ? (
+                                    <div style={{ padding: '14px', textAlign: 'center', color: '#64748b', fontSize: '12.5px' }}>
+                                      Loading vendor ledger...
+                                    </div>
+                                  ) : (
+                                    <>
+                                      {/* Summary KPIs (2x2 Grid) */}
+                                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px', marginBottom: '10px' }}>
+                                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '8px 10px' }}>
+                                          <div className="mobile-record-label">Purchases</div>
+                                          <div style={{ fontSize: '14px', fontWeight: 900, color: '#0f172a' }}>₹{money(historySummary.total_purchase_value)}</div>
+                                        </div>
+                                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '8px 10px' }}>
+                                          <div className="mobile-record-label">Total Paid</div>
+                                          <div style={{ fontSize: '14px', fontWeight: 900, color: '#15803d' }}>₹{money(historySummary.total_paid)}</div>
+                                        </div>
+                                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '8px 10px' }}>
+                                          <div className="mobile-record-label">Outstanding</div>
+                                          <div style={{ fontSize: '14px', fontWeight: 900, color: Number(historySummary.total_outstanding) > 0 ? '#b91c1c' : '#15803d' }}>₹{money(historySummary.total_outstanding)}</div>
+                                        </div>
+                                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '8px 10px' }}>
+                                          <div className="mobile-record-label">Total Bills</div>
+                                          <div style={{ fontSize: '14px', fontWeight: 900, color: '#0f172a' }}>{historySummary.total_bills || 0}</div>
+                                        </div>
+                                      </div>
+
+                                      {/* Quick Accordion Action Buttons */}
+                                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginBottom: '10px' }}>
+                                        <button type="button" onClick={() => openDatePaymentsModal(vendor)} style={{ padding: '7px 8px', borderRadius: '7px', border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontSize: '11.5px', fontWeight: 800, cursor: 'pointer' }}>
+                                          Date-wise Payments
+                                        </button>
+                                        <button type="button" onClick={() => openVendorPayModal(vendor.id, vendor.name)} disabled={outstandingBills.length === 0} style={{ padding: '7px 8px', borderRadius: '7px', border: '1px solid #86efac', background: outstandingBills.length === 0 ? '#f1f5f9' : '#f0fdf4', color: outstandingBills.length === 0 ? '#94a3b8' : '#065935', fontSize: '11.5px', fontWeight: 800, cursor: outstandingBills.length === 0 ? 'not-allowed' : 'pointer' }}>
+                                          Pay / Auto-Tally
+                                        </button>
+                                      </div>
+
+                                      {/* Accordion Sub-Tabs */}
+                                      <div className="mobile-scroll-tabs" style={{ gap: '6px', marginBottom: '10px' }}>
+                                        {[
+                                          { key: 'bills', label: `Bills (${historyBills.length})` },
+                                          { key: 'outstanding', label: `Due (${outstandingBills.length})` },
+                                          { key: 'payments', label: `Payments (${historyPayments.length})` }
+                                        ].map(t => (
+                                          <button
+                                            key={t.key}
+                                            type="button"
+                                            onClick={() => setExpandedVendorTab(t.key)}
+                                            style={{
+                                              padding: '6px 12px',
+                                              borderRadius: '999px',
+                                              whiteSpace: 'nowrap',
+                                              flexShrink: 0,
+                                              border: expandedVendorTab === t.key ? '1px solid #065935' : '1px solid #cbd5e1',
+                                              background: expandedVendorTab === t.key ? '#065935' : '#ffffff',
+                                              color: expandedVendorTab === t.key ? '#ffffff' : '#334155',
+                                              fontSize: '11.5px',
+                                              fontWeight: 800,
+                                              cursor: 'pointer'
+                                            }}
+                                          >
+                                            {t.label}
+                                          </button>
+                                        ))}
+                                      </div>
+
+                                      {/* Accordion Tab Content */}
+                                      {expandedVendorTab === 'bills' && (
+                                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden' }}>
+                                          {renderBillTable(historyBills, { hideVendor: true, empty: 'No purchase bills for this vendor yet.' })}
+                                        </div>
+                                      )}
+
+                                      {expandedVendorTab === 'outstanding' && (
+                                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden' }}>
+                                          {renderBillTable(outstandingBills, { hideVendor: true, empty: 'No outstanding payables for this vendor.' })}
+                                        </div>
+                                      )}
+
+                                      {expandedVendorTab === 'payments' && (
+                                        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden' }}>
+                                          {historyPayments.length === 0 ? (
+                                            <div style={{ padding: '20px', textAlign: 'center', color: '#64748b', fontSize: '12.5px' }}>
+                                              No payments recorded for this vendor yet.
+                                            </div>
+                                          ) : (
+                                            <div className="mobile-record-list">
+                                              {historyPayments.map(payment => (
+                                                <div key={payment.id} className="mobile-record-card" style={{ padding: '10px 12px', borderBottom: '4px solid #f1f5f9' }}>
+                                                  <div className="mobile-record-row mobile-record-row--3">
+                                                    <div className="mobile-record-cell">
+                                                      <div className="mobile-record-label">Date</div>
+                                                      <div className="mobile-record-value" style={{ fontSize: '12px' }}>{shortDate(payment.payment_date)}</div>
+                                                    </div>
+                                                    <div className="mobile-record-cell">
+                                                      <div className="mobile-record-label">Bill</div>
+                                                      <div className="mobile-record-value mobile-record-value--blue" style={{ fontSize: '12px' }}>{payment.bill_number}</div>
+                                                    </div>
+                                                    <div className="mobile-record-cell" style={{ textAlign: 'right' }}>
+                                                      <div className="mobile-record-label">Amount</div>
+                                                      <div className="mobile-record-value mobile-record-value--green" style={{ fontSize: '12.5px' }}>₹{money(payment.amount)}</div>
+                                                    </div>
+                                                  </div>
+                                                  <div className="mobile-record-divider" style={{ margin: '8px 0' }} />
+                                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                                    <div style={{ fontSize: '11.5px', color: '#475569', minWidth: 0 }}>
+                                                      <strong>{payment.payment_method || 'Cash'}</strong>
+                                                      {payment.notes ? ` · ${payment.notes}` : ''}
+                                                    </div>
+                                                    <div className="mobile-record-actions" style={{ flexShrink: 0 }}>
+                                                      <button type="button" className="mobile-record-action-btn" onClick={() => openEditPayment({ ...payment, vendor_id: vendor.id })}>Edit</button>
+                                                      <button type="button" className="mobile-record-action-btn" style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fef2f2' }} onClick={() => handleDeletePayment({ ...payment, vendor_id: vendor.id })}>Del</button>
+                                                    </div>
+                                                  </div>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           );
                         })}

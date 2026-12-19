@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../lib/auth-context';
@@ -8,8 +9,13 @@ import { useWishlist } from '../../lib/wishlist-context';
 import { useCart } from '../../lib/cart-context';
 import { updateMyProfile, getMyOrders, getUserAddresses, saveUserAddress, cancelCustomerOrder } from '../../lib/api';
 import { validateAuthFields, sanitizeText, isValidIndianPhone, isValidPostalCode, extractIndianPhoneDigits } from '../../lib/formValidation';
-import { RecaptchaBox } from '../../components/checkout/RecaptchaBox';
-import { isRecaptchaEnabled, preloadRecaptcha, recaptchaSiteKey } from '../../lib/recaptcha';
+
+const RecaptchaBox = dynamic(
+  () => import('../../components/checkout/RecaptchaBox').then((m) => m.RecaptchaBox),
+  { ssr: false }
+);
+const RECAPTCHA_ENABLED = process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true';
+const RECAPTCHA_SITE_KEY = (process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY || '').trim();
 
 function AccountContent() {
   const router = useRouter();
@@ -39,8 +45,8 @@ function AccountContent() {
   const [orderActionMsg, setOrderActionMsg] = useState('');
 
   useEffect(() => {
-    if (!isAuthenticated && isRecaptchaEnabled && recaptchaSiteKey) {
-      preloadRecaptcha().catch(() => {});
+    if (!isAuthenticated && RECAPTCHA_ENABLED && RECAPTCHA_SITE_KEY) {
+      import('../../lib/recaptcha').then((m) => m.preloadRecaptcha()).catch(() => {});
     }
   }, [isAuthenticated]);
 

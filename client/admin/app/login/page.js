@@ -4,7 +4,9 @@ import React, { useState, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Icon } from '../../components/Icons';
 import { loginAdmin, setAdminToken, removeAdminToken } from '../../lib/api';
-import { executeRecaptcha, isRecaptchaEnabled, preloadRecaptcha, recaptchaSiteKey } from '../../lib/recaptcha';
+
+const RECAPTCHA_ENABLED = process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true';
+const RECAPTCHA_SITE_KEY = (process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY || '').trim();
 
 function LoginForm() {
   const router = useRouter();
@@ -20,8 +22,8 @@ function LoginForm() {
     if (isExpired) {
       removeAdminToken();
     }
-    if (isRecaptchaEnabled && recaptchaSiteKey) {
-      preloadRecaptcha().catch(() => {});
+    if (RECAPTCHA_ENABLED && RECAPTCHA_SITE_KEY) {
+      import('../../lib/recaptcha').then((m) => m.preloadRecaptcha()).catch(() => {});
     }
   }, [isExpired]);
 
@@ -31,7 +33,9 @@ function LoginForm() {
     setError('');
 
     try {
-      const recaptchaToken = isRecaptchaEnabled ? await executeRecaptcha('admin_login') : '';
+      const recaptchaToken = RECAPTCHA_ENABLED
+        ? await (await import('../../lib/recaptcha')).executeRecaptcha('admin_login')
+        : '';
       const data = await loginAdmin(email, password, recaptchaToken);
       if (data && data.token) {
         setAdminToken(data.token);
@@ -117,7 +121,7 @@ function LoginForm() {
             <span>{loading ? 'Authenticating...' : 'Sign In to Dashboard'}</span>
           </button>
 
-          {isRecaptchaEnabled && (
+          {RECAPTCHA_ENABLED && (
             <div style={{ marginTop: '14px', fontSize: '11.5px', color: 'var(--muted)', textAlign: 'center', lineHeight: 1.45 }}>
               Protected silently by Google reCAPTCHA v3 ·{' '}
               <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--muted)', textDecoration: 'underline' }}>

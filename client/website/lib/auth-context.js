@@ -2,7 +2,14 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { loginUser, registerUser, getMyProfile } from './api';
-import { executeRecaptcha, isRecaptchaEnabled } from './recaptcha';
+
+const RECAPTCHA_ENABLED = process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true';
+
+async function getRecaptchaToken(action) {
+  if (!RECAPTCHA_ENABLED) return '';
+  const { executeRecaptcha } = await import('./recaptcha');
+  return executeRecaptcha(action);
+}
 
 const AuthContext = createContext(null);
 
@@ -91,7 +98,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const login = async (email, password) => {
-    const recaptchaToken = isRecaptchaEnabled ? await executeRecaptcha('customer_login') : '';
+    const recaptchaToken = await getRecaptchaToken('customer_login');
     const res = await loginUser(email, password, recaptchaToken);
     if (res && res.token && res.user) {
       setToken(res.token);
@@ -104,7 +111,7 @@ export function AuthProvider({ children }) {
   };
 
   const register = async (userData) => {
-    const recaptchaToken = isRecaptchaEnabled ? await executeRecaptcha('customer_register') : '';
+    const recaptchaToken = await getRecaptchaToken('customer_register');
     const res = await registerUser({
       ...userData,
       ...(recaptchaToken ? { recaptcha_token: recaptchaToken } : {})

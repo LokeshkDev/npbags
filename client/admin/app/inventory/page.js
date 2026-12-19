@@ -945,8 +945,9 @@ export default function AdminInventoryPage() {
 
                     {/* VARIANTS / MODELS ACCORDION BODY */}
                     {isExpanded && (
-                      <div style={{ padding: '0', overflowX: 'auto' }}>
-                        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
+                      <>
+                        <div className="desktop-only-table" style={{ padding: '0', overflowX: 'auto' }}>
+                          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
                           <thead>
                             <tr style={{ background: '#ffffff', borderBottom: '1px solid #f1f5f9', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                               <th style={{ padding: '10px 18px' }}>Model / Variant Name</th>
@@ -1064,7 +1065,102 @@ export default function AdminInventoryPage() {
                             })}
                           </tbody>
                         </table>
-                      </div>
+                        </div>
+
+                        {/* Mobile Screenshot-Style Variant Cards inside Accordion */}
+                        <div className="mobile-only-cards" style={{ background: '#f1f5f9' }}>
+                          <div className="mobile-record-list">
+                            {product.variants.map((v, vIdx) => {
+                              const isLow = v.stock_quantity <= (v.threshold || 5);
+                              const displayName = v.model_name || v.color_name || `Model #${vIdx + 1}`;
+                              const meta = [
+                                v.model_name && v.color_name && v.color_name !== v.model_name ? v.color_name : null,
+                                v.size_name && !/standard|one size/i.test(v.size_name) ? `SZ: ${v.size_name}` : null
+                              ].filter(Boolean).join(' · ');
+                              return (
+                                <div key={v.id} className="mobile-record-card" style={{ padding: '12px 14px', borderBottom: '4px solid #f1f5f9' }}>
+                                  {/* Row 1: Thumb + Model Name + Stock Badge */}
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                    {(v.effective_variant_image || v.image_url || product.image) ? (
+                                      <img
+                                        src={v.effective_variant_image || v.image_url || product.image}
+                                        alt={displayName}
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="mobile-record-thumb"
+                                      />
+                                    ) : (
+                                      <div className="mobile-record-thumb" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, color: '#64748b', fontSize: '12px' }}>
+                                        {displayName[0]?.toUpperCase()}
+                                      </div>
+                                    )}
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                      <div className="mobile-record-label">Model / Variant</div>
+                                      <div className="mobile-record-value" style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12.5px' }}>
+                                        {v.color_hex && (
+                                          <span style={{ width: '9px', height: '9px', borderRadius: '50%', background: v.color_hex, border: '1px solid #cbd5e1', flexShrink: 0 }} />
+                                        )}
+                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</span>
+                                      </div>
+                                      {meta && <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '1px' }}>{meta}</div>}
+                                    </div>
+                                    <span className={`mobile-record-badge mobile-record-badge--${isLow ? 'red' : 'teal'}`}>
+                                      {v.stock_quantity}
+                                    </span>
+                                  </div>
+
+                                  {/* Row 2: Barcode / SKU / Rate Alias */}
+                                  <div className="mobile-record-row mobile-record-row--3" style={{ marginTop: '10px' }}>
+                                    <div className="mobile-record-cell">
+                                      <div className="mobile-record-label">Barcode</div>
+                                      <div className="mobile-record-value mobile-record-value--green" style={{ fontSize: '11.5px', fontFamily: 'monospace' }}>{v.barcode || '—'}</div>
+                                    </div>
+                                    <div className="mobile-record-cell">
+                                      <div className="mobile-record-label">SKU</div>
+                                      <div className="mobile-record-value mobile-record-value--muted" style={{ fontSize: '11.5px', fontFamily: 'monospace' }}>{v.sku || '—'}</div>
+                                    </div>
+                                    <div className="mobile-record-cell">
+                                      <div className="mobile-record-label">Arrival Code</div>
+                                      <div className="mobile-record-value" style={{ fontSize: '11.5px', fontFamily: 'monospace' }}>{v.purchase_rate_alias || '—'}</div>
+                                    </div>
+                                  </div>
+
+                                  <div className="mobile-record-divider" style={{ margin: '8px 0' }} />
+
+                                  {/* Row 3: Price / Status / Adjust Stock button */}
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                                    <div style={{ display: 'flex', gap: '14px' }}>
+                                      <div>
+                                        <div className="mobile-record-label">Price</div>
+                                        <div className="mobile-record-value" style={{ fontSize: '12.5px' }}>
+                                          ₹{Number(v.sale_price > 0 ? v.sale_price : v.price).toLocaleString('en-IN')}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div className="mobile-record-label">Status</div>
+                                        <div className={`mobile-record-value ${isLow ? 'mobile-record-value--red' : 'mobile-record-value--green'}`} style={{ fontSize: '12px' }}>
+                                          {isLow ? 'LOW' : 'OK'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className="mobile-record-action-btn"
+                                      style={{ color: '#065935', borderColor: '#86efac', background: '#f0fdf4', padding: '6px 12px' }}
+                                      onClick={() => {
+                                        setAdjustModalItem(v);
+                                        setNewStockVal(String(v.stock_quantity));
+                                      }}
+                                    >
+                                      Adjust Stock
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
                 );

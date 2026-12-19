@@ -713,8 +713,9 @@ export default function BranchPushPage() {
 
                     {/* VARIANTS / MODELS TABLE (ACCORDION CONTENT) */}
                     {isExpanded && (
-                      <div style={{ padding: '0', overflowX: 'auto' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
+                      <>
+                        <div className="desktop-only-table" style={{ padding: '0', overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
                         <thead>
                           <tr style={{ background: '#ffffff', borderBottom: '1px solid #f1f5f9', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                             <th style={{ padding: '10px 18px' }}>Model / Variant Name</th>
@@ -1061,7 +1062,94 @@ export default function BranchPushPage() {
                           )}
                         </tbody>
                       </table>
-                    </div>
+                      </div>
+
+                      {/* Mobile Screenshot-Style Cards inside Branch Push Accordion */}
+                      <div className="mobile-only-cards" style={{ background: '#f1f5f9' }}>
+                        <div className="mobile-record-list">
+                          {(hasVariants ? product.variants : [null]).map((v, vIdx) => {
+                            const isVariant = Boolean(v);
+                            const key = isVariant ? `${product.id}-${v.id}` : `${product.id}-main`;
+                            const vSrcStock = isVariant ? (direction === 'main_to_branch' ? v.main_stock : v.branch_stock) : srcStock;
+                            const vDstStock = isVariant ? (direction === 'main_to_branch' ? v.branch_stock : v.main_stock) : dstStock;
+                            const inputVal = transferInputs[key] !== undefined ? transferInputs[key] : '';
+                            const isTransferring = transferringKey === key;
+                            const hasSourceStock = vSrcStock > 0;
+                            const displayName = isVariant ? (v.model_name || v.color_name || `Model #${vIdx + 1}`) : product.name;
+                            const thumb = isVariant ? (v.effective_image || v.image_url || product.image) : product.image;
+                            return (
+                              <div key={key} className="mobile-record-card" style={{ padding: '12px 14px', borderBottom: '4px solid #f1f5f9' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                  {thumb ? (
+                                    <img src={thumb} alt={displayName} loading="lazy" decoding="async" className="mobile-record-thumb" />
+                                  ) : (
+                                    <div className="mobile-record-thumb" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, color: '#64748b', fontSize: '12px' }}>
+                                      {displayName[0]?.toUpperCase()}
+                                    </div>
+                                  )}
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div className="mobile-record-label">{isVariant ? 'Model / Variant' : 'Single Item'}</div>
+                                    <div className="mobile-record-value" style={{ fontSize: '12.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</div>
+                                  </div>
+                                  <span className={`mobile-record-badge mobile-record-badge--${hasSourceStock ? 'teal' : 'red'}`}>{vSrcStock}</span>
+                                </div>
+
+                                <div className="mobile-record-row mobile-record-row--3" style={{ marginTop: '10px' }}>
+                                  <div className="mobile-record-cell">
+                                    <div className="mobile-record-label">Barcode</div>
+                                    <div className="mobile-record-value mobile-record-value--green" style={{ fontSize: '11.5px', fontFamily: 'monospace' }}>{(isVariant ? v.barcode : product.barcode) || '—'}</div>
+                                  </div>
+                                  <div className="mobile-record-cell">
+                                    <div className="mobile-record-label">{sourceBranch.name}</div>
+                                    <div className={`mobile-record-value ${hasSourceStock ? 'mobile-record-value--green' : 'mobile-record-value--red'}`} style={{ fontSize: '12px' }}>{vSrcStock}</div>
+                                  </div>
+                                  <div className="mobile-record-cell">
+                                    <div className="mobile-record-label">{targetBranch.name}</div>
+                                    <div className="mobile-record-value" style={{ fontSize: '12px' }}>{vDstStock}</div>
+                                  </div>
+                                </div>
+
+                                <div className="mobile-record-divider" style={{ margin: '8px 0' }} />
+
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <button type="button" disabled={!hasSourceStock || isTransferring} onClick={() => handleQtyChange(product.id, isVariant ? v.id : null, Math.max(0, (parseInt(inputVal, 10) || 0) - 1), vSrcStock)} className="mobile-record-action-btn" style={{ width: '32px', padding: 0 }}>-</button>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max={vSrcStock}
+                                      disabled={!hasSourceStock || isTransferring}
+                                      value={hasSourceStock ? inputVal : ''}
+                                      placeholder="0"
+                                      onChange={(e) => handleQtyChange(product.id, isVariant ? v.id : null, e.target.value, vSrcStock)}
+                                      style={{ width: '54px', height: '32px', textAlign: 'center', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '14px', fontWeight: 800 }}
+                                    />
+                                    <button type="button" disabled={!hasSourceStock || isTransferring} onClick={() => handleQtyChange(product.id, isVariant ? v.id : null, Math.min(vSrcStock, (parseInt(inputVal, 10) || 0) + 1), vSrcStock)} className="mobile-record-action-btn" style={{ width: '32px', padding: 0 }}>+</button>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={!hasSourceStock || isTransferring || !inputVal || parseInt(inputVal, 10) <= 0}
+                                    onClick={() => handleSingleTransfer(product, isVariant ? v : null)}
+                                    style={{
+                                      padding: '7px 14px',
+                                      borderRadius: '7px',
+                                      border: 'none',
+                                      background: (!hasSourceStock || !inputVal || parseInt(inputVal, 10) <= 0) ? '#e2e8f0' : '#065935',
+                                      color: (!hasSourceStock || !inputVal || parseInt(inputVal, 10) <= 0) ? '#94a3b8' : '#ffffff',
+                                      fontSize: '12px',
+                                      fontWeight: 800,
+                                      cursor: (!hasSourceStock || !inputVal || parseInt(inputVal, 10) <= 0 || isTransferring) ? 'not-allowed' : 'pointer'
+                                    }}
+                                  >
+                                    {!hasSourceStock ? 'No Stock' : (isTransferring ? 'Pushing...' : 'Push ➔')}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      </>
                     )}
                   </div>
                 );

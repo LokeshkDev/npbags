@@ -397,8 +397,16 @@ export function SiteHeader({ categories: initialCategories = [], navigationData 
                 href="/account"
                 className="header-util-btn"
                 title="My Account"
-                onMouseEnter={() => import('../../lib/recaptcha').then((m) => m.preloadRecaptcha()).catch(() => {})}
-                onFocus={() => import('../../lib/recaptcha').then((m) => m.preloadRecaptcha()).catch(() => {})}
+                onMouseEnter={() => {
+                  if (process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true') {
+                    import('../../lib/recaptcha').then((m) => m.preloadRecaptcha()).catch(() => {});
+                  }
+                }}
+                onFocus={() => {
+                  if (process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true') {
+                    import('../../lib/recaptcha').then((m) => m.preloadRecaptcha()).catch(() => {});
+                  }
+                }}
               >
                 <div className="header-util-icon-wrap">
                   <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">

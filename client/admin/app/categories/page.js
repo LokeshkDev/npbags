@@ -722,8 +722,9 @@ export default function AdminCategoriesPage() {
                             </button>
                           </div>
                         ) : (
-                          <div style={{ background: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-                            <table className="admin-table" style={{ margin: 0 }}>
+                          <>
+                            <div className="desktop-only-table" style={{ background: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+                              <table className="admin-table" style={{ margin: 0 }}>
                               <thead>
                                 <tr style={{ background: '#f1f5f9' }}>
                                   <th style={{ width: '40px', fontSize: '11px' }}>Cover</th>
@@ -833,6 +834,55 @@ export default function AdminCategoriesPage() {
                               </tbody>
                             </table>
                           </div>
+
+                          {/* Mobile Screenshot-Style Subcategory Cards inside Accordion */}
+                          <div className="mobile-only-cards" style={{ background: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+                            <div className="mobile-record-list">
+                              {descendants.map(({ cat: sub, depth }) => {
+                                const level = getCategoryLevelStyle(depth);
+                                return (
+                                  <div key={sub.id} className="mobile-record-card" style={{ padding: '12px 14px', borderLeft: `4px solid ${level.accent}`, borderBottom: '4px solid #f1f5f9' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                      <div className="mobile-record-thumb" style={{ overflow: 'hidden' }}>
+                                        {sub.image ? (
+                                          <img src={sub.image} alt={sub.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                        ) : (
+                                          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
+                                            <Icon name="grid" size={16} />
+                                          </div>
+                                        )}
+                                      </div>
+                                      <div style={{ flex: 1, minWidth: 0 }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                          <span style={{ fontSize: '9px', fontWeight: 800, padding: '1px 5px', borderRadius: '4px', background: level.badgeBg, color: level.badgeColor }}>{level.label}</span>
+                                          <span className="mobile-record-value" style={{ fontSize: '12.5px' }}>{sub.name}</span>
+                                        </div>
+                                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>/{sub.slug}</div>
+                                      </div>
+                                      <span className="mobile-record-badge mobile-record-badge--green">{sub.product_count || 0}</span>
+                                    </div>
+
+                                    <div className="mobile-record-divider" style={{ margin: '8px 0' }} />
+
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+                                      <div>{renderGenderBadge(sub.gender)}</div>
+                                      <div className="mobile-record-actions">
+                                        <button type="button" className="mobile-record-action-btn" style={{ color: '#065935', borderColor: '#86efac', background: '#f0fdf4' }} onClick={() => goAddProduct(sub.id)}>+ Prod</button>
+                                        <button type="button" className="mobile-record-action-btn" onClick={() => openAddModal(sub.id)}>+ Sub</button>
+                                        <button type="button" className="mobile-record-action-btn" onClick={() => openEditModal(sub)} aria-label="Edit subcategory">
+                                          <Icon name="edit" size={12} />
+                                        </button>
+                                        <button type="button" className="mobile-record-action-btn" style={{ color: '#dc2626', borderColor: '#fecaca', background: '#fef2f2' }} onClick={() => handleDelete(sub.id, sub.name)} aria-label="Delete subcategory">
+                                          <Icon name="trash" size={12} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                          </>
                         )}
                       </div>
                     )}
