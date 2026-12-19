@@ -9,6 +9,7 @@ import { useCart } from '../../lib/cart-context';
 import { updateMyProfile, getMyOrders, getUserAddresses, saveUserAddress, cancelCustomerOrder } from '../../lib/api';
 import { validateAuthFields, sanitizeText, isValidIndianPhone, isValidPostalCode, extractIndianPhoneDigits } from '../../lib/formValidation';
 import { RecaptchaBox } from '../../components/checkout/RecaptchaBox';
+import { isRecaptchaEnabled, preloadRecaptcha, recaptchaSiteKey } from '../../lib/recaptcha';
 
 function AccountContent() {
   const router = useRouter();
@@ -36,6 +37,12 @@ function AccountContent() {
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [cancellingOrderId, setCancellingOrderId] = useState(null);
   const [orderActionMsg, setOrderActionMsg] = useState('');
+
+  useEffect(() => {
+    if (!isAuthenticated && isRecaptchaEnabled && recaptchaSiteKey) {
+      preloadRecaptcha().catch(() => {});
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (tabParam && ['orders', 'wishlist', 'profile', 'address'].includes(tabParam)) {

@@ -30,7 +30,9 @@ module.exports = {
   recaptcha: {
     enabled: process.env.RECAPTCHA_ENABLED === 'true',
     secretKey: (process.env.RECAPTCHA_SECRET_KEY || '').trim(),
-    minScore: parseFloat(process.env.RECAPTCHA_MIN_SCORE || '0.5') || 0.5
+    minScore: parseFloat(process.env.RECAPTCHA_MIN_SCORE || '0.5') || 0.5,
+    loginMinScore: parseFloat(process.env.RECAPTCHA_LOGIN_MIN_SCORE || '0.3') || 0.3,
+    sendRemoteIp: process.env.RECAPTCHA_SEND_REMOTE_IP === 'true'
   },
   baseUrl: process.env.BASE_URL || 'http://localhost:5014'
 };

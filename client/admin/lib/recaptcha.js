@@ -6,8 +6,8 @@ const EXPLICITLY_ENABLED = process.env.NEXT_PUBLIC_RECAPTCHA_ENABLED === 'true';
 export const isRecaptchaEnabled = EXPLICITLY_ENABLED;
 export const recaptchaSiteKey = SITE_KEY;
 
-const LOAD_TIMEOUT_MS = 7000;
-const EXECUTE_TIMEOUT_MS = 6000;
+const LOAD_TIMEOUT_MS = 12000;
+const EXECUTE_TIMEOUT_MS = 10000;
 const SCRIPT_SELECTOR = 'script[data-npgrand-recaptcha="v3"]';
 
 let loadPromise = null;
@@ -235,14 +235,19 @@ export async function executeRecaptcha(action = 'admin_login') {
     throw new Error('Security verification is misconfigured (missing NEXT_PUBLIC_RECAPTCHA_SITE_KEY).');
   }
 
-  await preloadRecaptcha();
   try {
+    await preloadRecaptcha();
     return await executeOnce(action);
   } catch (err) {
-    // Only retry once on timeout when script API is loaded
-    if (isApiReady() && /timed out/i.test(err?.message || '')) {
-      return await executeOnce(action);
+    const msg = err?.message || '';
+    const isColdOrTimeout = /timed out|took too long|unavailable|failed to initialize/i.test(msg);
+    if (!isColdOrTimeout) throw err;
+
+    // On a cold first attempt, reset stale script state only if the API isn't ready and retry once cleanly
+    if (!isApiReady()) {
+      resetRecaptcha();
+      await preloadRecaptcha();
     }
-    throw err;
+    return await executeOnce(action);
   }
 }

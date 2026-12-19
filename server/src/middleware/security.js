@@ -302,6 +302,11 @@ function createVerifyRecaptcha(expectedAction = null) {
       return sendError(res, 'Security verification failed (missing reCAPTCHA token). Please refresh and try again.', 400);
     }
 
+    const LOGIN_ACTIONS = new Set(['admin_login', 'customer_login', 'customer_register']);
+    const effectiveMinScore = LOGIN_ACTIONS.has(expectedAction)
+      ? env.recaptcha.loginMinScore
+      : env.recaptcha.minScore;
+
     const verifyOnce = async () => {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
@@ -311,7 +316,10 @@ function createVerifyRecaptcha(expectedAction = null) {
           secret: env.recaptcha.secretKey,
           response: token
         });
-        if (req.ip) params.set('remoteip', req.ip);
+        // Omit remoteip by default behind reverse proxies (Nginx/Cloudflare/Lightsail) to avoid IP mismatch rejections
+        if (env.recaptcha.sendRemoteIp && req.ip) {
+          params.set('remoteip', String(req.ip).replace(/^::ffff:/, ''));
+        }
 
         const verifyRes = await fetch('https://www.google.com/recaptcha/api/siteverify', {
           method: 'POST',
@@ -349,14 +357,23 @@ function createVerifyRecaptcha(expectedAction = null) {
     }
 
     if (!data?.success) {
+      console.warn(
+        `[reCAPTCHA] Rejected action=${expectedAction || 'any'} hostname=${data?.hostname || 'unknown'} errorCodes=${JSON.stringify(data?.['error-codes'] || [])}`
+      );
       return sendError(res, 'Google reCAPTCHA verification failed. Please refresh the page and try again.', 400);
     }
 
     if (expectedAction && data.action && data.action !== expectedAction) {
+      console.warn(
+        `[reCAPTCHA] Action mismatch expected=${expectedAction} actual=${data.action} hostname=${data?.hostname || 'unknown'}`
+      );
       return sendError(res, 'Invalid reCAPTCHA action for this request. Please refresh and try again.', 400);
     }
 
-    if (typeof data.score === 'number' && data.score < env.recaptcha.minScore) {
+    if (typeof data.score === 'number' && data.score < effectiveMinScore) {
+      console.warn(
+        `[reCAPTCHA] Low score=${data.score} minScore=${effectiveMinScore} action=${expectedAction || 'any'} hostname=${data?.hostname || 'unknown'}`
+      );
       return sendError(res, 'Automated activity detected by security check. Please try again.', 400);
     }
 
